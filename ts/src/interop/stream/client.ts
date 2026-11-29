@@ -13,6 +13,10 @@ import { clockFile, diagnostic, integer, jsonl, need, parseFlagsFull, scenario }
 type Pair = readonly [string, string];
 type MutablePair = [string, string];
 
+// Failure evidence: Unix-ms stamps (comparable with the server stderr) written to stderr only when the stream does not complete.
+const trace: string[] = [];
+const stamp = (label: string): void => { trace.push(`t=${Date.now()} ${label}`); };
+
 const fixtures = JSON.parse(
   readFileSync(new URL("../../../../spec/fixtures/keys.json", import.meta.url), "utf8"),
 ).keys;
@@ -81,6 +85,9 @@ function makeFetch(save: (value: any) => void, mirrors: readonly Pair[]): typeof
       for (let index = 0; index + 1 < response.rawHeaders.length; index += 2) {
         responseHeaders.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
       }
+      stamp(`response head status=${response.statusCode}`);
+      response.socket?.once("end", () => stamp("socket end"));
+      response.socket?.once("close", (hadError) => stamp(`socket close hadError=${hadError}`));
       const chunks: Uint8Array[] = [];
       const wireFrames: any[] = [];
       const waiters: (() => void)[] = [];
@@ -91,6 +98,7 @@ function makeFetch(save: (value: any) => void, mirrors: readonly Pair[]): typeof
       const wireController: { current?: ReadableStreamDefaultController<Uint8Array> } = {};
       const finish = () => {
         if (settled) return;
+        stamp(`wire finish ended=${ended}`);
         settled = true;
         if (ended) {
           for (const lines of parser.finish()) {
@@ -103,6 +111,7 @@ function makeFetch(save: (value: any) => void, mirrors: readonly Pair[]): typeof
         }
       };
       const onEnd = () => {
+        stamp(`response end complete=${response.complete} destroyed=${response.destroyed}`);
         ended = true;
         onReadable();
         cleanup();
@@ -112,12 +121,14 @@ function makeFetch(save: (value: any) => void, mirrors: readonly Pair[]): typeof
       };
       const onReadable = () => { if (wireController.current) pull(wireController.current); };
       const onClose = () => {
+        stamp(`response close ended=${ended} complete=${response.complete} buffered=${response.readableLength}`);
         response.removeListener("readable", onReadable);
         response.removeListener("end", onEnd);
         response.removeListener("error", onError);
         if (!ended) { cleanup(); settled = true; captureRecord.evidenceTaskSettled = true; for (const wake of waiters.splice(0)) wake(); wireController.current?.error(new Error("aborted")); }
       };
       const onError = (error: Error) => {
+        stamp(`response error code=${(error as NodeJS.ErrnoException).code} message=${error.message}`);
         response.removeListener("readable", onReadable);
         response.removeListener("end", onEnd);
         response.removeListener("close", onClose);
@@ -133,6 +144,7 @@ function makeFetch(save: (value: any) => void, mirrors: readonly Pair[]): typeof
         },
         pull(controller) { pull(controller); },
         cancel() {
+          stamp("wire cancel");
           cleanup();
           response.removeListener("readable", onReadable);
           response.removeListener("end", onEnd);
@@ -152,6 +164,7 @@ function makeFetch(save: (value: any) => void, mirrors: readonly Pair[]): typeof
           chunk = response.read();
           if (chunk === null) { drained = true; break; }
           const bytes = new Uint8Array(chunk);
+          stamp(`chunk bytes=${bytes.length}`);
           chunks.push(bytes);
           for (const lines of parser.push(bytes)) {
             const parsed = parseStreamFrame(lines);
@@ -454,6 +467,9 @@ async function main(): Promise<void> {
   const complete = outcome === "complete"
     && frames.at(-1)?.kind === "end"
     && final(lastMessage?.data, requestData.id);
+  if (outcome !== "complete" || done.terminal.state === "error") {
+    process.stderr.write(`${trace.join("\n")}\nt=${Date.now()} terminal outcome=${outcome} code=${code} delivered=${delivered} sdk=${done.terminal.state}\n`);
+  }
   terminalJsonl({
     type: "terminal", scenario: id, outcome, code, http_status: null, http_code: null,
     frames_verified: verifiedCount, request_id: requestData.id, mcp_complete: !!complete,
