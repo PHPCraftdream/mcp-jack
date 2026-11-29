@@ -1,10 +1,10 @@
 /**
  * Durable authenticated nonce store for Node (candidate profile,
  * spec/candidate/durable-nonces.md), behaviourally mirroring the Go reference
- * in durable/. Linux-gated like the rotation stores: exclusive lifetime owner
- * via an owner marker file, one sealed document rewritten atomically
- * (temp + fsync + rename) per transaction, strict load on open, durable
- * high-water mark with an unsafe latch, bounded purge, unknown-outcome
+ * in durable/. Linux retains its strict private-file profile; Windows uses
+ * ordinary file semantics. An exclusive lifetime owner marker protects atomic
+ * rewrites (temp + fsync + rename; directory fsync on Linux), mirroring the
+ * rotation-file discipline. Strict load on open, durable high-water mark with an unsafe latch, bounded purge, unknown-outcome
  * tombstones and explicit recovery inspect/reconcile. Callbacks (clock,
  * validator) are never invoked inside a commit; the final commit is never
  * retried; an unknown commit outcome fences the owner.
@@ -13,6 +13,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fsyncSync, openSync, renameSync, statSync, unlinkSync,
   writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { storePlatformForPath, refuseWindowsSymlink } from "../../internal/platform.js";
 import { RotationFileOwner } from "../../rotation/trust-store/file.js";
 import { bodyHash, decodeBase64URLFixed } from "../../core/encoding.js";
 import { JackError } from "../../core/errors.js";
@@ -163,12 +164,15 @@ function cloneDoc(doc: DocView): WorkingDoc {
 
 /**
  * Closed-store I/O for recovery: whole-file read and atomic replace
- * (temp + fsync + rename + directory fsync), mirroring the rotation-file
+ * (temp + fsync + rename; directory fsync on Linux), mirroring the rotation-file
  * discipline. No owner marker is taken; the caller refuses while one exists.
  */
 function replaceClosed(path: string, bytes: Uint8Array): void {
+  const platform = storePlatformForPath(path);
+  if (platform === "unsupported") throw new Error("durable: unsupported platform or path");
   const temporary = join(dirname(path), `.${basename(path)}.${randomBytes(16).toString("hex")}.tmp`);
-  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
+  const fd = platform === "linux" ? openSync(temporary, flags, 0o600) : openSync(temporary, flags);
   try {
     let position = 0;
     while (position < bytes.length) {
@@ -184,7 +188,12 @@ function replaceClosed(path: string, bytes: Uint8Array): void {
   } finally {
     closeSync(fd);
   }
+  if (platform === "win32") refuseWindowsSymlink(path);
   renameSync(temporary, path);
+  if (platform === "win32") {
+    // Successful temp-file fsync + rename performs replace, but without directory fsync the rename's directory-entry persistence after a crash is not guaranteed.
+    return;
+  }
   const dir = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
   try { fsyncSync(dir); } finally { closeSync(dir); }
 }

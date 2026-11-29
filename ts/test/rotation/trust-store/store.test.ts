@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { rotation } from "../../../src/index.js";
 import { fixture } from "../../support/fixtures/index.js";
+import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
 const RotationTrustStore = rotation.RotationTrustStore;
 type Store = rotation.RotationTrustStore;
@@ -19,14 +20,15 @@ const corpus = fixture("candidate/rotation-vectors.json") as unknown as Corpus;
 const anchor = corpus.keys["anchor"];
 assert.ok(anchor);
 const checkpoint: rotation.RotationCheckpoint = { ordinal: 0, hash: "-", kid: anchor.kid, publicKeyB64u: anchor.public_key, publishedAt: 0 };
-const linux = process.platform === "linux";
+const storeSupported = STORE_PLATFORM !== "unsupported";
+const childTimeout = STORE_PLATFORM === "win32" ? 30_000 : 3_000;
 const moduleURL = new URL("../../../src/rotation/trust-store/store.js", import.meta.url).href;
 const code = (expected: string) => (error: unknown): boolean => error instanceof rotation.RotationError && error.code === expected;
 const options = (now: () => number) => ({ binding: corpus.binding, checkpoint, window: 30, now });
 
 function directory(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-trust-store-")));
-  chmodSync(root, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(root, 0o700);
   return root;
 }
 
@@ -52,7 +54,7 @@ function extension(previous: rotation.RotationTrustSnapshot, clock: rotation.Rot
   return { ...previous, head: { ordinal: head.ordinal, hash: head.hash }, records: [...wires], keys, revision: previous.revision + 1, clock };
 }
 
-test("trust store: dirty-before-clock, exclusive owner, exact state/clock CAS and clean reopen", { skip: !linux }, (context) => {
+test("trust store: dirty-before-clock, exclusive owner, exact state/clock CAS and clean reopen", { skip: !storeSupported }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");
@@ -119,7 +121,7 @@ test("trust store: dirty-before-clock, exclusive owner, exact state/clock CAS an
   reopened.close();
 });
 
-test("trust store: rollback/invalid time latch survives catch-up without lowering H", { skip: !linux }, (context) => {
+test("trust store: rollback/invalid time latch survives catch-up without lowering H", { skip: !storeSupported }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const invalid of [99, -1, NaN, Infinity, 1.5]) {
@@ -146,7 +148,7 @@ test("trust store: rollback/invalid time latch survives catch-up without lowerin
   }
 });
 
-test("trust store: throwing/reentrant clock fences without subsequent write or cleanup", { skip: !linux }, (context) => {
+test("trust store: throwing/reentrant clock fences without subsequent write or cleanup", { skip: !storeSupported }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const mode of ["throw", "reentrant", "fence"]) {
@@ -174,7 +176,7 @@ test("trust store: throwing/reentrant clock fences without subsequent write or c
   }
 });
 
-test("trust store: initialization failure retains dirty gate; corruption never samples clock", { skip: !linux }, (context) => {
+test("trust store: initialization failure retains dirty gate; corruption never samples clock", { skip: !storeSupported }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "failed-init");
@@ -194,7 +196,7 @@ test("trust store: initialization failure retains dirty gate; corruption never s
   assert.equal(existsSync(corrupt + ".owner"), false);
 });
 
-test("trust store: actual pre/post-rename clock uncertainty has no retry or clean release", { skip: !linux }, (context) => {
+test("trust store: actual pre/post-rename clock uncertainty has no retry or clean release", { skip: !storeSupported }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const outcome of ["before", "after"]) {
@@ -224,7 +226,7 @@ test("trust store: actual pre/post-rename clock uncertainty has no retry or clea
       try { store.close(); process.exit(3); }
       catch(error) { if(error.code !== 'rotation_state_unavailable') throw error; }
       if (attempts !== 1 || !fs.existsSync(process.argv[2]+'.owner')) process.exit(4);
-    `, moduleURL, path, outcome, JSON.stringify(options(() => 100))], { timeout: 3000, encoding: "utf8" });
+    `, moduleURL, path, outcome, JSON.stringify(options(() => 100))], { timeout: childTimeout, encoding: "utf8" });
     assert.equal(child.error, undefined);
     assert.equal(child.status, 0, child.stderr);
     const guard = JSON.parse(disk(path).clock) as { high_water: number };
@@ -234,7 +236,7 @@ test("trust store: actual pre/post-rename clock uncertainty has no retry or clea
   }
 });
 
-test("trust store: unsupported platform refuses before clock or file creation", { skip: linux }, (context) => {
+test("trust store: unsupported platform refuses before clock or file creation", { skip: STORE_PLATFORM === "win32" ? "Unsupported-platform behavior is exercised only on unsupported hosts" : STORE_PLATFORM !== "unsupported" }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");
@@ -247,7 +249,7 @@ test("trust store: unsupported platform refuses before clock or file creation", 
   assert.equal(existsSync(path + ".owner"), false);
 });
 
-test("trust store: actual init/trust-CAS lost outcomes keep restart gate and never retry", { skip: !linux }, (context) => {
+test("trust store: actual init/trust-CAS lost outcomes keep restart gate and never retry", { skip: !storeSupported }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const phase of ["init", "trust"]) for (const outcome of ["before", "after"]) {
@@ -288,7 +290,7 @@ test("trust store: actual init/trust-CAS lost outcomes keep restart gate and nev
         catch(error) { if(error.code !== 'rotation_state_unavailable') throw error; }
       }
       if (attempts !== 1 || !fs.existsSync(process.argv[2]+'.owner')) process.exit(4);
-    `, moduleURL, path, outcome, JSON.stringify(options(() => 100)), phase, JSON.stringify(desired ?? null)], { timeout: 3000, encoding: "utf8" });
+    `, moduleURL, path, outcome, JSON.stringify(options(() => 100)), phase, JSON.stringify(desired ?? null)], { timeout: childTimeout, encoding: "utf8" });
     assert.equal(child.error, undefined);
     assert.equal(child.status, 0, child.stderr);
     const state = disk(path);
@@ -324,7 +326,7 @@ test("trust store: options getter errors are sanitized before any file or clock 
   assert.equal(existsSync(path + ".owner"), false);
 });
 
-test("trust store: abandoned child dirty epoch independently blocks startup without stale marker", { skip: !linux }, (context) => {
+test("trust store: abandoned child dirty epoch independently blocks startup without stale marker", { skip: !storeSupported }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");
@@ -335,7 +337,7 @@ test("trust store: abandoned child dirty epoch independently blocks startup with
     config.now = () => 100;
     RotationTrustStore.open(process.argv[2], config);
     process.exit(0);
-  `, moduleURL, path, JSON.stringify(options(() => 100))], { timeout: 3000, encoding: "utf8" });
+  `, moduleURL, path, JSON.stringify(options(() => 100))], { timeout: childTimeout, encoding: "utf8" });
   assert.equal(child.error, undefined);
   assert.equal(child.status, 0, child.stderr);
   assert.equal(disk(path).dirty, true);
@@ -352,7 +354,7 @@ test("trust store: abandoned child dirty epoch independently blocks startup with
   assert.equal(existsSync(path + ".owner"), false);
 });
 
-test("trust store: each open/init captures the clock getter once and owns its callback", { skip: !linux }, (context) => {
+test("trust store: each open/init captures the clock getter once and owns its callback", { skip: !storeSupported }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");

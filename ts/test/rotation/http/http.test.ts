@@ -9,8 +9,9 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { client, decodeBase64URLFixed, encodeBase64URL, formatResponseAuth, JackError,
   parseRequestAuth, requestSigningString, responseSigningString, rotation, verify } from "../../../src/index.js";
+import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
-const linux = process.platform === "linux";
+const storeSupported = STORE_PLATFORM !== "unsupported";
 const denied = (code: string) => (error: unknown): boolean => error instanceof JackError && error.httpStatus === 0 && error.code === code;
 const signer = (name: string) => new client.InMemorySigner(createHash("sha256").update(`rotation HTTP fixture ${name}`).digest());
 
@@ -31,7 +32,7 @@ interface Environment {
 
 async function setup(context: TestContext, peer: Peer, timeoutMs = 10000): Promise<Environment> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "jack-rotation-http-")));
-  chmodSync(root, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(root, 0o700);
   let environment: Environment | undefined;
   let failure: unknown;
   const server = createServer((request, response) => {
@@ -97,7 +98,7 @@ function reply(environment: Environment, response: ServerResponse, signature: st
   response.end(body);
 }
 
-test("rotation HTTP: actual exact request/response bytes, raw target, fresh nonce and one connection per call", { skip: !linux }, async (context) => {
+test("rotation HTTP: actual exact request/response bytes, raw target, fresh nonce and one connection per call", { skip: !storeSupported }, async (context) => {
   const environment = await setup(context, (state, _request, response, body, signature) => reply(state, response, signature, body));
   const body = Buffer.from([0xff, 0, 13, 10]);
   const expected = Buffer.from(body);
@@ -114,7 +115,7 @@ test("rotation HTTP: actual exact request/response bytes, raw target, fresh nonc
   assert.ok(!("RotationDeadline" in rotation) && !("exchange" in rotation) && !("requestError" in rotation));
 });
 
-test("rotation HTTP: explicit refresh is one native request; ordinary call never decodes an announcement", { skip: !linux }, async (context) => {
+test("rotation HTTP: explicit refresh is one native request; ordinary call never decodes an announcement", { skip: !storeSupported }, async (context) => {
   let page = Buffer.alloc(0);
   const environment = await setup(context, (state, _request, response, body, signature) => {
     const request = JSON.parse(body.toString("utf8")) as { id: number; params: { name: string; arguments: { after_ordinal: number; after_hash: string } } };
@@ -140,7 +141,7 @@ test("rotation HTTP: explicit refresh is one native request; ordinary call never
   assert.ok(page.length > 0);
 });
 
-test("rotation HTTP: redirect, compression, stream, header/body limits and reset refuse without retry", { skip: !linux }, async (context) => {
+test("rotation HTTP: redirect, compression, stream, header/body limits and reset refuse without retry", { skip: !storeSupported }, async (context) => {
   for (const mode of ["redirect", "encoding", "stream", "headers", "body", "refresh-body", "reset", "unknown", "duplicate-auth", "tamper"]) {
     await context.test(mode, async (child) => {
       let before = 0;
@@ -177,7 +178,7 @@ test("rotation HTTP: redirect, compression, stream, header/body limits and reset
   }
 });
 
-test("rotation HTTP: total deadline defeats a body drip; cancellation and close never return body", { skip: !linux, timeout: 15000 }, async (context) => {
+test("rotation HTTP: total deadline defeats a body drip; cancellation and close never return body", { skip: !storeSupported, timeout: 15000 }, async (context) => {
   await context.test("deadline", async (child) => {
     const environment = await setup(child, (_state, _request, response) => {
       response.writeHead(200);
@@ -216,7 +217,7 @@ test("rotation HTTP: total deadline defeats a body drip; cancellation and close 
   });
 });
 
-test("rotation HTTP: signer lifetime loss prevents dispatch, and abort cleanup invokes no caller override", { skip: !linux }, async (context) => {
+test("rotation HTTP: signer lifetime loss prevents dispatch, and abort cleanup invokes no caller override", { skip: !storeSupported }, async (context) => {
   const environment = await setup(context, (state, _request, response, body, signature) => reply(state, response, signature, body));
   for (const timeout of [0, -1, 30001, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
     assert.throws(() => new rotation.RotationHTTPClient(environment.store, environment.user, timeout), denied("rotation_state_unknown"));

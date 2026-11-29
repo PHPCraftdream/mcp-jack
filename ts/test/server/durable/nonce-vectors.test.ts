@@ -11,8 +11,8 @@
  *
  * bad-signature-zero-writes and commit-then-authorization-refusal are driven at
  * the VERIFIER level (the durable-admission seam: a real Ed25519-signed request
- * through a Verifier wired to the durable store), mirroring Go
- * durable/nonce_vectors_linux_test.go: a tampered request target makes the real
+ * through a Verifier wired to the durable store), mirroring Go's durable nonce
+ * vector coverage: a tampered request target makes the real
  * signature check fail pre-admission, and a refusing native tool produces the
  * native 403 after the confirmed commit. Fence state is asserted in BOTH
  * directions through store.isFenced() for every vector whose fixture records it.
@@ -40,8 +40,9 @@ import { takeResultFinish } from "../../../src/server/durable/finish.js";
 import { intentIdOf, pairKeyOf } from "../../../src/server/durable/format.js";
 import type { DurableDocument, DurableMetadata, DurableReceipt } from "../../../src/server/durable/format.js";
 import { JackError } from "../../../src/core/errors.js";
+import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
-const linux = process.platform === "linux";
+const storeSupported = STORE_PLATFORM !== "unsupported";
 const DEPLOYMENT = "candidate-test-deployment";
 const WINDOW = 30;
 const AUD = "https://candidate-vector.test";
@@ -487,9 +488,9 @@ function unavailableCode(error: unknown): boolean {
   return error instanceof JackError && error.code === "durability_unavailable";
 }
 
-test("shared nonce vectors: verdict table drives every case", { skip: !linux }, (context) => {
+test("shared nonce vectors: verdict table drives every case", { skip: !storeSupported }, (context) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-nonce-vectors-")));
-  chmodSync(root, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(root, 0o700);
   context.after(() => rmSync(root, { recursive: true, force: true }));
 
   // Corpus totals across every vector: one classification per completed vector.

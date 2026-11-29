@@ -2,8 +2,8 @@
  * Durable admission seam end-to-end tests (candidate profile, spec/candidate/
  * durable-nonces.md sections 1, 2, 5): real Ed25519-signed requests through a
  * Verifier wired with the DurableNonceAdmission seam, the fetch adapter and
- * the node adapter. Linux-gated like the durable store tests (exclusive owner
- * marker file); every clock touch uses the injected clock.
+ * the node adapter. Store behaviours run on every supported platform;
+ * every clock touch uses the injected clock.
  */
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -31,8 +31,8 @@ import { DurableNonceStore } from "../../../src/server/durable/store.js";
 import type { DurableStoreInternalOptions } from "../../../src/server/durable/store-internal.js";
 import { DurableNonceAdmission } from "../../../src/server/durable/admission.js";
 import { takeResultFinish } from "../../../src/server/durable/finish.js";
-
-const linux = process.platform === "linux";
+import { STORE_PLATFORM } from "../../../src/internal/platform.js";
+const storeSupported = STORE_PLATFORM !== "unsupported";
 
 const DEPLOYMENT = "durable-admission-test-deployment";
 const WINDOW = 30;
@@ -56,7 +56,7 @@ function scriptClock(...values: number[]): () => number {
 /** Private 0700 scratch directory with a store file path inside it. */
 function directory(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-durable-admission-")));
-  chmodSync(dir, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(dir, 0o700);
   return join(dir, "nonce-store");
 }
 
@@ -152,7 +152,7 @@ async function errorCode(res: Response): Promise<string> {
 }
 
 test("durable admission: accepted request, volatile store untouched, replay after crash/restart refused unsigned",
-  { skip: !linux }, async () => {
+  { skip: !storeSupported }, async () => {
     const path = directory();
     const clock = scriptClock(100);
     DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
@@ -197,7 +197,7 @@ test("durable admission: accepted request, volatile store untouched, replay afte
   });
 
 test("durable admission: stale post-commit sample refuses 401 without dispatch and keeps the reservation",
-  { skip: !linux }, async () => {
+  { skip: !storeSupported }, async () => {
     const path = directory();
     // init, open, verify, entry, intent, final, post-commit: 131 is stale.
     const clock = scriptClock(100, 100, 100, 100, 100, 100, 131);
@@ -225,7 +225,7 @@ test("durable admission: stale post-commit sample refuses 401 without dispatch a
   });
 
 test("durable admission: clock_unsafe then durability_unavailable surface unsigned 503 through the fetch adapter",
-  { skip: !linux }, async () => {
+  { skip: !storeSupported }, async () => {
     const path = directory();
     // init 100, open 100, verify 100, entry sample 99: below high water.
     const clock = scriptClock(100, 100, 100, 99);
@@ -249,7 +249,7 @@ test("durable admission: clock_unsafe then durability_unavailable surface unsign
   });
 
 test("durable admission: window mismatch and explicit fence answer 503 state_changed / durability_unavailable",
-  { skip: !linux }, async () => {
+  { skip: !storeSupported }, async () => {
     const path = directory();
     const clock = scriptClock(100);
     DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
@@ -268,7 +268,7 @@ test("durable admission: window mismatch and explicit fence answer 503 state_cha
   });
 
 test("durable admission: node adapter finishes the admission after the response is written",
-  { skip: !linux }, async (t) => {
+  { skip: !storeSupported }, async (t) => {
     const path = directory();
     const clock = scriptClock(100);
     DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
@@ -322,7 +322,7 @@ function rawRequest(port: number, headers: Record<string, string>, body: Buffer)
 }
 
 test("durable admission: enrollment reserves durably before invite consumption and state change",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const path = directory();
     const clock = scriptClock(100);
     DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
@@ -452,56 +452,56 @@ function assertReceiptRefused(outcome: DurableAdmissionOutcome, store: DurableNo
 }
 
 test("durable admission: receipt intent id not bound to the request refuses and fences",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const { outcome, store } = probeReceipt((receipt) => ({ ...receipt, intentId: "Tampered-Intent" }));
     assertReceiptRefused(outcome, store);
   });
 
 test("durable admission: receipt format version not 1 refuses and fences",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const { outcome, store } = probeReceipt((receipt) => ({ ...receipt, version: receipt.version + 1 }));
     assertReceiptRefused(outcome, store);
   });
 
 test("durable admission: receipt with non-positive store generation refuses and fences",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const { outcome, store } = probeReceipt((receipt) => ({ ...receipt, storeGeneration: 0 }));
     assertReceiptRefused(outcome, store);
   });
 
 test("durable admission: receipt with non-positive owner generation refuses and fences",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const { outcome, store } = probeReceipt((receipt) => ({ ...receipt, ownerGeneration: 0 }));
     assertReceiptRefused(outcome, store);
   });
 
 test("durable admission: receipt with negative high water refuses and fences",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const { outcome, store } = probeReceipt((receipt) => ({ ...receipt, highWater: -1 }));
     assertReceiptRefused(outcome, store);
   });
 
 test("durable admission: receipt high water above the durable timestamp bound refuses and fences",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const { outcome, store } =
       probeReceipt((receipt) => ({ ...receipt, highWater: DURABLE_MAX_TIMESTAMP + 1 }));
     assertReceiptRefused(outcome, store);
   });
 
 test("durable admission: receipt high water farther than the window after the request refuses and fences",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const { outcome, store } = probeReceipt((receipt) => ({ ...receipt, highWater: 100 + WINDOW + 1 }));
     assertReceiptRefused(outcome, store);
   });
 
 test("durable admission: receipt high water farther than the window before the request refuses and fences",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const { outcome, store } = probeReceipt((receipt) => ({ ...receipt, highWater: 100 - WINDOW - 1 }));
     assertReceiptRefused(outcome, store);
   });
 
 test("durable admission: an unexpected error at the final sample fences the store and reports durability_unavailable",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const path = directory();
     // Samples: init, startup, entry, intent, FINAL; the final call throws a
     // plain Error AFTER the intent transaction committed.
@@ -647,7 +647,7 @@ test("verifier constructor: a volatile window above 120 is rejected", () => {
 });
 
 test("durable store: a colliding operation id is retried ONCE before any fence (Go parity)",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const path = directory();
     const clock = scriptClock(100);
     DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
@@ -683,7 +683,7 @@ test("durable store: a colliding operation id is retried ONCE before any fence (
   });
 
 test("durable store: two colliding operation ids still fence (retry is once, not unbounded)",
-  { skip: !linux }, () => {
+  { skip: !storeSupported }, () => {
     const path = directory();
     const clock = scriptClock(100);
     DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
