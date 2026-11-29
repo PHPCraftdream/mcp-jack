@@ -1,7 +1,8 @@
 //! Signed-stream interop server. Request verification and every response/frame
 //! signature are supplied by the SDK's `StreamLayer`.
 use super::wrapper::{
-    evidence, wait_for_release, Controls, EvidenceService, HandlerTask, SharedService, StreamBody,
+    drain_sender, evidence, wait_for_release, Controls, EvidenceService, HandlerTask,
+    SharedService, StreamBody,
 };
 #[cfg(target_os = "linux")]
 use super::{durable, rotation};
@@ -203,7 +204,7 @@ impl Handler {
     async fn produce(
         &self,
         request: http::Request<http_body_util::Full<Bytes>>,
-        mut sender: http_body_util::channel::Sender<Bytes, Infallible>,
+        sender: &mut http_body_util::channel::Sender<Bytes, Infallible>,
     ) {
         let (parts, body) = request.into_parts();
         let body_shutdown = self.controls.shutdown.notified();
@@ -268,7 +269,7 @@ impl Handler {
                 serde_json::json!({"event":"frame_suppressed","data_bytes":data_bytes,"frame_max_bytes":self.args.frame_max_bytes}),
                 "frame_suppressed",
             );
-            let _ = send(&mut sender, oversized, &self.controls).await;
+            let _ = send(sender, oversized, &self.controls).await;
             return;
         }
         let id = parsed.get("id").cloned().unwrap_or(serde_json::Value::Null);
@@ -282,7 +283,7 @@ impl Handler {
         };
         if scenario == "durable-live-replay" || scenario == "durable-restart-replay" {
             let first = serde_json::json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1,"message":"stream:first"}});
-            if !send(&mut sender, first, &self.controls).await {
+            if !send(sender, first, &self.controls).await {
                 return;
             }
             if scenario == "durable-live-replay" {
@@ -290,11 +291,11 @@ impl Handler {
                 if !wait_for_release(&self.controls).await {
                     return;
                 }
-                let _ = send(&mut sender, result, &self.controls).await;
+                let _ = send(sender, result, &self.controls).await;
                 self.controls.held_done.notify_one();
                 return;
             }
-            let _ = send(&mut sender, result, &self.controls).await;
+            let _ = send(sender, result, &self.controls).await;
             return;
         }
         let mut messages = Vec::new();
@@ -329,7 +330,7 @@ impl Handler {
             _ => {}
         }
         for message in messages {
-            if !send(&mut sender, message, &self.controls).await {
+            if !send(sender, message, &self.controls).await {
                 return;
             }
         }
@@ -374,7 +375,7 @@ impl Handler {
                 }
                 tokio::select! { _ = &mut release => break, _ = &mut shutdown => return, _ = tokio::time::sleep(Duration::from_millis(5)) => {} }
             }
-            let _ = send(&mut sender, result, &self.controls).await;
+            let _ = send(sender, result, &self.controls).await;
             return;
         }
         if scenario == "cancel" {
@@ -467,7 +468,9 @@ impl Service<http::Request<http_body_util::Full<Bytes>>> for Handler {
         Box::pin(async move {
             let (sender, body) = Channel::<Bytes, Infallible>::new(1);
             let task = tokio::spawn(async move {
-                handler.produce(request, sender).await;
+                let mut sender = sender;
+                handler.produce(request, &mut sender).await;
+                drain_sender(&mut sender, &handler.controls).await;
             });
             if let Ok(mut tasks) = task_registry.lock() {
                 // Concurrent-stream admission belongs to the SDK StreamRegistry.

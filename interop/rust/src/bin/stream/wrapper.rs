@@ -311,6 +311,28 @@ pub(super) fn register_held(controls: &Controls, request_sig: &Option<String>) {
     }
 }
 
+/// A `Channel` reader polls its frame queue and then its close signal, so a frame buffered just
+/// before the sender is dropped can be missed. An empty frame is accepted only after the previous
+/// frame was taken, and readers skip empty data frames: waiting for it empties the queue first.
+pub(super) async fn drain_sender(
+    sender: &mut http_body_util::channel::Sender<Bytes, Infallible>,
+    controls: &Controls,
+) {
+    if controls.shutdown_requested.load(Ordering::Acquire) {
+        return;
+    }
+    let shutdown = controls.shutdown.notified();
+    tokio::pin!(shutdown);
+    shutdown.as_mut().enable();
+    if controls.shutdown_requested.load(Ordering::Acquire) {
+        return;
+    }
+    tokio::select! {
+        _ = sender.send_data(Bytes::new()) => {}
+        _ = &mut shutdown => {}
+    }
+}
+
 pub(super) async fn wait_for_release(controls: &Controls) -> bool {
     if controls.release_requested.load(Ordering::Acquire) {
         return true;

@@ -287,6 +287,21 @@ fn send_final_end(
     let _ = block_on_until_or_cancelled(tx.send_data(chunk), Instant::now() + grace, cancellation);
 }
 
+/// Keeps the sender alive until the reader has taken every frame sent before.
+///
+/// `http_body_util::Channel` polls its frame queue and then its close signal as two separate
+/// steps. A sender that buffers its last frame and is dropped between them makes the reader see
+/// the end of the body without that frame, so the end frame of a stream could vanish. The channel
+/// holds one frame: an empty frame is accepted only after the previous one was taken, and a
+/// reader skips empty data frames, so waiting for it empties the queue before the sender drops.
+fn await_drained(
+    tx: &mut Sender<Bytes, std::convert::Infallible>,
+    deadline: Instant,
+    cancellation: &AtomicBool,
+) {
+    let _ = block_on_until_or_cancelled(tx.send_data(Bytes::new()), deadline, cancellation);
+}
+
 /// A deadline-free wait: the signalled future always completes.
 fn block_on<F: Future>(future: F) -> F::Output {
     block_on_until(future, None).expect("a deadline-free wait never expires")
@@ -629,12 +644,14 @@ fn pump(work: StreamWork, mut tx: Sender<Bytes, std::convert::Infallible>) {
     }
     // 2.16 and 5.1: exactly one end frame, cut back below the cutoff.
     let now_ms = now_ms();
+    let grace = FINAL_END_GRACE.min(Duration::from_millis(limits.max_stream_duration_ms));
+    let drain_by = Instant::now() + grace;
     pipe.finish(now_ms, &mut out);
     if !out.is_empty() {
         let chunk = Bytes::from(std::mem::take(&mut out));
-        let grace = FINAL_END_GRACE.min(Duration::from_millis(limits.max_stream_duration_ms));
         send_final_end(&mut tx, chunk, grace, &cancellation);
     }
+    await_drained(&mut tx, drain_by, &cancellation);
     // 3.7: the handler observes the cancelled request context when its body is dropped below.
     cancellation.store(true, Ordering::SeqCst);
 }
@@ -772,6 +789,84 @@ mod tests {
         );
         drop(slot);
         assert_eq!(registry.active("identity"), 0);
+    }
+
+    struct EmptySource;
+
+    impl ChunkSource for EmptySource {
+        fn next_chunk(&mut self, _deadline: Option<Instant>) -> ChunkOutcome {
+            ChunkOutcome::End
+        }
+    }
+
+    #[test]
+    fn pump_keeps_its_sender_until_the_end_frame_is_taken() {
+        use crate::user_key::ServerSigningKey;
+
+        let registry = Arc::new(StreamRegistry::new());
+        let slot = registry.try_acquire("identity", 1).expect("slot");
+        let (tx, mut body) = Channel::<Bytes, std::convert::Infallible>::new(1);
+        let seed = [7u8; 32];
+        let concrete_signer = Arc::new(StaticStreamSigner::new(
+            ServerSigningKey::from_bytes(&seed),
+            None,
+        ));
+        let signer: Arc<dyn StreamSigner> = concrete_signer.clone();
+        let open = StreamBuilder::open(
+            200,
+            "OsOug0yCJZPIkJ5Huk2UcIxlstzaz4b22EBRHfQHO0YgoHkDflI7kNPpSGO4HzueDASfxlEQRL1Kt45PN0pfBw",
+            "wltl591LbtvQV2vee3U5IpVRhqVxpnEeuh1NZh_mL88",
+            1_767_225_600,
+            "q9nUNYuH-Xf_cgJBVu4_Dg",
+            concrete_signer.as_ref(),
+        )
+        .expect("static signer creates a valid open header")
+        .1;
+        let limits = StreamLimits {
+            max_stream_duration_ms: 60_000,
+            ..StreamOptions::default().limits(30)
+        };
+        let work = StreamWork {
+            inner: Box::new(EmptySource),
+            sid: "q9nUNYuH-Xf_cgJBVu4_Dg".to_string(),
+            open_sig: open.sig,
+            open_ts: 1_767_225_600,
+            limits,
+            request_id: None,
+            method: "GET".to_string(),
+            cutoff: Box::new(|| None),
+            signer,
+            clock: Arc::new(|| 1_767_225_600),
+            release: None,
+            slot,
+            cancellation: Arc::new(AtomicBool::new(false)),
+        };
+        let (completed_tx, completed_rx) = std::sync::mpsc::channel();
+        let pump_thread = std::thread::spawn(move || {
+            pump(work, tx);
+            let _ = completed_tx.send(());
+        });
+
+        // The end frame sits in the queue untaken: dropping the sender now is the window in
+        // which a polling reader can miss it, so the pump must still hold the sender.
+        assert!(
+            completed_rx
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "the pump must not drop its sender while the end frame is still queued"
+        );
+        let mut delivered = 0usize;
+        while let Some(Ok(frame)) = block_on(body.frame()) {
+            if frame.into_data().is_ok_and(|data| data.has_remaining()) {
+                delivered += 1;
+            }
+        }
+        assert_eq!(delivered, 1, "the end frame reaches the reader");
+        completed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the pump finishes once the reader took everything");
+        pump_thread.join().expect("pump thread must finish");
+        assert_eq!(registry.active("identity"), 0, "pump must release its slot");
     }
 
     #[test]
