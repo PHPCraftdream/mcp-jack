@@ -11,7 +11,7 @@ use super::*;
 async fn tls_positive_path_signed_round_trip() {
     let oracle = oracle();
     let (ca_cert, ca_key) = gen_ca("mcp-jack test ca");
-    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca_cert, &ca_key);
+    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca_key);
     let (chain, key_der) = server_tls_parts(&leaf, &leaf_key, &ca_cert);
     let (listener, addr) = bind_loopback().await;
     let server = spawn_tls(
@@ -69,7 +69,7 @@ async fn unknown_ca_refused_as_transport_error() {
     let (client_ca, _client_ca_key) = gen_ca("client ca");
     // ...and an independent CA that actually signs the server cert.
     let (other_ca, other_ca_key) = gen_ca("unrelated ca");
-    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &other_ca, &other_ca_key);
+    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &other_ca_key);
     let (chain, key_der) = server_tls_parts(&leaf, &leaf_key, &other_ca);
     let (listener, addr) = bind_loopback().await;
     let server = spawn_tls(
@@ -100,7 +100,7 @@ async fn hostname_san_mismatch_refused_as_transport_error() {
     let oracle = oracle();
     let (ca_cert, ca_key) = gen_ca("mcp-jack test ca");
     // Trusted CA, but the SAN names a DNS host, never 127.0.0.1.
-    let (leaf, leaf_key) = gen_leaf("mcp.example.test", &ca_cert, &ca_key);
+    let (leaf, leaf_key) = gen_leaf("mcp.example.test", &ca_key);
     let (chain, key_der) = server_tls_parts(&leaf, &leaf_key, &ca_cert);
     let (listener, addr) = bind_loopback().await;
     let server = spawn_tls(
@@ -660,7 +660,7 @@ async fn tls_handshake_fragment_deadline_is_absolute() {
     const GAP: Duration = Duration::from_millis(80);
 
     let (ca, ca_key) = gen_ca("fragment deadline CA");
-    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca, &ca_key);
+    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca_key);
     let (chain, key) = server_tls_parts(&leaf, &leaf_key, &ca);
     let config = std::sync::Arc::new(tls_server_config(chain, key));
     let (listener, addr) = bind_loopback().await;

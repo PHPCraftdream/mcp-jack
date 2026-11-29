@@ -627,7 +627,7 @@ async fn extension_method_propfind_transmitted_exactly() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tls_trickling_body_completes_with_sufficient_deadline() {
     let (ca, ca_key) = gen_ca("paced TLS CA");
-    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca, &ca_key);
+    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca_key);
     let (chain, key) = server_tls_parts(&leaf, &leaf_key, &ca);
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let (listener, addr) = bind_loopback().await;
@@ -680,7 +680,7 @@ async fn tls_trickling_body_completes_with_sufficient_deadline() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tls_overall_deadline_bounds_trickling_chunked_body() {
     let (ca, ca_key) = gen_ca("paced TLS CA");
-    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca, &ca_key);
+    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca_key);
     let (chain, key) = server_tls_parts(&leaf, &leaf_key, &ca);
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let (listener, addr) = bind_loopback().await;
