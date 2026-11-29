@@ -661,7 +661,7 @@ async fn shutdown_joins_child_parked_in_tls_accept() {
     }
 
     let (ca_cert, ca_key) = gen_ca("mcp-jack test ca");
-    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca_cert, &ca_key);
+    let (leaf, leaf_key) = gen_leaf("127.0.0.1", &ca_key);
     let (chain, key_der) = server_tls_parts(&leaf, &leaf_key, &ca_cert);
     let (listener, addr) = bind_loopback().await;
     // Handler content is irrelevant: the handshake never completes because

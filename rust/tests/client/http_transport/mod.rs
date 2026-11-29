@@ -49,7 +49,7 @@ use mcp_jack::encoding::decode_b64url_fixed;
 use mcp_jack::signing::request_signing_string;
 
 // ---------------------------------------------------------------------------
-// Certificate generation (rcgen 0.13, runtime-generated; all material is
+// Certificate generation (rcgen 0.14, runtime-generated; all material is
 // public test material, nothing is checked in).
 // ---------------------------------------------------------------------------
 
@@ -60,7 +60,20 @@ fn gen_key() -> KeyPair {
 
 /// A self-signed CA certificate + key (rcgen: `IsCa::Ca(BasicConstraints::
 /// Unconstrained)` plus the key usages that let it sign and be verified).
-fn gen_ca(common_name: &str) -> (rcgen::Certificate, KeyPair) {
+/// The CA signing material: rcgen 0.14 signs a leaf through an `Issuer` built from the CA's
+/// parameters and key, so both stay together.
+struct TestIssuer {
+    params: CertificateParams,
+    key: KeyPair,
+}
+
+impl TestIssuer {
+    fn issuer(&self) -> rcgen::Issuer<'_, &KeyPair> {
+        rcgen::Issuer::from_params(&self.params, &self.key)
+    }
+}
+
+fn gen_ca(common_name: &str) -> (rcgen::Certificate, TestIssuer) {
     let mut params = CertificateParams::new(Vec::<String>::new()).expect("empty SAN list is valid");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![
@@ -73,17 +86,13 @@ fn gen_ca(common_name: &str) -> (rcgen::Certificate, KeyPair) {
         .push(DnType::CommonName, common_name);
     let key = gen_key();
     let cert = params.self_signed(&key).expect("self-signed CA");
-    (cert, key)
+    (cert, TestIssuer { params, key })
 }
 
 /// A server certificate for `san` (an IP address string such as "127.0.0.1"
 /// becomes an iPAddress SAN via `SanType::IpAddress`, a DNS name stays a
 /// DnsName SAN) signed by `issuer`.
-fn gen_leaf(
-    san: &str,
-    issuer: &rcgen::Certificate,
-    issuer_key: &KeyPair,
-) -> (rcgen::Certificate, KeyPair) {
+fn gen_leaf(san: &str, issuer: &TestIssuer) -> (rcgen::Certificate, KeyPair) {
     let mut params = CertificateParams::new(vec![san.to_string()]).expect("valid SAN");
     params.is_ca = IsCa::ExplicitNoCa;
     params.key_usages = vec![
@@ -97,7 +106,7 @@ fn gen_leaf(
         .push(DnType::CommonName, "mcp-jack http-transport test");
     let key = gen_key();
     let cert = params
-        .signed_by(&key, issuer, issuer_key)
+        .signed_by(&key, &issuer.issuer())
         .expect("signed leaf");
     (cert, key)
 }
