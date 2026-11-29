@@ -1,6 +1,14 @@
 # Embedding rmcp behind mcp-jack
 
-**Status:** source-inspected design; no implementation, compilation, or runtime compatibility claim. **Reviewed:** 2026-11-28. **Pin:** `rmcp = "=3.9.0"`, confirmed by `tools/mcp-e2e/rust/Cargo.lock:690-693` (`[[package]] name = "rmcp"`, version `3.9.0`). Upstream references below use the `rmcp-v3.9.0` tag; tags are not immutable commit receipts. Local pointers refer to repository source. This is a proposal, not an API or CI change.
+**Status:** implemented as `tools/rmcp-embedding`; both integration tests pass in CI (job `mcp rmcp embedding`, run 46243218413 on PR 207). **Reviewed:** 2026-11-29. **Pin:** `rmcp = "=3.9.0"`, confirmed by `tools/mcp-e2e/rust/Cargo.lock:690-693` (`[[package]] name = "rmcp"`, version `3.9.0`). Upstream references below use the `rmcp-v3.9.0` tag; tags are not immutable commit receipts. Local pointers refer to repository source.
+
+## Implementation
+
+- Where: isolated crate `tools/rmcp-embedding` (own `Cargo.lock`, exact pins, no SDK change). `src/lib.rs` has `build_service`, `examples/server.rs` is a runnable loopback server, `tests/embedding.rs` is the integration test. CI job `mcp-rmcp-embedding` runs `cargo fmt --check`, locked strict Clippy and `cargo test --locked`.
+- Profile: legacy 2025-11-25, stateless JSON, one exact allowed host, rmcp and Jack request caps both 1 MiB, a whole-request `tokio::time::timeout` around the service in the connection bridge (5 s in the test, 10 s in the example; on expiry the fixture aborts the connection task, a deployment should answer with an error instead).
+- Passing in CI over real TCP with the Rust client: a signed `read_note` succeeds; an unsigned `tools/call` gets 401 `missing_auth` and the tool is not invoked; a non-admin `set_note` gets MCP error -32600 and the note is unchanged; an admin `set_note` succeeds and the next read returns it; replaying the exact accepted signed request gets 401 `replayed_nonce` and the tool is not invoked; a signed `initialize` against a stateful service gets a signed 501 `streaming_unsupported`; a signed GET against a stateless service gets 405. This also shows that `VerifiedIdentity` reaches the tool through the request-parts extension, as analyzed.
+- Deviations and findings: (1) no SDK change was needed, the design's "no identity-bridge API" holds; (2) the `replayed_nonce` refusal carries no `Jack-Auth` (the verifier does not mark it `nonce_recorded`, `rust/src/server/http/mod.rs:625-637`), so the test asserts status and code only; (3) `rmcp` 3.9.0 resolves `sha2` 0.11.2 next to the SDK's 0.10.9, imposed by the dependency graph, no `[patch]` or git source; (4) the blocking Rust client runs in `spawn_blocking`, and the client selects `ClientEra::Legacy` explicitly; (5) the `Accept: application/json, text/event-stream` header is added by a small `Transport` wrapper after signing, because the Jack signature does not cover it.
+- Keys in the fixture are TEST ONLY. The example does not print its OS-assigned port.
 
 ## Verdict
 
@@ -27,17 +35,17 @@ let hyper_service = hyper_util::service::TowerToHyperService::new(jack);
 // Serve hyper_service over Hyper using TokioIo.
 ```
 
-Here `MyHandler`, `MySessionManager`, and the configuration values are illustrative concrete types; this sketch is not compiled. `mcp-jack`'s feature dependency list is at `rust/Cargo.toml:16-19`; Tokio is optional through the client-http feature (`rust/Cargo.toml:19,38-41`). A fixture that embeds HTTP must explicitly declare its runtime and Hyper/Hyper-util dependencies and features rather than assume mcp-jack enables them.
+Here `MyHandler`, `MySessionManager`, and the configuration values are illustrative concrete types; this sketch is not compiled; the compiled, CI-run version is `tools/rmcp-embedding/src/lib.rs`. `mcp-jack`'s feature dependency list is at `rust/Cargo.toml:16-19`; Tokio is optional through the client-http feature (`rust/Cargo.toml:19,38-41`). A fixture that embeds HTTP must explicitly declare its runtime and Hyper/Hyper-util dependencies and features rather than assume mcp-jack enables them.
 
 ## 2. Response limits, streams, and bounded behavior
 
 `HandlerConfig.max_response_bytes` documents a response cap (`rust/src/server/http/mod.rs:116-124`); the HTTP wrapper's limits and defaults are described at `rust/src/server/http/mod.rs:3-20`. `buffer_body` enforces buffering/capping (`rust/src/server/http/mod.rs:575-606`). The forwarding path checks SSE before buffering and signs a 501 refusal for `text/event-stream` without polling the body (`rust/src/server/http/forward.rs:164-205`, especially `:167-196`). Thus an rmcp SSE response is refused, not converted into JSON or delivered as a stream. The no-SSE GET refusal is distinct: operations documentation maps Go's 501 `streaming_unsupported` to upstream SSE, and notes TypeScript initialize may use SSE even in JSON mode (`docs/operations.md:294-307`).
 
-The byte cap is not a time bound: a body not labeled event-stream that never emits a frame, or emits only empty frames, can still wait indefinitely (`rust/src/server/http/mod.rs:11-18`). The Jack wrapper itself has no built-in deadline. A deployment should wrap the whole service with an explicit deadline and align request body caps. rmcp's default request body cap is 4 MiB (rmcp v3.9.0, `crates/rmcp/src/transport/streamable_http_server/tower.rs:226-235`); Jack's default request limit is 1 MiB (`rust/src/server/http/mod.rs:83-90,113-124`). Configure them coherently and retain the smaller security boundary unless the owner approves another limit.
+The byte cap is not a time bound: a body not labeled event-stream that never emits a frame, or emits only empty frames, can still wait indefinitely (`rust/src/server/http/mod.rs:11-18`). The Jack wrapper itself has no built-in deadline. A deployment should wrap the whole service with an explicit deadline. rmcp's request body cap is explicitly set to 1 MiB via `StreamableHttpServerConfig::with_max_request_body_bytes(1 << 20)`; Jack's default request limit is 1 MiB (`rust/src/server/http/mod.rs:83-90,113-124`).
 
 ## 3. Protocol mode and request/response behavior
 
-rmcp v3.9.0 supports legacy and modern versions; `LATEST` is 2026-07-28 (`crates/rmcp/src/model.rs:168-209`). Its server config defaults to stateful legacy mode, non-JSON responses, localhost/127.0.0.1/::1 allowed hosts, empty/disabled allowed origins, and a 4 MiB request cap (`crates/rmcp/src/transport/streamable_http_server/tower.rs:226-235,336-347`). Configuration methods include `with_legacy_session_mode`, `with_json_response`, and host/origin configuration (`crates/rmcp/src/transport/streamable_http_server/tower.rs:364-410`). All ranges are rmcp v3.9.0.
+rmcp v3.9.0 supports legacy and modern versions; `LATEST` is 2026-07-28 (`crates/rmcp/src/model.rs:168-209`). Its server config defaults to stateful legacy mode, non-JSON responses, localhost/127.0.0.1/::1 allowed hosts, empty/disabled allowed origins, and a 4 MiB request cap (`crates/rmcp/src/transport/streamable_http_server/tower.rs:296-301,336-349`). `build_service` overrides the request cap to 1 MiB with `with_max_request_body_bytes` (`tools/rmcp-embedding/src/lib.rs:143-148`). Configuration methods include `with_legacy_session_mode`, `with_json_response`, host/origin configuration, and `with_max_request_body_bytes` (`crates/rmcp/src/transport/streamable_http_server/tower.rs:354-412`).
 
 For the bounded example, choose legacy 2025-11-25, `legacy_session_mode: false`, and `json_response: true`. The existing fixture explicitly selects `ProtocolVersion::V_2025_11_25` (`tools/mcp-e2e/rust/src/bin/server.rs:48-53`) and configures `.with_legacy_session_mode(false).with_json_response(true).with_allowed_hosts(["upstream"])` (`tools/mcp-e2e/rust/src/bin/server.rs:123-131`). The fixture README and compatibility design describe it as no-session JSON mode (`tools/mcp-e2e/README.md:3-19`; `docs/design/mcp-compatibility.md:73-92`). This is evidence for the chosen configuration, not proof that this fixture's gateway path is same-process Jack embedding.
 
@@ -57,7 +65,7 @@ The forwarder inserts verified identity into request extensions after verificati
 A tool can therefore extract parts and inspect `parts.extensions.get::<VerifiedIdentity>()`, or use `RequestContext<RoleServer>` and inspect `ctx.extensions.get::<http::request::Parts>()`. The identity lookup and authorization example below are sketches, **UNVERIFIED** until compiled and tested:
 
 ```text
-UNVERIFIED pseudocode; not compiled.
+Pseudocode; the compiled, CI-run version is `tools/rmcp-embedding/src/lib.rs`.
 identity = parts.extensions.get::<VerifiedIdentity>()
 for each state-changing tool:
     if identity is missing OR identity.admin() is false: return MCP error
@@ -79,32 +87,23 @@ No blanket unknown-header rejection was found in the inspected request paths; rm
 
 The existing Rust E2E fixture pins rmcp 3.9.0 and selects 2025-11-25 (`tools/mcp-e2e/rust/src/bin/server.rs:48-53`); its README describes no-session JSON mode (`tools/mcp-e2e/README.md:3-19`). But it runs rmcp behind the Go gateway over a Unix socket, not same-process/TCP/in-process Jack embedding, and excludes SSE, sessions, cancellation, and modern protocol (`tools/mcp-e2e/README.md:74-103`). It proves none of those embedding paths. Treat the constructor/bounds analysis in §1 as source inspection only.
 
-## 7. Proposed implementation and validation plan (not authorized edits)
+## 7. Validation plan and result
 
-1. Add a new isolated fixture crate under `tools/`, with its own `Cargo.lock`; depend on `rmcp = "=3.9.0"` with the `transport-streamable-http-server` feature (as `tools/mcp-e2e/rust/Cargo.toml:17-21` does) and local mcp-jack by path. Pin its runtime, Hyper/Hyper-util, and any other direct dependencies exactly. Do not modify existing fixture or production manifests as part of this design.
-2. Create a minimal server using `StreamableHttpService`, Jack `JackLayer`, and a Hyper listener. Configure legacy 2025-11-25, stateless JSON, exact allowed Host entries, coherent body caps, and a whole-service deadline. Offer one read-only tool and one state-changing admin-only tool; prohibit SSE-producing/subscription tools in this profile.
-3. Add an isolated CI fixture gate. Prefer a dedicated `mcp-rmcp-embedding` job, modeled on `.github/workflows/ci.yml:468-516`'s isolated `mcp-compat-e2e` fixture/locked release build and `:582-604`'s separately packaged consumer pattern. Do not put it in `consumer-rust`: this is an SDK server + HTTP embedding fixture, not a package consumer test. Alternative: add a separate isolated step to `mcp-compat-e2e`; keep its lockfile/build distinct and explain the ownership choice.
-4. Test over in-process TCP with a signed client request reaching the read tool; unsigned request refused; non-admin changing-tool call rejected; replay refused. Exercise POST with both required Accept media types and verify JSON terminal result. Verify stateful/SSE initialize or GET receives signed 501, stateless GET without event store receives 405, and SSE-producing tool behavior cannot be mistaken for JSON success. Record status, content type, signature, tool invocation counts and bounded deadlines. These are future assertions, not results.
-5. Keep modern profile, sessions, cancellation, SSE delivery, and broader SDK interoperability out of the first acceptance claim. Expand only with separate tests and explicit profile decisions.
-
-The repository's current `mcp-compat-e2e` workflow is at `.github/workflows/ci.yml:468-516`; consumer-rust packaging/testing is at `:582-604`. Neither supplies evidence for this same-process embedding proposal.
+The plan (isolated crate, legacy stateless JSON profile, `JackLayer` over rmcp in one process, dedicated CI job, tests for the read, refusal, authorization, replay and 501/405 cases) was implemented as described under "Implementation" above. Still out of scope: the modern profile, sessions, cancellation, SSE delivery and broader SDK interoperability; each needs its own tests and an explicit profile decision.
 
 ## Owner questions (plain language; recommendations)
 
 1. **Should the first fixture lock rmcp 3.9.0 and MCP 2025-11-25, with no sessions and no tool SSE?** Recommendation: yes; this is the bounded JSON profile supported by the inspected fixture and avoids Jack's SSE refusal.
 2. **May the deployment use onion or custom Host names?** Recommendation: yes, only by explicitly adding approved authorities (including intended ports) to rmcp `allowed_hosts`; keep defaults otherwise.
 3. **Should each changing tool enforce the verified identity's admin flag?** Recommendation: yes; missing identity or non-admin must return an MCP error. Do not add a Jack API for this.
-4. **What deadline and response-size cap should apply?** Recommendation: wrap the whole Jack service in a deadline and align rmcp's request cap with Jack's 1 MiB default; the byte cap alone does not bound time.
+4. **What deadline and response-size cap should apply?** Recommendation: wrap the whole Jack service in a deadline; rmcp's request cap is already aligned to Jack's 1 MiB default.
 5. **Where should the fixture run in CI: a dedicated job or an isolated step in `mcp-compat-e2e`?** Recommendation: dedicated `mcp-rmcp-embedding` job, for clear ownership and isolation; a separate step is acceptable only if it retains its own crate/lock/build boundary.
 6. **Should Jack add a public identity-bridge API before API freeze?** Recommendation: no; request-parts extensions already expose verified identity to rmcp tools on the inspected paths.
 
 ## UNVERIFIED
 
-- The Rust wiring sketch, exact constructors/imports/features, Hyper listener, and direct service composition have not been compiled or run.
-- `Incoming` acceptance follows Jack's generic bounds; its concrete trait-bound satisfaction in the proposed dependency versions has not been compiled.
-- Extraction of `VerifiedIdentity` through rmcp `Extension` or `RequestContext`, and the sample authorization policy, have not been compiled or exercised.
-- The complete end-to-end request path, replay behavior, signatures, timeout enforcement, and stateful/stateless HTTP outcomes in an embedded fixture have not been tested.
-- Exact 2025-11-25 pairing and tool policy are design recommendations, not conformance certification; no modern Jack/rmcp pairing is validated.
-- Hyper/runtime feature selection, dependency resolution, MSRV, isolated CI cost, and workflow ownership remain to be decided and tested.
-- How rmcp 3.9.0 selects between its legacy and modern protocol eras at runtime (a version constant versus a mode switch such as the legacy-session flag), and which modern guarantees `with_profile` on Jack's side adds, is not established here; only the legacy 2025-11-25 stateless JSON profile is proposed.
-- No compilation, tests, package operations, generators or downloads were run for this document. The layout lint (`node tools/layout/check-layout.mjs --root .`) was run once after it was written and reported `layout ok: 1129 code files checked`.
+- Only the legacy 2025-11-25 stateless JSON profile is exercised; no modern profile, sessions, SSE delivery or cancellation.
+- The deadline is configured but its expiry path is not triggered by a test; neither is rmcp's request-cap refusal.
+- The CI job runs on Linux only; Windows behavior of the fixture is not run.
+- The crate declares `rust-version = "1.88"` but CI builds it with stable; it is not checked with 1.88.
+- The 2025-11-25 pairing and tool policy are not a conformance certification.
