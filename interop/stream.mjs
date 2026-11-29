@@ -268,7 +268,7 @@ function launchResolved(resolved, args, timeout = 30000) {
   const child = spawn(command, [...prefix, ...args], { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] });
   const startedAt = Date.now();
   children.add(child);
-  let stdout = '', stderr = '', pending = '', timedOut = false, firstByteAt = null, killedAt = null, killTimer;
+  let stdout = '', stderr = '', pending = '', timedOut = false, firstByteAt = null, killedAt = null, exitedAt = null, killTimer;
   const lineQueue = [], lineWaiters = [];
   child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
   child.stdout.on('data', chunk => {
@@ -282,7 +282,7 @@ function launchResolved(resolved, args, timeout = 30000) {
     }
   });
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8000); });
-  const processInfo = { child, startedAt, get firstByteAt() { return firstByteAt; }, get killedAt() { return killedAt; }, get stdout() { return stdout; }, get stderr() { return stderr; },
+  const processInfo = { child, startedAt, get firstByteAt() { return firstByteAt; }, get killedAt() { return killedAt; }, get exitedAt() { return exitedAt; }, get stdout() { return stdout; }, get stderr() { return stderr; },
     write(value) { if (!child.stdin.destroyed) child.stdin.write(value); },
     nextLine(timeoutMs = 10000) {
       if (lineQueue.length) return Promise.resolve(lineQueue.shift());
@@ -300,7 +300,7 @@ function launchResolved(resolved, args, timeout = 30000) {
       killTimer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 1200);
     }, timeout);
     child.once('error', rejectDone);
-    child.once('close', (code, signal) => { clearTimeout(timer); clearTimeout(killTimer); for (const waiter of lineWaiters.splice(0)) waiter.reject(Error('child closed')); children.delete(child); resolveDone({ code, signal, stdout, stderr, timedOut }); });
+    child.once('close', (code, signal) => { exitedAt = Date.now(); clearTimeout(timer); clearTimeout(killTimer); for (const waiter of lineWaiters.splice(0)) waiter.reject(Error('child closed')); children.delete(child); resolveDone({ code, signal, stdout, stderr, timedOut }); });
   });
   return processInfo;
 }
@@ -857,12 +857,14 @@ async function main() {
           failed++;
           console.log(`FAIL ${scenario.id}: ${error.message}`);
           const last = clientProcess?.lastResult;
-          if (last) console.log(`  client stdout: ${String(last.stdout).slice(0, 3000)}\n  client stderr: ${String(last.stderr).slice(0, 1000)}`);
+          if (last) console.log(`  client stdout: ${String(last.stdout).slice(0, 3000)}\n  client stderr: ${String(last.stderr).slice(0, 3000)}`);
           if (diagLog && existsSync(diagLog)) console.log(`  request log: ${readFileSync(diagLog, 'utf8').slice(0, 3000)}`);
           if (server?.stderr) console.log(`  server stderr: ${server.stderr.slice(-2000)}`);
           if (clientProcess) {
             const iso = value => value === null ? 'never' : new Date(value).toISOString();
             console.log(`  timeline: started=${iso(clientProcess.startedAt)} firstByte=${iso(clientProcess.firstByteAt)} killed=${clientProcess.killedAt === null ? 'running' : iso(clientProcess.killedAt)}`);
+            // Unix ms, comparable with the t= stamps in the client and server stderr.
+            console.log(`  timeline-ms: started=${clientProcess.startedAt} firstByte=${clientProcess.firstByteAt} exited=${clientProcess.exitedAt} killed=${clientProcess.killedAt}`);
           }
         } finally {
           if (concurrencyHeld && server) server.write(`${JSON.stringify({ action: 'release' })}\n`);

@@ -1,6 +1,8 @@
 //! Signed-stream interop server. Request verification and every response/frame
 //! signature are supplied by the SDK's `StreamLayer`.
-use super::wrapper::{wait_for_release, Controls, HandlerTask, SharedService, StreamBody};
+use super::wrapper::{
+    evidence, wait_for_release, Controls, EvidenceService, HandlerTask, SharedService, StreamBody,
+};
 #[cfg(target_os = "linux")]
 use super::{durable, rotation};
 use bytes::Bytes;
@@ -844,13 +846,17 @@ pub fn run() -> ! {
                     let controls = controls.clone();
                     let args = args.clone();
                     connections.push(tokio::spawn(async move {
-                        let service = hyper_util::service::TowerToHyperService::new(
+                        let service = hyper_util::service::TowerToHyperService::new(EvidenceService(
                             SharedService::new(layer.layer(handler), controls.clone(), args.clone()),
-                        );
+                        ));
                         // Half-close: the raw replay client shuts its write side right after the request.
-                        let _ = hyper::server::conn::http1::Builder::new()
+                        let served = hyper::server::conn::http1::Builder::new()
                             .half_close(true)
                             .serve_connection(hyper_util::rt::TokioIo::new(socket), service).await;
+                        match served {
+                            Ok(()) => evidence(format_args!("connection closed")),
+                            Err(error) => evidence(format_args!("connection error: {error}")),
+                        }
                     }));
                 }
             }

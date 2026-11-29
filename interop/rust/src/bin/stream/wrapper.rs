@@ -2,6 +2,7 @@ use super::server::{append_log_visible, parse_jack_auth, request_row, Args};
 use bytes::Bytes;
 use http_body_util::channel::Channel;
 use http_body_util::BodyExt;
+use hyper::body::{Body, Frame, SizeHint};
 use std::{
     convert::Infallible,
     future::Future,
@@ -197,6 +198,107 @@ where
                 append_log_visible(&args, row, "request");
             }
             Ok(response)
+        })
+    }
+}
+
+/// Failure evidence: one Unix-ms stamped line on stderr, comparable with the client and harness
+/// timelines; the harness prints the stderr tail only when a scenario fails.
+pub(super) fn evidence(message: std::fmt::Arguments<'_>) {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    eprintln!("t={at} {message}");
+}
+
+/// Reports what the connection takes from the response body and when the body is released.
+pub(super) struct EvidenceBody {
+    inner: StreamBody,
+    frames: usize,
+    bytes: usize,
+}
+
+impl Body for EvidenceBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(frame))) => {
+                let size = frame.data_ref().map_or(0, Bytes::len);
+                self.frames += 1;
+                self.bytes += size;
+                evidence(format_args!("body frame {} bytes={size}", self.frames));
+            }
+            Poll::Ready(None) => evidence(format_args!(
+                "body end frames={} bytes={}",
+                self.frames, self.bytes
+            )),
+            _ => {}
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+impl Drop for EvidenceBody {
+    fn drop(&mut self) {
+        evidence(format_args!(
+            "body dropped frames={} bytes={}",
+            self.frames, self.bytes
+        ));
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct EvidenceService<S>(pub(super) S);
+
+impl<S> Service<http::Request<hyper::body::Incoming>> for EvidenceService<S>
+where
+    S: Service<http::Request<hyper::body::Incoming>, Response = http::Response<StreamBody>>,
+    S::Future: Send + 'static,
+    S::Error: 'static,
+{
+    type Response = http::Response<EvidenceBody>;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: http::Request<hyper::body::Incoming>) -> Self::Future {
+        evidence(format_args!(
+            "request {} {}",
+            request.method(),
+            request.uri().path()
+        ));
+        let future = self.0.call(request);
+        Box::pin(async move {
+            let (parts, body) = future.await?.into_parts();
+            evidence(format_args!(
+                "response head status={}",
+                parts.status.as_u16()
+            ));
+            Ok(http::Response::from_parts(
+                parts,
+                EvidenceBody {
+                    inner: body,
+                    frames: 0,
+                    bytes: 0,
+                },
+            ))
         })
     }
 }
