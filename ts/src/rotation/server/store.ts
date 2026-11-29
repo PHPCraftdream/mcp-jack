@@ -27,7 +27,7 @@ function normalized(input: RotationServerStoreOptions): { options: NormalizedOpt
 }
 
 /**
- * Concrete private Linux server ring store: exclusive owner, independent monotone ClockGuard,
+ * Concrete platform-profiled server ring store: exclusive owner, independent monotone ClockGuard,
  * exact whole-ring CAS of a single fixed-P publication. Sync callbacks/I/O must be bounded and non-reentrant.
  * Does not select signers, authorize responses, or recover dirty/unknown state.
  */

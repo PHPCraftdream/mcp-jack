@@ -7,6 +7,10 @@ import { test } from "node:test";
 import { client, encodeBase64URL, keyId, rotation } from "../../../src/index.js";
 import { corpus, denies, overlapping, root, serverFrom, trustFrom, validateServer, WINDOW } from "../../support/rotation-server-fixtures.js";
 import type { Mutable } from "../../support/rotation-server-fixtures.js";
+import { STORE_PLATFORM } from "../../../src/internal/platform.js";
+
+const storeSupported = STORE_PLATFORM !== "unsupported";
+const linuxPrivacyProfile = STORE_PLATFORM === "linux";
 
 // Deterministic PRNG: a fixed seed reproduces every refusal.
 const SEED = 0x5eed00a3;
@@ -355,17 +359,18 @@ test("server-key pages serve generated rings exactly and refuse wrong cursors or
   assert.equal(rest.complete, true, `seed=${SEED} subject=short-ring-rest-complete`);
 });
 
-test("private store files refuse every single-byte corruption", { skip: process.platform !== "linux" }, (context) => {
+test("private store files refuse every single-byte corruption", { skip: STORE_PLATFORM === "unsupported" }, (context) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-rotation-property-")));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
-  chmodSync(dir, 0o700);
+  if (linuxPrivacyProfile) chmodSync(dir, 0o700);
   const config: rotation.RotationServerStoreOptions = { binding: corpus.binding, checkpoint: root, window: WINDOW, anchorReference: "opaque-provider/anchor", now: () => 1000 };
   const path = join(dir, "ring");
   rotation.RotationServerStore.initializeUnused(path, config);
   const original = readFileSync(path);
-  // Clean copies need explicit mode 0600: the owner profile refuses any other file mode.
+  // Corruption vectors run on both profiles, independent of file permissions.
+  const copyMode = STORE_PLATFORM === "linux" ? 0o600 : undefined;
   const cleanPath = join(dir, "clean");
-  writeFileSync(cleanPath, original, { mode: 0o600 });
+  writeFileSync(cleanPath, original, copyMode === undefined ? {} : { mode: copyMode });
   const store = rotation.RotationServerStore.open(cleanPath, config);
   assert.equal(store.snapshot().snapshot.trust.revision, 1, `seed=${SEED} subject=positive-control`);
   store.close();
@@ -374,7 +379,7 @@ test("private store files refuse every single-byte corruption", { skip: process.
     const mutated = Buffer.from(original);
     mutated[index] = initial ^ 1;
     const casePath = join(dir, `case-${index}`);
-    writeFileSync(casePath, mutated, { mode: 0o600 });
+    writeFileSync(casePath, mutated, copyMode === undefined ? {} : { mode: copyMode });
     assert.throws(() => rotation.RotationServerStore.open(casePath, config), unavailable, `seed=${SEED} byte=${index}`);
     exercised += 1;
   }
@@ -386,7 +391,7 @@ test("private store files refuse every single-byte corruption", { skip: process.
     assert.ok(initial !== undefined, `seed=${SEED} byte=${index}`);
     mutated[index] = initial ^ 0x80;
     const casePath = join(dir, `case-high-${sample}-${index}`);
-    writeFileSync(casePath, mutated, { mode: 0o600 });
+    writeFileSync(casePath, mutated, copyMode === undefined ? {} : { mode: copyMode });
     assert.throws(() => rotation.RotationServerStore.open(casePath, config), unavailable, `seed=${SEED} byte=${index} xor=0x80`);
   }
   assert.equal(exercised, original.length, `seed=${SEED} subject=sweep-complete`);

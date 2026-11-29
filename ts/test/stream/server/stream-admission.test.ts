@@ -15,6 +15,7 @@ import { DurableNonceStore } from "../../../src/server/durable/store.js";
 import { jackStream } from "../../../src/server/http/stream.js";
 import { fixtureNow, seedSignerByName } from "../../support/client-harness.js";
 import { authOf, newStreamServer, parseFrames, readAll, signedPost, sseResponse, verifyBody } from "../support/stream-harness.js";
+import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
 /** The one ordinary notification the handler forwards in these tests. */
 const MESSAGE = '{"jsonrpc":"2.0","method":"notifications/events/active"}';
@@ -32,8 +33,8 @@ const SVC_PUBLIC_KEY = seedSignerByName("svc").publicKey();
 const DEPLOYMENT = "stream-admission-test-deployment";
 const DURABLE_WINDOW = 30;
 
-/** The durable store is Linux-gated like the rotation stores (private owner marker). */
-const linux = process.platform === "linux";
+/** The durable store profile supports Linux privacy checks and Windows ordinary-file semantics. */
+const storeSupported = STORE_PLATFORM !== "unsupported";
 
 test("stream server: the per-identity concurrent stream limit refuses before any byte", { timeout: 30_000 }, async () => {
   const harness = newStreamServer({ streams: { maxConcurrentStreams: 1 } });
@@ -152,11 +153,11 @@ test("stream server: the nonce is reserved before the stream opens and the repla
   assert.ok(!replayBody.includes("jack:"), "the refusal body carries no signed frame");
 });
 
-test("stream server: a durable-store replay is refused while the first handler still runs", { skip: !linux, timeout: 30_000 }, async () => {
+test("stream server: a durable-store replay is refused while the first handler still runs", { skip: !storeSupported, timeout: 30_000 }, async () => {
   // A fresh private temp directory for the durable store, as in
   // ts/test/server/durable/admission.test.ts (owner marker, 0700 directory).
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-stream-admission-")));
-  chmodSync(dir, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(dir, 0o700);
   const path = join(dir, "nonce-store");
   const clock = (): number => fixtureNow;
   DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: DURABLE_WINDOW, now: clock });

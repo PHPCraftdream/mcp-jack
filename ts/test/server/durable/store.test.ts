@@ -1,9 +1,3 @@
-/**
- * Durable nonce store unit tests: lifetime owner, admission ordering,
- * restart/crash behaviour, high-water latch, bounded purge, capacity limits
- * and strict loading. Linux-gated like the rotation server-store tests;
- * every clock touch uses the injected clock.
- */
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,8 +11,9 @@ import type { DurableStoreOptions as RootDurableStoreOptions } from "../../../sr
 import type { DurableStoreInternalOptions } from "../../../src/server/durable/store-internal.js";
 import type { DurableDocument, DurableMetadata, DurableReceipt } from "../../../src/server/durable/format.js";
 import { JackError } from "../../../src/core/errors.js";
+import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
-const linux = process.platform === "linux";
+const storeSupported = STORE_PLATFORM !== "unsupported";
 const DEPLOYMENT = "durable-store-test-deployment";
 const WINDOW = 30;
 
@@ -42,7 +37,7 @@ const operationIdInjectionIsInternal: RootDurableStoreOptions = {
 
 function directory(): { dir: string; path: string } {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-durable-store-")));
-  chmodSync(dir, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(dir, 0o700);
   return { dir, path: join(dir, "nonce-store") };
 }
 
@@ -135,13 +130,30 @@ function simulateCrash(path: string): void {
   unlinkSync(path + ".owner");
 }
 
-test("durable store: initialize, exclusive owner, reserve, unsigned replay, clean reopen", { skip: !linux },
+test("durable store: unsupported platforms fail closed before clock or file creation", { skip: STORE_PLATFORM === "win32" ? "Unsupported-platform behavior is exercised only on unsupported hosts" : STORE_PLATFORM !== "unsupported" }, (context) => {
+  const { dir, path } = directory();
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  let calls = 0;
+  const config = options(() => { calls++; return 100; });
+  assert.throws(() => DurableNonceStore.initializeUnused(path, config), unavailable);
+  assert.throws(() => DurableNonceStore.open(path, config), unavailable);
+  assert.throws(() => DurableNonceStore.inspectRecovery(path, config), unavailable);
+  assert.equal(calls, 0, "unsupported operations do not sample the clock");
+  assert.equal(existsSync(path), false);
+  assert.equal(existsSync(path + ".owner"), false);
+});
+
+test("durable store: initialize, exclusive owner, reserve, unsigned replay, clean reopen", { skip: !storeSupported },
   (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const config = options(scriptClock(100, 100, 100, 100));
     assert.throws(() => DurableNonceStore.open(path, config), unavailable);
     DurableNonceStore.initializeUnused(path, config);
+    const initializedBytes = readFileSync(path);
+    assert.throws(() => DurableNonceStore.initializeUnused(path, config), unavailable,
+      "exclusive create refuses an existing store");
+    assert.deepEqual(readFileSync(path), initializedBytes, "exclusive-create refusal preserves the original bytes");
     assert.equal(existsSync(path + ".owner"), false);
     const store = DurableNonceStore.open(path, config);
     assert.throws(() => DurableNonceStore.open(path, config), unavailable, "second owner must be refused");
@@ -173,7 +185,7 @@ test("durable store: initialize, exclusive owner, reserve, unsigned replay, clea
     reopened.close();
   });
 
-test("durable store: delayed crypto and delayed final refuse and clean up the intent", { skip: !linux },
+test("durable store: delayed crypto and delayed final refuse and clean up the intent", { skip: !storeSupported },
   (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -199,7 +211,7 @@ test("durable store: delayed crypto and delayed final refuse and clean up the in
     store2.close();
   });
 
-test("durable store: purge at H=216 then restart at 215 fails closed and the latch persists", { skip: !linux },
+test("durable store: purge at H=216 then restart at 215 fails closed and the latch persists", { skip: !storeSupported },
   (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -219,7 +231,7 @@ test("durable store: purge at H=216 then restart at 215 fails closed and the lat
   });
 
 test("durable store: crash after intent never auto-redelivers; reconciled store keeps the dirty gate",
-  { skip: !linux }, (context) => {
+  { skip: !storeSupported }, (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const config = options(scriptClock(100, 100, 100, 100), (phase) => (phase === "intent" ? "commit" : undefined));
@@ -246,7 +258,7 @@ test("durable store: crash after intent never auto-redelivers; reconciled store 
       "a reconciled store still refuses reopen");
   });
 
-test("durable store: unknown final commit fences and reconciles found and absent to tombstones", { skip: !linux },
+test("durable store: unknown final commit fences and reconciles found and absent to tombstones", { skip: !storeSupported },
   (context) => {
     for (const injection of ["commit", "abort"] as const) {
       const { dir, path } = directory();
@@ -272,7 +284,7 @@ test("durable store: unknown final commit fences and reconciles found and absent
   });
 
 test("durable store: reconcile refuses clean stores and stale dirty snapshot hashes; inspect refuses an open owner",
-  { skip: !linux }, (context) => {
+  { skip: !storeSupported }, (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const config = options(scriptClock(100, 100, 100, 100));
@@ -313,7 +325,7 @@ test("durable store: reconcile refuses clean stores and stale dirty snapshot has
     assert.equal(reconciled.tombstones.length, 1, "the exact intent becomes terminal");
   });
 
-test("durable store: conversion at 4096 combined entries is permitted; over-cap loads reject", { skip: !linux },
+test("durable store: conversion at 4096 combined entries is permitted; over-cap loads reject", { skip: !storeSupported },
   (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -334,7 +346,7 @@ test("durable store: conversion at 4096 combined entries is permitted; over-cap 
     assert.throws(() => DurableNonceStore.open(path, config), unavailable);
   });
 
-test("durable store: intents and tombstones count against capacity without live eviction", { skip: !linux },
+test("durable store: intents and tombstones count against capacity without live eviction", { skip: !storeSupported },
   (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -371,7 +383,7 @@ test("durable store: intents and tombstones count against capacity without live 
     assert.throws(() => store3.close(), unavailable, "close refuses at the tombstone cap");
   });
 
-test("durable store: purge removes at most 128 expired rows per transaction", { skip: !linux }, (context) => {
+test("durable store: purge removes at most 128 expired rows per transaction", { skip: !storeSupported }, (context) => {
   const { dir, path } = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   // 200 rows expired at 91 (ts=61, W=30); H=100; entry at 101 purges a bounded batch.
@@ -395,7 +407,7 @@ test("durable store: purge removes at most 128 expired rows per transaction", { 
   store.close();
 });
 
-test("durable store: expiry equality stays live; only retainUntil+1 after an H advance expires", { skip: !linux },
+test("durable store: expiry equality stays live; only retainUntil+1 after an H advance expires", { skip: !storeSupported },
   (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -419,7 +431,7 @@ test("durable store: expiry equality stays live; only retainUntil+1 after an H a
     store2.close();
   });
 
-test("durable store: snapshot change, window mismatch and out-of-domain timestamps refuse", { skip: !linux },
+test("durable store: snapshot change, window mismatch and out-of-domain timestamps refuse", { skip: !storeSupported },
   (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -442,7 +454,7 @@ test("durable store: snapshot change, window mismatch and out-of-domain timestam
     store.close();
   });
 
-test("durable store: invalid clock samples fail closed and fence durably", { skip: !linux }, (context) => {
+test("durable store: invalid clock samples fail closed and fence durably", { skip: !storeSupported }, (context) => {
   const { dir, path } = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = options(scriptClock(100, 100, Number.NaN));
@@ -458,7 +470,7 @@ test("durable store: invalid clock samples fail closed and fence durably", { ski
   assert.throws(() => DurableNonceStore.open(path, config), unavailable);
 });
 
-test("durable store: strict loading rejects tampered and noncanonical documents", { skip: !linux }, (context) => {
+test("durable store: strict loading rejects tampered and noncanonical documents", { skip: !storeSupported }, (context) => {
   const { dir, path } = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const row = rowFor("strict", 0);
@@ -502,7 +514,7 @@ function seededPayload(good: Buffer): string {
 }
 
 test("durable store: load refuses duplicate members, whitespace and noncanonical numbers",
-  { skip: !linux }, (context) => {
+  { skip: !storeSupported }, (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const row = rowFor("canonical", 0);
@@ -573,7 +585,7 @@ function invalidStore(error: unknown): boolean {
 }
 
 test("durable store: open refuses a clean store with unresolved intents until explicit recovery",
-  { skip: !linux }, (context) => {
+  { skip: !storeSupported }, (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const config = options(scriptClock(100));
@@ -591,7 +603,7 @@ test("durable store: open refuses a clean store with unresolved intents until ex
   });
 
 test("durable store: open refuses a clean store at the tombstone cap until explicit recovery",
-  { skip: !linux }, (context) => {
+  { skip: !storeSupported }, (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const config = options(scriptClock(100));
@@ -613,7 +625,7 @@ test("durable store: open refuses a clean store at the tombstone cap until expli
   });
 
 test("durable store: recovery inspect and reconcile refuse a deployment or window mismatch",
-  { skip: !linux }, (context) => {
+  { skip: !storeSupported }, (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const intent = rowFor("mismatch-intent", 0);
@@ -659,27 +671,31 @@ test("durable store: recovery inspect and reconcile refuse a deployment or windo
     assert.equal(existsSync(cleanPath + ".owner"), false, "a clean close removes the owner marker");
   });
 
-test("durable store: recovery holds the exclusive owner and reads through private-file checks",
-  { skip: !linux }, (context) => {
-    const { dir, path } = directory();
+test("durable store: recovery holds the exclusive owner and applies platform privacy checks",
+  { skip: !storeSupported }, (context) => {
+    const { dir } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
-    const intent = rowFor("owner-intent", 0);
     const config = options(scriptClock(100));
+    const relativePath = `mcp-jack-relative-${process.pid}-${randomBytes(8).toString("hex")}`;
+    assert.throws(() => DurableNonceStore.open(relativePath, config), unavailable);
+    assert.throws(() => DurableNonceStore.initializeUnused(relativePath, config), unavailable);
+    assert.equal(existsSync(relativePath), false, "relative paths must be rejected without creating a file");
 
-    // A store file that is not a private 0600 file refuses inspection
-    // (the private-file checks of the open path apply to recovery too).
+    const path = join(dir, "recovery");
+    const intent = rowFor("owner-intent", 0);
     DurableNonceStore.seedDocumentForTest(path, doc(meta({ dirty: true }), [], [intent], []));
-    chmodSync(path, 0o644);
-    assert.throws(() => DurableNonceStore.inspectRecovery(path, config), unavailable,
-      "a non-private store file must refuse inspection");
-    assert.throws(() => DurableNonceStore.reconcileUnknown(path, config, "x", intent), unavailable);
-    chmodSync(path, 0o600);
+    // Only Linux enforces the private-file mode during recovery. Keep the
+    // generic recovery and lifetime-owner assertions active on Windows.
+    if (STORE_PLATFORM === "linux") {
+      chmodSync(path, 0o644);
+      assert.throws(() => DurableNonceStore.inspectRecovery(path, config), unavailable,
+        "a non-private store file must refuse inspection");
+      assert.throws(() => DurableNonceStore.reconcileUnknown(path, config, "x", intent), unavailable);
+      chmodSync(path, 0o600);
+    }
     const snapshot = DurableNonceStore.inspectRecovery(path, config);
     assert.equal(snapshot.intents.length, 1);
 
-    // A live owner marker fences recovery: the exclusive owner is taken even
-    // for inspection (Go InspectRecovery). A clean store opens and holds the
-    // marker; the unresolved intent is seeded through the test-only seam.
     const livePath = join(dir, "live-owner");
     DurableNonceStore.seedDocumentForTest(livePath, doc(meta(), [], [], []));
     const live = DurableNonceStore.open(livePath, config);
@@ -689,7 +705,6 @@ test("durable store: recovery holds the exclusive owner and reads through privat
       "recovery must refuse while a live owner holds the marker");
     assert.throws(() => DurableNonceStore.reconcileUnknown(livePath, config, "x", intent), unavailable,
       "reconcile must refuse while a live owner holds the marker");
-    // The owner abandons the marker (simulated crash with the intent outstanding).
     simulateCrash(livePath);
     const crashed = DurableNonceStore.inspectRecovery(livePath, config);
     assert.equal(crashed.dirty, true);
@@ -701,7 +716,7 @@ test("durable store: recovery holds the exclusive owner and reads through privat
   });
 
 test("durable store: an unexpected non-JackError inside reserve fences the owner and reports durability_unavailable",
-  { skip: !linux }, (context) => {
+  { skip: !storeSupported }, (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     // Samples: init, startup, entry, intent, FINAL. The final clock call
@@ -729,7 +744,7 @@ test("durable store: an unexpected non-JackError inside reserve fences the owner
   });
 
 test("durable store: a fenced close releases the owner marker and reports recovery-required (Go/Rust parity)",
-  { skip: !linux }, (context) => {
+  { skip: !storeSupported }, (context) => {
     const { dir, path } = directory();
     context.after(() => rmSync(dir, { recursive: true, force: true }));
     const config = options(scriptClock(100, 100, Number.NaN));

@@ -5,7 +5,7 @@
  * clock/server selection events are driven through the real TypeScript code:
  *
  * - client_cases: the trusted snapshot is seeded into a real
- *   RotationTrustStore (Linux-gated, like the neighbouring rotation store
+ *   RotationTrustStore (supported Linux/Windows profiles) and the signed response
  *   tests) and the signed response is fed to RotationController.acceptRefresh,
  *   the entry point a real client uses after a signed response. The clock is
  *   an injected, scripted store clock (no wall time).
@@ -61,8 +61,9 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { client, encodeBase64URL, formatResponseAuth, JackError, keyId, rotation, TOOL_SERVER_KEY } from "../../src/index.js";
 import { fixture } from "../support/fixtures/index.js";
+import { STORE_PLATFORM } from "../../src/internal/platform.js";
 
-const linux = process.platform === "linux";
+const storeSupported = STORE_PLATFORM !== "unsupported";
 const ENDPOINT = "https://svc.example.test/mcp";
 const AUDIENCE = "https://svc.example.test";
 const BINDING = { endpoint: ENDPOINT, aud: AUDIENCE };
@@ -138,7 +139,7 @@ assert.deepEqual(Object.values(vectors.server_errors).sort(), [400, 409, 503], "
 
 function directory(context: TestContext, label: string): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), `mcp-jack-state-vectors-${label}-`)));
-  chmodSync(root, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(root, 0o700);
   context.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -369,7 +370,7 @@ const SEAMS = new Map<string, (env: ClientEnvironment, entry: ClientCase) => ((i
 ]);
 
 for (const entry of vectors.client_cases) {
-  test(`state vectors client: ${entry.id}`, { skip: !linux }, (context) => {
+  test(`state vectors client: ${entry.id}`, { skip: !storeSupported }, (context) => {
     driveClientCase(context, entry);
   });
 }
@@ -413,7 +414,7 @@ function clockEnvironment(context: TestContext, entry: EventCase): ClockEnvironm
   return { store, path, options, setCurrent: (value) => { current = value; } };
 }
 
-test("state vectors clock: clock-rollback-latches", { skip: !linux }, (context) => {
+test("state vectors clock: clock-rollback-latches", { skip: !storeSupported }, (context) => {
   const entry = vectors.event_cases.filter((candidate) => candidate.id === "clock-rollback-latches")[0];
   assert.ok(entry);
   const env = clockEnvironment(context, entry);
@@ -446,7 +447,7 @@ function guardRevision(entry: EventCase): number {
   return entry.input.guard.revision;
 }
 
-test("state vectors clock: clock-equal-is-noop", { skip: !linux }, (context) => {
+test("state vectors clock: clock-equal-is-noop", { skip: !storeSupported }, (context) => {
   const entry = vectors.event_cases.filter((candidate) => candidate.id === "clock-equal-is-noop")[0];
   assert.ok(entry);
   const env = clockEnvironment(context, entry);
@@ -460,7 +461,7 @@ test("state vectors clock: clock-equal-is-noop", { skip: !linux }, (context) => 
   assert.equal(after.revision, entry.expect.revision, "equal sample performs no durable write");
 });
 
-test("state vectors clock: clock-rollback-latch-unknown-is-unavailable", { skip: !linux }, (context) => {
+test("state vectors clock: clock-rollback-latch-unknown-is-unavailable", { skip: !storeSupported }, (context) => {
   const entry = vectors.event_cases.filter((candidate) => candidate.id === "clock-rollback-latch-unknown-is-unavailable")[0];
   assert.ok(entry);
   const env = clockEnvironment(context, entry);
@@ -501,7 +502,7 @@ test("state vectors clock: clock-rollback-latch-unknown-is-unavailable", { skip:
   assert.equal(clock.unsafe, entry.expect.unsafe);
 });
 
-test("state vectors clock: clock-advance-persists-revision", { skip: !linux }, (context) => {
+test("state vectors clock: clock-advance-persists-revision", { skip: !storeSupported }, (context) => {
   const entry = vectors.event_cases.filter((candidate) => candidate.id === "clock-advance-persists-revision")[0];
   assert.ok(entry);
   const env = clockEnvironment(context, entry);
@@ -570,7 +571,7 @@ function serverEnvironment(context: TestContext, label: string, publicationTimes
   };
 }
 
-test("state vectors selection: same-second-greatest-ordinal-wins", { skip: !linux }, (context) => {
+test("state vectors selection: same-second-greatest-ordinal-wins", { skip: !storeSupported }, (context) => {
   const entry = vectors.event_cases.filter((candidate) => candidate.id === "same-second-greatest-ordinal-wins")[0];
   assert.ok(entry);
   assert.equal(entry.input.kind, "selection");
@@ -621,7 +622,7 @@ function authorizeAndSign(env: ServerEnvironment, entry: EventCase): EmissionOut
   return { signCount, finalError };
 }
 
-test("state vectors emission: server-final-eligible-single-signature", { skip: !linux }, (context) => {
+test("state vectors emission: server-final-eligible-single-signature", { skip: !storeSupported }, (context) => {
   const entry = vectors.event_cases.filter((candidate) => candidate.id === "server-final-eligible-single-signature")[0];
   assert.ok(entry);
   const env = serverEnvironment(context, entry.id, [1000, 4600]);
@@ -630,7 +631,7 @@ test("state vectors emission: server-final-eligible-single-signature", { skip: !
   assert.equal(outcome.signCount, entry.expect.signatures, "exactly one signature is produced");
 });
 
-test("state vectors emission: server-final-cutoff-no-resign", { skip: !linux }, (context) => {
+test("state vectors emission: server-final-cutoff-no-resign", { skip: !storeSupported }, (context) => {
   const entry = vectors.event_cases.filter((candidate) => candidate.id === "server-final-cutoff-no-resign")[0];
   assert.ok(entry);
   const env = serverEnvironment(context, entry.id, [1000, 4600]);
@@ -643,7 +644,7 @@ test("state vectors emission: server-final-cutoff-no-resign", { skip: !linux }, 
   assert.equal(outcome.signCount, entry.expect.signatures, "one prepared signature");
 });
 
-test("state vectors emission: server-final-generation-fence-no-fallback (documented deviation)", { skip: !linux }, (context) => {
+test("state vectors emission: server-final-generation-fence-no-fallback (documented deviation)", { skip: !storeSupported }, (context) => {
   const entry = vectors.event_cases.filter((candidate) => candidate.id === "server-final-generation-fence-no-fallback")[0];
   assert.ok(entry);
   assert.equal(entry.input.kind, "emission");

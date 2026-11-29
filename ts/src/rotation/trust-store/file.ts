@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, statfsSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
+import { refuseWindowsSymlink, STORE_PLATFORM, storePlatformForPath } from "../../internal/platform.js";
 import { RotationError } from "../wire/record.js";
 import { ROTATION_MAX_TRUST_SNAPSHOT_BYTES } from "../snapshot/trust-json.js";
 
@@ -11,7 +12,10 @@ function refuse(code = "rotation_state_unavailable"): never {
 }
 
 function privateDirectory(path: string): void {
-  if (process.platform !== "linux" || process.getuid === undefined || !isAbsolute(path) || normalize(path) !== path) refuse();
+  const platform = storePlatformForPath(path);
+  if (platform === "unsupported") refuse();
+  if (platform === "win32") return;
+  if (process.getuid === undefined || !isAbsolute(path) || normalize(path) !== path) refuse();
   const uid = process.getuid();
   const parent = dirname(path);
   for (let current = parent;; current = dirname(current)) {
@@ -27,13 +31,23 @@ function privateDirectory(path: string): void {
 
 function checkFile(fd: number, maximum: number): number {
   const value = fstatSync(fd);
-  if (process.getuid === undefined || !value.isFile() || value.uid !== process.getuid() ||
-    (value.mode & 0o777) !== 0o600 || value.nlink !== 1 || !Number.isSafeInteger(value.size) || value.size < 1 || value.size > maximum) refuse();
+  if (STORE_PLATFORM === "linux") {
+    if (process.getuid === undefined || !value.isFile() || value.uid !== process.getuid() ||
+      (value.mode & 0o777) !== 0o600 || value.nlink !== 1 || !Number.isSafeInteger(value.size) || value.size < 1 || value.size > maximum) refuse();
+  } else if (STORE_PLATFORM === "win32") {
+    if (!value.isFile() || !Number.isSafeInteger(value.size) || value.size < 1 || value.size > maximum) refuse();
+  } else {
+    refuse();
+  }
   return value.size;
 }
 
 function readPrivate(path: string, maximum: number): Buffer {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  if (STORE_PLATFORM === "win32") refuseWindowsSymlink(path);
+  const flags = STORE_PLATFORM === "linux"
+    ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    : constants.O_RDONLY;
+  const fd = openSync(path, flags);
   try {
     const size = checkFile(fd, maximum);
     const bytes = Buffer.alloc(size);
@@ -51,6 +65,8 @@ function readPrivate(path: string, maximum: number): Buffer {
 }
 
 function syncDirectory(path: string): void {
+  if (STORE_PLATFORM === "win32") return;
+  if (STORE_PLATFORM !== "linux") refuse();
   const fd = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
@@ -80,7 +96,9 @@ export class RotationFileOwner {
   private static acquire(path: string): RotationFileOwner {
     privateDirectory(path);
     const marker = Buffer.from(`mcp-jack/rotation-owner/v1\n${randomBytes(32).toString("base64url")}\n`, "ascii");
-    const fd = openSync(path + ".owner", constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+      (STORE_PLATFORM === "linux" ? constants.O_NOFOLLOW : 0);
+    const fd = STORE_PLATFORM === "linux" ? openSync(path + ".owner", flags, 0o600) : openSync(path + ".owner", flags);
     try { writeOwned(fd, marker); } finally { closeSync(fd); }
     syncDirectory(path);
     return new RotationFileOwner(path, marker);
@@ -100,7 +118,9 @@ export class RotationFileOwner {
     try {
       if (!bounded(bytes)) refuse();
       owner = this.acquire(path);
-      const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+        (STORE_PLATFORM === "linux" ? constants.O_NOFOLLOW : 0);
+      const fd = STORE_PLATFORM === "linux" ? openSync(path, flags, 0o600) : openSync(path, flags);
       created = true;
       try { writeOwned(fd, bytes); } finally { closeSync(fd); }
       syncDirectory(path);
@@ -155,10 +175,17 @@ export class RotationFileOwner {
     if (!Buffer.from(this.read()).equals(before)) refuse("rotation_state_changed");
     const temporary = join(dirname(this.path), `.${basename(this.path)}.${randomBytes(16).toString("hex")}.tmp`);
     try {
-      const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+        (STORE_PLATFORM === "linux" ? constants.O_NOFOLLOW : 0);
+      const fd = STORE_PLATFORM === "linux" ? openSync(temporary, flags, 0o600) : openSync(temporary, flags);
       try { writeOwned(fd, next); } finally { closeSync(fd); }
+      if (STORE_PLATFORM === "win32") refuseWindowsSymlink(this.path);
       this.ensure();
       renameSync(temporary, this.path);
+      if (STORE_PLATFORM === "win32") {
+        // Successful temp-file fsync + rename performs replace, but without directory fsync the rename's directory-entry persistence after a crash is not guaranteed.
+        return;
+      }
       syncDirectory(this.path);
     } catch {
       this.fenced = true;

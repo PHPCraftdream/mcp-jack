@@ -9,8 +9,9 @@ import { client, Code, encodeBase64URL, JackError, keyId, rotation, ServerKeyToo
 import { MAX_ANNOUNCE_RING_KEYS, MAX_RETIRED } from "../../../src/rotation/server/provider.js";
 import type { NativeCall } from "../../../src/index.js";
 import { corpus, denies, WINDOW } from "../../support/rotation-server-fixtures.js";
+import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
-const linux = process.platform === "linux";
+const storeSupported = STORE_PLATFORM !== "unsupported";
 const GRACE = rotation.ROTATION_GRACE_SECONDS;
 const unavailable = denies("rotation_state_unavailable");
 
@@ -31,7 +32,7 @@ function seed(index: number): client.InMemorySigner {
 /** Store with an anchor key for signer 0 and a provider with pinned handles `ref-<i>` for the listed indexes. */
 function environment(context: TestContext, pinned: readonly number[] = [0, 1, 2], start = 1000): Environment {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-server-provider-")));
-  chmodSync(dir, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(dir, 0o700);
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const signers = [0, 1, 2].map(seed);
   const first = signers[0];
@@ -53,7 +54,7 @@ function publicKey(env: Environment, index: number): string {
   return encodeBase64URL(signer.publicKey());
 }
 
-test("server provider: fixed-P announcements pick the greatest eligible signer and keep pending handles required", { skip: !linux }, (context) => {
+test("server provider: fixed-P announcements pick the greatest eligible signer and keep pending handles required", { skip: !storeSupported }, (context) => {
   const env = environment(context);
   const selected = (): string => {
     const { snapshot } = env.store.snapshot();
@@ -81,7 +82,7 @@ test("server provider: fixed-P announcements pick the greatest eligible signer a
   assert.equal(selected(), publicKey(env, 2));
 });
 
-test("server provider: announce refusals never retry or change the committed ring", { skip: !linux }, (context) => {
+test("server provider: announce refusals never retry or change the committed ring", { skip: !storeSupported }, (context) => {
   const env = environment(context);
   const kid = (index: number): string => env.kids[index] as string;
   assert.throws(() => env.provider.announce("ref-1", kid(2)), unavailable, "reference and kid must be one configured identity");
@@ -110,7 +111,7 @@ test("server provider: announce refusals never retry or change the committed rin
   assert.equal(nestedEnv.store.snapshot().snapshot.trust.revision, 2);
 });
 
-test("server provider: handles, readiness and retired keys", { skip: !linux }, (context) => {
+test("server provider: handles, readiness and retired keys", { skip: !storeSupported }, (context) => {
   const env = environment(context);
   env.provider.announce("ref-1", env.kids[1] as string);
   // A pending handle is required: the provider is not ready to serve without it.
@@ -122,7 +123,7 @@ test("server provider: handles, readiness and retired keys", { skip: !linux }, (
   assert.throws(() => new rotation.RotationServerProvider(env.store, [env.keys[0] as rotation.RotationServerKey]), unavailable);
 });
 
-test("server provider: configured handles are validated and copied", { skip: !linux }, (context) => {
+test("server provider: configured handles are validated and copied", { skip: !storeSupported }, (context) => {
   const env = environment(context);
   const good = env.keys[0] as rotation.RotationServerKey;
   const signer = env.signers[0] as client.InMemorySigner;
@@ -158,7 +159,7 @@ function refusal(status: number, code: string): (error: unknown) => boolean {
   return (error) => error instanceof JackError && error.httpStatus === status && error.code === code;
 }
 
-test("jack.server.key tool: one ring view, selected signer and exact refusal mapping", { skip: !linux }, (context) => {
+test("jack.server.key tool: one ring view, selected signer and exact refusal mapping", { skip: !storeSupported }, (context) => {
   const env = environment(context);
   const tool = new ServerKeyTool(env.store, env.provider);
   const published = env.provider.announce("ref-1", env.kids[1] as string);
@@ -190,7 +191,7 @@ test("jack.server.key tool: one ring view, selected signer and exact refusal map
   assert.throws(() => tool.call(call()), refusal(503, "rotation_state_unavailable"));
 });
 
-test("jack.server.key tool: leases are released on every path so the store can close", { skip: !linux }, (context) => {
+test("jack.server.key tool: leases are released on every path so the store can close", { skip: !storeSupported }, (context) => {
   const env = environment(context);
   const tool = new ServerKeyTool(env.store, env.provider);
   env.provider.announce("ref-1", env.kids[1] as string);
@@ -201,12 +202,12 @@ test("jack.server.key tool: leases are released on every path so the store can c
   assert.throws(() => tool.call(call()), refusal(503, "rotation_state_unavailable"));
 });
 
-test("server provider: announce refuses a ring that would grow beyond the servable key bound", { skip: !linux }, (context) => {
+test("server provider: announce refuses a ring that would grow beyond the servable key bound", { skip: !storeSupported }, (context) => {
   // Invariant: the announce limit is derived from the retired limit, the literal 1024 is not repeated.
   assert.equal(MAX_ANNOUNCE_RING_KEYS, MAX_RETIRED + 1);
   const count = 5; // 1 anchor key + 4 announce candidates.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-server-provider-capacity-")));
-  chmodSync(dir, 0o700);
+  if (STORE_PLATFORM === "linux") chmodSync(dir, 0o700);
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const signers = Array.from({ length: count }, (_, index) => seed(index));
   const first = signers[0];

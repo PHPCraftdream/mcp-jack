@@ -23,7 +23,7 @@ function normalized(input: RotationStoreOptions): { options: NormalizedOptions; 
   }
 }
 
-/** Concrete private Linux profile; sync callbacks/I/O must be bounded and non-reentrant. */
+/** Platform-profiled trust store; sync callbacks/I/O must be bounded and non-reentrant. */
 export class RotationTrustStore {
   private fenced = false;
   private closed = false;
