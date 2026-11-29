@@ -1,5 +1,7 @@
 # Windows client design
 
+**Contracts (proposals, pending the owner questions in section 8):** the private-file security contract is `windows-storage-contract.md` (plan step 2) and the bridge stdio contract is `windows-stdio-contract.md` (plan step 4). Their Microsoft and Go-source facts were read on 2026-11-29; native behavior is still UNVERIFIED and gated by native `windows-latest` tests.
+
 **Status:** design only; no Windows implementation or support claim. Repository observations below are cited with full repo-relative paths and line ranges. Every Windows API-specific behavior and Windows-specific implementation guarantee is **UNVERIFIED**; no Windows API semantics are asserted as established. This design note is the only current task; no code work has been performed.
 
 ## 1. Current state and evidence
