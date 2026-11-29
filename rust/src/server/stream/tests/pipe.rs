@@ -12,7 +12,7 @@ use crate::server::stream::{
 };
 use crate::stream::{
     parse_frame, signal_data, FrameKind, SignedOpen, SseReader, StaticStreamSigner, StreamBuilder,
-    StreamCode, StreamSigner, StreamVerifier, StreamVerifierConfig, MIN_FRAME_MAX_BYTES,
+    StreamCode, StreamSigner, StreamVerifier, StreamVerifierBuilder, MIN_FRAME_MAX_BYTES,
 };
 
 // TEST ONLY: spec/fixtures/keys.json ("svc").
@@ -83,20 +83,17 @@ fn pipe(
 }
 
 fn verifier(open: &SignedOpen, cutoff: Option<i64>) -> StreamVerifier {
-    let mut config = StreamVerifierConfig::pinned(KID, signer().verifying_key(), REQUEST_SIG);
-    // Every frame of these tests is within the 30 s window of the open ts.
-    config.now = Arc::new(|| OPEN_TS);
-    if let Some(activation) = cutoff {
-        config.keys = BTreeMap::from([(
-            KID.to_string(),
-            RotationResponseKey {
-                public_key: signer().verifying_key(),
-                not_before: 0,
-                known_cutoff: Some(activation),
-            },
-        )]);
-    }
-    let mut verifier = StreamVerifier::new(config);
+    let keys = BTreeMap::from([(
+        KID.to_string(),
+        RotationResponseKey {
+            public_key: signer().verifying_key(),
+            not_before: 0,
+            known_cutoff: cutoff,
+        },
+    )]);
+    let mut verifier = StreamVerifierBuilder::new(keys, REQUEST_SIG)
+        .clock(Arc::new(|| OPEN_TS))
+        .build();
     verifier
         .open(200, &[("Jack-Auth".to_string(), open.jack_auth.clone())])
         .expect("valid open header");

@@ -12,7 +12,7 @@
 //!
 //! 1. `validate_base_url`            (fixture_validate_base_url_and_request_target)
 //! 2. `request_target`               (same test)
-//! 3. `Client::new`                  (fixture_client_new)
+//! 3. `RpcClientBuilder::try_build`  (fixture_client_new)
 //! 4. `load_profile`                 (fixture_load_profile_and_from_profile)
 //! 5. `Client::from_profile`         (same test)
 //! 6. `SigningTransport::round_trip`    (fixture_signing_transport_round_trip)
@@ -33,7 +33,7 @@ use crate::common::harness::*;
 use mcp_jack::auth_header::parse_request_auth;
 use mcp_jack::client::error::ClientError;
 use mcp_jack::client::profile::{load_profile, Profile};
-use mcp_jack::client::rpc::{Client, Config};
+use mcp_jack::client::rpc::{Client, RpcClientBuilder};
 use mcp_jack::client::signer::{InMemorySigner, Signer};
 use mcp_jack::client::transport::{
     HttpRequest, HttpResponse, SigningTransport, Transport, TransportError,
@@ -172,19 +172,17 @@ fn cases() -> Vec<UrlPolicyCase> {
     f.cases
 }
 
-fn config(url: &str, spy: Spy) -> (Config, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+fn config(url: &str, spy: Spy) -> (RpcClientBuilder, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let calls = Arc::clone(&spy.calls);
     let signs = Arc::clone(&spy.signs);
-    let cfg = Config {
-        base_url: url.to_string(),
-        aud: FIXTURE_AUD.to_string(),
-        signer: spy.signer,
-        server_key: TestServer::new().pub_key,
-        transport: Arc::new(spy.transport),
-        now: Some(fixed_clock(FIXTURE_NOW)),
-        nonce: None,
-        window_seconds: 0,
-    };
+    let cfg = RpcClientBuilder::new(
+        url,
+        FIXTURE_AUD,
+        spy.signer,
+        TestServer::new().pub_key,
+        Arc::new(spy.transport),
+    )
+    .clock(fixed_clock(FIXTURE_NOW));
     (cfg, calls, signs)
 }
 
@@ -247,7 +245,7 @@ fn fixture_validate_base_url_and_request_target() {
 }
 
 #[test]
-fn fixture_client_new() {
+fn fixture_client_builder() {
     let mut failures = Vec::new();
     let all = cases();
     let mut n_new = 0usize;
@@ -255,21 +253,24 @@ fn fixture_client_new() {
         n_new += 1;
         let s = spy();
         let (cfg, calls, signs) = config(&c.url, s);
-        let ok = Client::new(cfg).is_ok();
+        let ok = cfg.try_build().is_ok();
         if ok != c.allow {
             failures.push(format!(
-                "{}: Client::new({:?}) ok={ok} allow={}",
+                "{}: RpcClientBuilder::try_build({:?}) ok={ok} allow={}",
                 c.name, c.url, c.allow
             ));
         }
         if calls.load(Ordering::SeqCst) != 0 || signs.load(Ordering::SeqCst) != 0 {
-            failures.push(format!("{}: Client::new made a call or signature", c.name));
+            failures.push(format!(
+                "{}: RpcClientBuilder::try_build made a call or signature",
+                c.name
+            ));
         }
     }
     finish(
-        "Client::new",
+        "RpcClientBuilder::try_build",
         failures,
-        &[("Client::new", n_new)],
+        &[("RpcClientBuilder::try_build", n_new)],
         all.len(),
     );
 }
@@ -442,7 +443,7 @@ fn signing_transport_direct_bypass_is_refused() {
 #[test]
 fn client_new_and_profile_messages_are_distinct() {
     let (cfg, _, _) = config("http://svc.example.test/mcp", spy());
-    match Client::new(cfg) {
+    match cfg.try_build() {
         Err(ClientError::Client(m)) => assert!(m.contains("https required"), "message: {m}"),
         other => panic!("expected Client error, got {:?}", other.map(|_| ())),
     }
@@ -657,7 +658,7 @@ fn redirect_through_client_is_refused() {
     let s = spy_status(302);
     let urls = Arc::clone(&s.urls);
     let (cfg, calls, _) = config("https://svc.example.test/mcp", s);
-    let client = Client::new(cfg).expect("valid config");
+    let client = cfg.try_build().expect("valid config");
     let err = client
         .call_tool_raw("jack.whoami", None)
         .expect_err("302 must be refused");

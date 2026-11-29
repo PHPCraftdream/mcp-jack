@@ -282,11 +282,11 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
             },
         );
     }
-    let mut cfg = StreamVerifierConfig::new(keys, request_sig.clone());
-    cfg.now = Arc::new(move || read_clock(&now_path).unwrap_or(0));
-    cfg.frame_max_bytes = frame_max_bytes;
-    cfg.stream_idle_ms = idle_timeout_ms.min(i64::MAX as u64) as i64;
-    let mut verifier = StreamVerifier::new(cfg);
+    let mut verifier = StreamVerifierBuilder::new(keys, request_sig.clone())
+        .clock(Arc::new(move || read_clock(&now_path).unwrap_or(0)))
+        .frame_max_bytes(frame_max_bytes)
+        .stream_idle_ms(idle_timeout_ms.min(i64::MAX as u64) as i64)
+        .build();
     let open = match verifier.open(status, &rh) {
         Ok(open) => open.clone(),
         Err(e) => {

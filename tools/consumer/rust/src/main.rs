@@ -321,12 +321,15 @@ fn section_c(
     // Happy path: signed ordinary MCP request, authenticated and forwarded,
     // with a signed response.
     // Pin the clock to NOW so request/response timestamps share the same 30s window.
-    let mut cfg = connection.client_config(
-        Arc::clone(&signer_arc),
-        Arc::clone(&loopback) as Arc<dyn Transport>,
-    );
-    cfg.now = Some(Arc::new(|| NOW));
-    let client = rpc::Client::new(cfg).map_err(|e| format!("client build failed: {e}"))?;
+    let cfg = connection
+        .client_builder(
+            Arc::clone(&signer_arc),
+            Arc::clone(&loopback) as Arc<dyn Transport>,
+        )
+        .clock(Arc::new(|| NOW));
+    let client = cfg
+        .try_build()
+        .map_err(|e| format!("client build failed: {e}"))?;
     let value = client
         .call_tool_raw_str(TOOL, Some("{}"))
         .map_err(|e| format!("call_tool failed: {e}"))?;
@@ -337,18 +340,16 @@ fn section_c(
 
     // Client pinning the WRONG server key: the response is signed by the
     // service key, so response verification must fail with unknown_server_key.
-    let cfg_wrong = rpc::Config {
-        base_url: connection.url().to_string(),
-        aud: connection.aud().to_string(),
-        signer: Arc::new(second_credential.signer),
-        server_key: wrong_pin.public_key(),
-        transport: Arc::clone(&loopback) as Arc<dyn Transport>,
-        now: Some(Arc::new(|| NOW)),
-        nonce: None,
-        window_seconds: 0,
-    };
-    let client_wrong =
-        rpc::Client::new(cfg_wrong).map_err(|e| format!("client build failed: {e}"))?;
+    let client_wrong = rpc::RpcClientBuilder::new(
+        connection.url(),
+        connection.aud(),
+        Arc::new(second_credential.signer),
+        wrong_pin.public_key(),
+        Arc::clone(&loopback) as Arc<dyn Transport>,
+    )
+    .clock(Arc::new(|| NOW))
+    .try_build()
+    .map_err(|e| format!("client build failed: {e}"))?;
     let err = expect_client_err(
         client_wrong.call_tool_raw_str(TOOL, Some("{}")),
         "wrong-pinned client call must fail",
@@ -363,18 +364,16 @@ fn section_c(
     let tamper_transport = Arc::new(BodyTamperTransport {
         inner: Arc::clone(&loopback) as Arc<dyn Transport>,
     });
-    let cfg_tamper = rpc::Config {
-        base_url: connection.url().to_string(),
-        aud: connection.aud().to_string(),
-        signer: Arc::clone(&signer_arc),
-        server_key: service_signer.public_key(),
-        transport: tamper_transport,
-        now: Some(Arc::new(|| NOW)),
-        nonce: None,
-        window_seconds: 0,
-    };
-    let client_tamper =
-        rpc::Client::new(cfg_tamper).map_err(|e| format!("client build failed: {e}"))?;
+    let client_tamper = rpc::RpcClientBuilder::new(
+        connection.url(),
+        connection.aud(),
+        Arc::clone(&signer_arc),
+        service_signer.public_key(),
+        tamper_transport,
+    )
+    .clock(Arc::new(|| NOW))
+    .try_build()
+    .map_err(|e| format!("client build failed: {e}"))?;
     let err = expect_client_err(
         client_tamper.call_tool_raw_str(TOOL, Some("{}")),
         "tampered call must fail",

@@ -151,17 +151,15 @@ pub(super) fn section_d(signer_arc: Arc<dyn Signer>, server_key: [u8; 32]) -> Re
     let (outcome_tx, outcome_rx) = std::sync::mpsc::channel();
     let client_thread = std::thread::spawn(move || {
         let outcome = (|| -> Result<(), String> {
-            let cfg = rpc::Config {
-                base_url: format!("http://{addr}/mcp"),
-                aud: AUD.to_string(),
-                signer: signer_arc,
+            let client = rpc::RpcClientBuilder::new(
+                format!("http://{addr}/mcp"),
+                AUD,
+                signer_arc,
                 server_key,
-                transport: Arc::new(transport),
-                now: None,
-                nonce: None,
-                window_seconds: 0,
-            };
-            let client = rpc::Client::new(cfg).map_err(|e| format!("client build failed: {e}"))?;
+                Arc::new(transport),
+            )
+            .try_build()
+            .map_err(|e| format!("client build failed: {e}"))?;
             let err = expect_client_err(
                 client.call_tool_raw_str(TOOL, Some("{}")),
                 "unsigned 401 round trip must fail",

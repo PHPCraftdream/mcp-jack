@@ -755,7 +755,6 @@ fn row15_imported_signer_drives_existing_client_round_trip() {
     use crate::common::harness::{
         fixed_clock, queued_nonce, rpc_result_body, TestServer, FIXTURE_AUD, FIXTURE_NOW, TEST_URL,
     };
-    use mcp_jack::client::rpc::Client;
     use mcp_jack::client::transport::Transport;
 
     let table = transfer_table();
@@ -789,18 +788,19 @@ fn row15_imported_signer_drives_existing_client_round_trip() {
         "kid registers at the fake server"
     );
 
-    // Bridge through the existing client: the connection data becomes the
-    // Config, the imported signer is the signer, the fake transport rides
+    // Bridge through the existing client: the connection data configures the
+    // builder, the imported signer is the signer, the fake transport rides
     // along; deterministic clock and queued nonce as in client_tools.rs.
     let transport: Arc<dyn Transport> = Arc::clone(&srv) as Arc<dyn Transport>;
-    let mut config = imported
-        .connection
-        .client_config(Arc::new(imported.signer), transport);
-    config.now = Some(fixed_clock(FIXTURE_NOW));
     let nonce = "AAAAAAAAAAAAAAAAAAAAAA";
-    config.nonce = Some(queued_nonce(&[nonce, nonce]));
-    config.window_seconds = 30;
-    let client = Client::new(config).expect("valid client");
+    let client = imported
+        .connection
+        .client_builder(Arc::new(imported.signer), transport)
+        .clock(fixed_clock(FIXTURE_NOW))
+        .nonce_source(queued_nonce(&[nonce, nonce]))
+        .response_window(30)
+        .try_build()
+        .expect("valid client");
 
     let captured: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
     let slot = Arc::clone(&captured);

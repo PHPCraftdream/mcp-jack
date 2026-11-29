@@ -181,17 +181,16 @@ pub(super) fn section_e(
 
     // Happy path: the signed request flows through the real adapter and the
     // signed response verifies against the service key.
-    let cfg = rpc::Config {
-        base_url: BASE_URL.to_string(),
-        aud: AUD.to_string(),
-        signer: Arc::clone(&client_signer),
-        server_key: service_pub,
-        transport: Arc::clone(&layer_transport),
-        now: Some(Arc::new(|| NOW)),
-        nonce: None,
-        window_seconds: 0,
-    };
-    let client = rpc::Client::new(cfg).map_err(|e| format!("client build failed: {e}"))?;
+    let client = rpc::RpcClientBuilder::new(
+        BASE_URL,
+        AUD,
+        Arc::clone(&client_signer),
+        service_pub,
+        Arc::clone(&layer_transport),
+    )
+    .clock(Arc::new(|| NOW))
+    .try_build()
+    .map_err(|e| format!("client build failed: {e}"))?;
     let value = client
         .call_tool_raw_str(TOOL, Some("{}"))
         .map_err(|e| format!("adapter call failed: {e}"))?;
@@ -203,18 +202,16 @@ pub(super) fn section_e(
     // The application checks its protected route from the verifier's typed
     // extension, not from request-supplied identity fields. The POST body
     // claims admin=true but the non-admin identity is still refused.
-    let admin_route_cfg = rpc::Config {
-        base_url: ADMIN_URL.to_string(),
-        aud: AUD.to_string(),
-        signer: Arc::clone(&client_signer),
-        server_key: service_pub,
-        transport: Arc::clone(&layer_transport),
-        now: Some(Arc::new(|| NOW)),
-        nonce: None,
-        window_seconds: 0,
-    };
-    let admin_route_client = rpc::Client::new(admin_route_cfg)
-        .map_err(|e| format!("admin-route client build failed: {e}"))?;
+    let admin_route_client = rpc::RpcClientBuilder::new(
+        ADMIN_URL,
+        AUD,
+        Arc::clone(&client_signer),
+        service_pub,
+        Arc::clone(&layer_transport),
+    )
+    .clock(Arc::new(|| NOW))
+    .try_build()
+    .map_err(|e| format!("admin-route client build failed: {e}"))?;
     let err = expect_client_err(
         admin_route_client.call_tool_raw_str(TOOL, Some(r#"{"identity":{"admin":true}}"#)),
         "non-admin application route must be denied",
@@ -231,18 +228,16 @@ pub(super) fn section_e(
     // A separately registered administrator is allowed by the consumer's own
     // route policy; the same protected endpoint then reaches the application.
     let admin_signer: Arc<dyn Signer> = Arc::new(admin_key);
-    let admin_cfg = rpc::Config {
-        base_url: ADMIN_URL.to_string(),
-        aud: AUD.to_string(),
-        signer: admin_signer,
-        server_key: service_pub,
-        transport: Arc::clone(&layer_transport),
-        now: Some(Arc::new(|| NOW)),
-        nonce: None,
-        window_seconds: 0,
-    };
-    let admin_client =
-        rpc::Client::new(admin_cfg).map_err(|e| format!("admin client build failed: {e}"))?;
+    let admin_client = rpc::RpcClientBuilder::new(
+        ADMIN_URL,
+        AUD,
+        admin_signer,
+        service_pub,
+        Arc::clone(&layer_transport),
+    )
+    .clock(Arc::new(|| NOW))
+    .try_build()
+    .map_err(|e| format!("admin client build failed: {e}"))?;
     let admin_value = admin_client
         .call_tool_raw_str(TOOL, Some("{}"))
         .map_err(|e| format!("application admin-route call failed: {e}"))?;
@@ -253,18 +248,16 @@ pub(super) fn section_e(
 
     // Wrong server pin through the same adapter: response verification must
     // fail with unknown_server_key.
-    let cfg_wrong = rpc::Config {
-        base_url: BASE_URL.to_string(),
-        aud: AUD.to_string(),
-        signer: Arc::clone(&client_signer),
-        server_key: wrong_pin.public_key(),
-        transport: Arc::clone(&layer_transport),
-        now: Some(Arc::new(|| NOW)),
-        nonce: None,
-        window_seconds: 0,
-    };
-    let client_wrong =
-        rpc::Client::new(cfg_wrong).map_err(|e| format!("client build failed: {e}"))?;
+    let client_wrong = rpc::RpcClientBuilder::new(
+        BASE_URL,
+        AUD,
+        Arc::clone(&client_signer),
+        wrong_pin.public_key(),
+        Arc::clone(&layer_transport),
+    )
+    .clock(Arc::new(|| NOW))
+    .try_build()
+    .map_err(|e| format!("client build failed: {e}"))?;
     let err = expect_client_err(
         client_wrong.call_tool_raw_str(TOOL, Some("{}")),
         "adapter wrong-pinned call must fail",
@@ -279,18 +272,16 @@ pub(super) fn section_e(
     let tamper_transport = Arc::new(BodyTamperTransport {
         inner: Arc::clone(&layer_transport),
     });
-    let cfg_tamper = rpc::Config {
-        base_url: BASE_URL.to_string(),
-        aud: AUD.to_string(),
-        signer: Arc::clone(&client_signer),
-        server_key: service_pub,
-        transport: tamper_transport,
-        now: Some(Arc::new(|| NOW)),
-        nonce: None,
-        window_seconds: 0,
-    };
-    let client_tamper =
-        rpc::Client::new(cfg_tamper).map_err(|e| format!("client build failed: {e}"))?;
+    let client_tamper = rpc::RpcClientBuilder::new(
+        BASE_URL,
+        AUD,
+        Arc::clone(&client_signer),
+        service_pub,
+        tamper_transport,
+    )
+    .clock(Arc::new(|| NOW))
+    .try_build()
+    .map_err(|e| format!("client build failed: {e}"))?;
     let err = expect_client_err(
         client_tamper.call_tool_raw_str(TOOL, Some("{}")),
         "adapter tampered call must fail",

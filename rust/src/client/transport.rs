@@ -430,13 +430,13 @@ impl<T: Transport + crate::client::stream::StreamSource> SigningTransport<T> {
         }
 
         // The pinned server key is the only trusted stream key; the transport clock is reused.
-        let mut config = crate::stream::StreamVerifierConfig::pinned(
+        let config = crate::stream::StreamVerifierBuilder::pinned(
             crate::encoding::key_id(&self.server_key),
             self.server_key,
             signed.auth.sig,
-        );
-        config.window_seconds = self.window_seconds;
-        config.now = self.now.clone();
+        )
+        .window_seconds(self.window_seconds)
+        .clock(self.now.clone());
         VerifiedStream::from_response(response, config)
             .map(|stream| OpenStreamResult::Stream(Box::new(stream)))
     }

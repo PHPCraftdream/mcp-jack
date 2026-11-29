@@ -11,28 +11,101 @@ use crate::client::modern::{ClientEra, EventCatalog, PrivateResultCache, ToolCat
 use crate::client::signer::Signer;
 use crate::client::transport::{Clock, NonceSource, SigningTransport, Transport};
 
-/// Everything NewClient needs to reach and trust one server.
-pub struct Config {
-    /// Absolute http/https MCP endpoint.
-    pub base_url: String,
-    /// Audience bound into the signing string.
-    pub aud: String,
-    /// The client's Ed25519 signer.
-    pub signer: Arc<dyn Signer>,
-    /// Pinned 32-byte raw server public key.
-    pub server_key: [u8; 32],
-    /// The unsigned underlying transport. The client signs every request and
-    /// verifies every response around it (SigningTransport). Go's Config.HTTP
-    /// (a caller-supplied, itself-signing http.Client) has no Rust analogue:
-    /// a caller needing a standalone signing transport uses SigningTransport
-    /// directly.
-    pub transport: Arc<dyn Transport>,
-    /// Optional signing clock; defaults to the system clock.
-    pub now: Option<Clock>,
-    /// Optional nonce source; defaults to OS randomness.
-    pub nonce: Option<NonceSource>,
-    /// Response timestamp tolerance; <= 0 means the default window.
-    pub window_seconds: i64,
+/// Builder for a client with one pinned server identity.
+pub struct RpcClientBuilder {
+    base_url: String,
+    aud: String,
+    signer: Arc<dyn Signer>,
+    server_key: [u8; 32],
+    transport: Arc<dyn Transport>,
+    now: Option<Clock>,
+    nonce: Option<NonceSource>,
+    window_seconds: i64,
+}
+
+impl RpcClientBuilder {
+    /// Required connection and trust inputs.
+    pub fn new(
+        base_url: impl Into<String>,
+        aud: impl Into<String>,
+        signer: Arc<dyn Signer>,
+        server_key: [u8; 32],
+        transport: Arc<dyn Transport>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            aud: aud.into(),
+            signer,
+            server_key,
+            transport,
+            now: None,
+            nonce: None,
+            window_seconds: 0,
+        }
+    }
+
+    /// Sets the signing and response-verification clock.
+    pub fn clock(mut self, now: Clock) -> Self {
+        self.now = Some(now);
+        self
+    }
+
+    /// Sets the request nonce source.
+    pub fn nonce_source(mut self, nonce: NonceSource) -> Self {
+        self.nonce = Some(nonce);
+        self
+    }
+
+    /// Sets the accepted response timestamp window; <= 0 preserves the default window.
+    pub fn response_window(mut self, seconds: i64) -> Self {
+        self.window_seconds = seconds;
+        self
+    }
+
+    /// Validates inputs and returns a client (Go: NewClient; validations in the same order).
+    pub fn try_build(self) -> Result<Client, ClientError> {
+        crate::client::url::validate_base_url(&self.base_url)?;
+        if self.aud.is_empty() {
+            return Err(ClientError::Client(
+                "jack client: aud must be non-empty".to_string(),
+            ));
+        }
+        if crate::client::auth::has_control(&self.aud) {
+            return Err(ClientError::Client(
+                "jack client: aud must not contain control characters".to_string(),
+            ));
+        }
+        crate::ed25519::validate_public_key(&self.server_key).map_err(|mut e| {
+            e.http_status = 0;
+            ClientError::Protocol(e)
+        })?;
+        let now = self
+            .now
+            .unwrap_or_else(crate::client::transport::system_clock);
+        let transport = SigningTransport {
+            transport: self.transport,
+            aud: self.aud.clone(),
+            signer: Arc::clone(&self.signer),
+            server_key: self.server_key,
+            now: Arc::clone(&now),
+            nonce: self
+                .nonce
+                .unwrap_or_else(crate::client::transport::random_nonce_source),
+            window_seconds: self.window_seconds,
+        };
+        Ok(Client {
+            base_url: self.base_url,
+            aud: self.aud,
+            signer: self.signer,
+            transport,
+            now,
+            next_id: AtomicI64::new(0),
+            era: ClientEra::default(),
+            flow: Mutex::new(FlowState::default()),
+            era_lock: Mutex::new(()),
+            modern: Mutex::new(ModernState::default()),
+        })
+    }
 }
 
 /// The modern state of one client (spec 04 section 6): the `C5` tool catalog,
@@ -193,57 +266,6 @@ pub(crate) fn decode_tool_result(body: &[u8]) -> Result<serde_json::Value, Clien
 }
 
 impl Client {
-    /// Validates cfg and returns a Client (Go: NewClient; validations in the
-    /// same order).
-    pub fn new(cfg: Config) -> Result<Self, ClientError> {
-        crate::client::url::validate_base_url(&cfg.base_url)?;
-        if cfg.aud.is_empty() {
-            return Err(ClientError::Client(
-                "jack client: aud must be non-empty".to_string(),
-            ));
-        }
-        if crate::client::auth::has_control(&cfg.aud) {
-            return Err(ClientError::Client(
-                "jack client: aud must not contain control characters".to_string(),
-            ));
-        }
-        // Go's nil-signer and server-key-length checks are unrepresentable:
-        // Arc<dyn Signer> is non-null and [u8; 32] fixes the length.
-        // Local validation never becomes an HTTP response: the validator's
-        // server-side admission status (400) is zeroed for the client-side
-        // surface (spec 01 section 5: client-side failures carry no status).
-        crate::ed25519::validate_public_key(&cfg.server_key).map_err(|mut e| {
-            e.http_status = 0;
-            ClientError::Protocol(e)
-        })?;
-        let now = cfg
-            .now
-            .unwrap_or_else(crate::client::transport::system_clock);
-        let transport = SigningTransport {
-            transport: cfg.transport,
-            aud: cfg.aud.clone(),
-            signer: Arc::clone(&cfg.signer),
-            server_key: cfg.server_key,
-            now: Arc::clone(&now),
-            nonce: cfg
-                .nonce
-                .unwrap_or_else(crate::client::transport::random_nonce_source),
-            window_seconds: cfg.window_seconds,
-        };
-        Ok(Self {
-            base_url: cfg.base_url,
-            aud: cfg.aud,
-            signer: cfg.signer,
-            transport,
-            now,
-            next_id: AtomicI64::new(0),
-            era: ClientEra::default(),
-            flow: Mutex::new(FlowState::default()),
-            era_lock: Mutex::new(()),
-            modern: Mutex::new(ModernState::default()),
-        })
-    }
-
     /// Selects the era this client builds its requests in (spec 04 section 6).
     /// The default [`ClientEra::Legacy`] keeps every 0.1.x byte of the request
     /// unchanged and issues exactly one request per call; [`ClientEra::Modern`]
@@ -472,18 +494,37 @@ mod tests {
     }
 
     #[test]
+    fn defaults_are_preserved() {
+        let client = RpcClientBuilder::new(
+            BASE_URL,
+            AUD,
+            alice(),
+            svc_key(),
+            Arc::new(UnreachableTransport),
+        )
+        .try_build()
+        .expect("default builder");
+        assert_eq!(client.era(), ClientEra::Legacy);
+        // 0 is the "use the default window" sentinel of `SigningTransport`.
+        assert_eq!(client.transport.window_seconds, 0);
+        let timestamp = (client.transport.now)();
+        assert!(timestamp > 0, "default clock should be system time");
+        let nonce = (client.transport.nonce)().expect("OS nonce");
+        assert_eq!(nonce.len(), 16);
+    }
+
+    #[test]
     fn build_call_legacy_and_modern_shapes() {
         // The default era is the 0.1.x shape: unchanged body, one header.
-        let legacy = Client::new(Config {
-            base_url: BASE_URL.to_string(),
-            aud: AUD.to_string(),
-            signer: alice(),
-            server_key: svc_key(),
-            transport: Arc::new(UnreachableTransport),
-            now: None,
-            nonce: None,
-            window_seconds: 30,
-        })
+        let legacy = RpcClientBuilder::new(
+            BASE_URL,
+            AUD,
+            alice(),
+            svc_key(),
+            Arc::new(UnreachableTransport),
+        )
+        .response_window(30)
+        .try_build()
         .expect("valid config");
         assert_eq!(legacy.era(), ClientEra::Legacy);
         assert_eq!(
@@ -545,18 +586,94 @@ mod tests {
     }
 
     #[test]
-    fn call_raw_rejects_invalid_arguments_json() {
-        let cfg = Config {
-            base_url: BASE_URL.to_string(),
-            aud: AUD.to_string(),
-            signer: alice(),
-            server_key: svc_key(),
-            transport: Arc::new(UnreachableTransport),
-            now: None,
-            nonce: None,
-            window_seconds: 30,
+    fn builder_options_drive_clock_nonce_and_response_window() {
+        let now_calls = Arc::new(AtomicI64::new(0));
+        let clock_calls = Arc::clone(&now_calls);
+        let now: Clock = Arc::new(move || {
+            clock_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            FIXED_TS
+        });
+        let nonce_calls = Arc::new(AtomicI64::new(0));
+        let nonce_count = Arc::clone(&nonce_calls);
+        let nonce: NonceSource = Arc::new(move || {
+            nonce_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![9; 16])
+        });
+        let client = RpcClientBuilder::new(
+            BASE_URL,
+            AUD,
+            alice(),
+            svc_key(),
+            Arc::new(UnreachableTransport),
+        )
+        .clock(now)
+        .nonce_source(nonce)
+        .response_window(1)
+        .try_build()
+        .expect("client");
+        assert_eq!((client.transport.now)(), FIXED_TS);
+        assert_eq!(
+            (client.transport.nonce)().expect("custom nonce"),
+            vec![9; 16]
+        );
+        assert_eq!(now_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(nonce_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(client.transport.window_seconds, 1);
+    }
+
+    #[test]
+    fn custom_response_window_changes_response_acceptance() {
+        let make_transport = || {
+            let service = svc_signing_key();
+            Arc::new(FakeHandlerTransport {
+                handler: Box::new(move |request| {
+                    let auth =
+                        parse_request_auth(&[request.header("Jack-Auth").expect("signed request")])
+                            .expect("canonical request auth");
+                    let body = br#"{"jsonrpc":"2.0","id":1,"result":{"content":[],"isError":false,"structuredContent":{"ok":true}}}"#;
+                    let (header, body) =
+                        signed_response(&service, &auth.sig, 200, body, FIXED_TS + 2);
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("Jack-Auth".into(), header)],
+                        body,
+                    })
+                }),
+            }) as Arc<dyn Transport>
         };
-        let client = Client::new(cfg).expect("valid config");
+        let build = |window: i64, transport: Arc<dyn Transport>| {
+            RpcClientBuilder::new(BASE_URL, AUD, alice(), svc_key(), transport)
+                .clock(Arc::new(|| FIXED_TS))
+                .nonce_source(Arc::new(|| Ok(vec![8; 16])))
+                .response_window(window)
+                .try_build()
+                .expect("valid builder")
+        };
+        let narrow = build(1, make_transport());
+        let narrow_result = narrow.call_tool_raw_str("jack.whoami", Some("{}"));
+        assert!(
+            narrow_result.is_err(),
+            "one-second builder window rejects a two-second-old response"
+        );
+        let default = build(30, make_transport());
+        let default_result = default.call_tool_raw_str("jack.whoami", Some("{}"));
+        assert!(
+            default_result.is_ok(),
+            "30-second builder window accepts the same response"
+        );
+    }
+
+    #[test]
+    fn call_raw_rejects_invalid_arguments_json() {
+        let client = RpcClientBuilder::new(
+            BASE_URL,
+            AUD,
+            alice(),
+            svc_key(),
+            Arc::new(UnreachableTransport),
+        )
+        .try_build()
+        .expect("valid config");
         let err = client
             .call_tool_raw_str("jack.whoami", Some("not json"))
             .expect_err("invalid arguments JSON");
@@ -569,35 +686,35 @@ mod tests {
 
     #[test]
     fn config_validation() {
-        let mk = |base_url: &str, aud: &str, key: [u8; 32]| Config {
-            base_url: base_url.to_string(),
-            aud: aud.to_string(),
-            signer: alice(),
-            server_key: key,
-            transport: Arc::new(UnreachableTransport),
-            now: None,
-            nonce: None,
-            window_seconds: 30,
+        let mk = |base_url: &str, aud: &str, key: [u8; 32]| {
+            RpcClientBuilder::new(base_url, aud, alice(), key, Arc::new(UnreachableTransport))
         };
 
-        let err = Client::new(mk("ftp://h", AUD, svc_key())).expect_err("bad scheme");
+        let err = mk("ftp://h", AUD, svc_key())
+            .try_build()
+            .expect_err("bad scheme");
         assert_eq!(
             err.to_string(),
             "jack client: base url must be an absolute http/https URL with a host"
         );
-        let err = Client::new(mk("", AUD, svc_key())).expect_err("empty base url");
+        let err = mk("", AUD, svc_key())
+            .try_build()
+            .expect_err("empty base url");
         assert_eq!(
             err.to_string(),
             "jack client: base url must be an absolute http/https URL with a host"
         );
-        let err = Client::new(mk(BASE_URL, "", svc_key())).expect_err("empty aud");
+        let err = mk(BASE_URL, "", svc_key())
+            .try_build()
+            .expect_err("empty aud");
         assert_eq!(err.to_string(), "jack client: aud must be non-empty");
 
         // The signing string is LF-joined lines including the audience, so an
         // aud with control characters would make it ambiguous (Go:
         // audHasControl in NewClient).
         for bad in ["a\nb", "a\rb", "a\0b", "a\tb", "a\u{7f}b"] {
-            let err = Client::new(mk(BASE_URL, bad, svc_key()))
+            let err = mk(BASE_URL, bad, svc_key())
+                .try_build()
                 .expect_err("control-character aud must be rejected");
             assert_eq!(
                 err.to_string(),
@@ -612,7 +729,9 @@ mod tests {
         // admission status must be zeroed on the client side.
         let mut identity = [0u8; 32];
         identity[0] = 1;
-        let err = Client::new(mk(BASE_URL, AUD, identity)).expect_err("identity key");
+        let err = mk(BASE_URL, AUD, identity)
+            .try_build()
+            .expect_err("identity key");
         match err {
             ClientError::Protocol(j) => {
                 assert_eq!(j.code, crate::error::codes::KEY_REJECTED);
@@ -622,7 +741,9 @@ mod tests {
         }
 
         // A fully valid config builds.
-        Client::new(mk(BASE_URL, AUD, svc_key())).expect("valid config must build");
+        mk(BASE_URL, AUD, svc_key())
+            .try_build()
+            .expect("valid config must build");
     }
 
     #[test]
@@ -672,19 +793,20 @@ mod tests {
 
         let now: Clock = Arc::new(|| FIXED_TS);
         let nonce: NonceSource = Arc::new(|| Ok(vec![7u8; 16]));
-        let cfg = Config {
-            base_url: BASE_URL.to_string(),
-            aud: AUD.to_string(),
-            signer: Arc::new(InMemorySigner::from_seed(&hex_bytes(ALICE_SEED_HEX)).expect("seed")),
-            server_key: svc_key(),
-            transport: Arc::new(FakeHandlerTransport {
+        let client = RpcClientBuilder::new(
+            BASE_URL,
+            AUD,
+            Arc::new(InMemorySigner::from_seed(&hex_bytes(ALICE_SEED_HEX)).expect("seed")),
+            svc_key(),
+            Arc::new(FakeHandlerTransport {
                 handler: Box::new(handler),
             }),
-            now: Some(now),
-            nonce: Some(nonce),
-            window_seconds: 30,
-        };
-        let client = Client::new(cfg).expect("valid config");
+        )
+        .clock(now)
+        .nonce_source(nonce)
+        .response_window(30)
+        .try_build()
+        .expect("valid config");
 
         let result = client
             .call_tool_raw("jack.whoami", None)

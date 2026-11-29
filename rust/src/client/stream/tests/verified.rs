@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::client::stream::VerifiedStream;
 use crate::client::transport::TransportError;
-use crate::stream::{signal_data, StreamCode, StreamConsumer, StreamFailure, StreamVerifierConfig};
+use crate::stream::{
+    signal_data, StreamCode, StreamConsumer, StreamFailure, StreamVerifierBuilder,
+};
 
 use super::source::{state, stream_headers, stream_response, Script};
 use super::{config, frame_bytes, open_builder, MSG_A, MSG_B, OPEN_TS, REQUEST_SIG, SID};
@@ -33,7 +35,7 @@ fn millis_clock(samples: &[i64]) -> Box<dyn Fn() -> i64 + Send + Sync> {
 /// A verified stream over the fixture open header whose body replays `script`.
 fn stream(
     script: Vec<Script>,
-    config: StreamVerifierConfig,
+    config: StreamVerifierBuilder,
     millis: &[i64],
 ) -> (VerifiedStream, Arc<AtomicBool>, Arc<Mutex<Vec<String>>>) {
     let (dropped, log) = state();
@@ -95,8 +97,7 @@ fn frame_arriving_after_blocking_read_deadline_is_rejected() {
             bytes,
         }),
     };
-    let mut config = config(&[OPEN_TS]);
-    config.stream_idle_ms = 100;
+    let config = config(&[OPEN_TS]).stream_idle_ms(100);
     let stream = VerifiedStream::from_response(response, config)
         .expect("the fixture open header verifies")
         .with_millis_clock({
@@ -317,8 +318,7 @@ fn stdio_consumer_aborts_on_a_raw_lf() {
     // 6.2: one stdout line per value, so a raw LF inside the verified data aborts.
     let frame = frame_bytes(&mut builder, OPEN_TS, "a\nb");
     let end = frame_bytes(&mut builder, OPEN_TS + 1, "");
-    let mut config = config(&[OPEN_TS]);
-    config.consumer = StreamConsumer::Stdio;
+    let config = config(&[OPEN_TS]).consumer(StreamConsumer::Stdio);
     let (mut stream, _dropped, log) = stream(
         vec![Script::Data(frame), Script::Data(end), Script::End],
         config,

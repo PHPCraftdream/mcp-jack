@@ -37,38 +37,29 @@ pub enum StreamConsumer {
     Stdio,
 }
 
-/// Everything the verifier needs besides the bytes: the trusted keys, the
-/// bound request signature, the window, the caps and the clock.
-pub struct StreamVerifierConfig {
-    /// Every key the client trusts, by kid: the pinned server key and every rotation-known key.
-    /// `known_cutoff` is the successor activation A of 5.2; `not_before` is not a stream rule.
-    pub keys: BTreeMap<String, RotationResponseKey>,
-    /// The `sig` of the request that opened the stream (bound by the open signing string, 2.5).
-    pub request_sig: String,
-    /// Response window W in seconds; <= 0 means 30.
-    pub window_seconds: i64,
-    /// 2.17 cap on the data value; 0 means DEFAULT_FRAME_MAX_BYTES.
-    pub frame_max_bytes: usize,
-    /// 4.5 idle timeout in milliseconds; <= 0 means DEFAULT_STREAM_IDLE_MS.
-    pub stream_idle_ms: i64,
-    /// 6.1 or 6.2.
-    pub consumer: StreamConsumer,
-    /// Clock in Unix seconds sampled at open and once per frame (4.3 step 3).
-    pub now: Clock,
+/// Builder for incremental verification of an `s1` stream.
+pub struct StreamVerifierBuilder {
+    keys: BTreeMap<String, RotationResponseKey>,
+    request_sig: String,
+    window_seconds: i64,
+    frame_max_bytes: usize,
+    stream_idle_ms: i64,
+    consumer: StreamConsumer,
+    now: Clock,
 }
 
-impl StreamVerifierConfig {
-    /// Spec defaults plus the given trusted keys and request signature.
+impl StreamVerifierBuilder {
+    /// Required trusted keys and request signature.
     pub fn new(
         keys: BTreeMap<String, RotationResponseKey>,
         request_sig: impl Into<String>,
     ) -> Self {
-        StreamVerifierConfig {
+        Self {
             keys,
             request_sig: request_sig.into(),
-            window_seconds: DEFAULT_WINDOW_SECONDS,
-            frame_max_bytes: DEFAULT_FRAME_MAX_BYTES,
-            stream_idle_ms: DEFAULT_STREAM_IDLE_MS,
+            window_seconds: 0,
+            frame_max_bytes: 0,
+            stream_idle_ms: 0,
             consumer: StreamConsumer::Message,
             now: Arc::new(system_now_seconds),
         }
@@ -89,7 +80,54 @@ impl StreamVerifierConfig {
                 known_cutoff: None,
             },
         );
-        StreamVerifierConfig::new(keys, request_sig)
+        Self::new(keys, request_sig)
+    }
+
+    /// Positive values override the default; <= 0 selects the spec default.
+    pub fn window_seconds(mut self, seconds: i64) -> Self {
+        self.window_seconds = seconds;
+        self
+    }
+    /// Zero selects the existing default cap; positive values override it.
+    pub fn frame_max_bytes(mut self, bytes: usize) -> Self {
+        self.frame_max_bytes = bytes;
+        self
+    }
+    /// Sets the idle timeout in milliseconds; non-positive values preserve the default.
+    pub fn stream_idle_ms(mut self, milliseconds: i64) -> Self {
+        self.stream_idle_ms = milliseconds;
+        self
+    }
+    pub fn consumer(mut self, consumer: StreamConsumer) -> Self {
+        self.consumer = consumer;
+        self
+    }
+    /// Selects the verifier clock in Unix seconds.
+    pub fn clock(mut self, now: Clock) -> Self {
+        self.now = now;
+        self
+    }
+
+    /// Resolved idle timeout used by the client stream wrapper.
+    pub(crate) fn resolved_idle_ms(&self) -> i64 {
+        if self.stream_idle_ms > 0 {
+            self.stream_idle_ms
+        } else {
+            DEFAULT_STREAM_IDLE_MS
+        }
+    }
+
+    /// Builds the incremental state machine without sampling its clock.
+    pub fn build(self) -> StreamVerifier {
+        StreamVerifier::from_parts(
+            self.keys,
+            self.request_sig,
+            self.window_seconds,
+            self.frame_max_bytes,
+            self.stream_idle_ms,
+            self.consumer,
+            self.now,
+        )
     }
 }
 
@@ -116,9 +154,18 @@ impl StreamStep {
     }
 }
 
+/// The private inputs retained by a stream verifier.
+struct VerifierConfig {
+    keys: BTreeMap<String, RotationResponseKey>,
+    request_sig: String,
+    now: Clock,
+}
+
 /// The incremental client state machine of 4.2-4.5.
 pub struct StreamVerifier {
-    config: StreamVerifierConfig,
+    /// Kept separate from resolved defaults used by the verifier state.
+    config: VerifierConfig,
+    consumer: StreamConsumer,
     reader: SseReader,
     window_seconds: i64,
     idle_ms: i64,
@@ -142,25 +189,37 @@ pub struct StreamVerifier {
 }
 
 impl StreamVerifier {
-    /// Builds a verifier; no clock is sampled here.
-    pub fn new(config: StreamVerifierConfig) -> Self {
-        let window_seconds = if config.window_seconds > 0 {
-            config.window_seconds
+    fn from_parts(
+        keys: BTreeMap<String, RotationResponseKey>,
+        request_sig: String,
+        window: i64,
+        frame_cap: usize,
+        idle: i64,
+        consumer: StreamConsumer,
+        now: Clock,
+    ) -> Self {
+        let window_seconds = if window > 0 {
+            window
         } else {
             DEFAULT_WINDOW_SECONDS
         };
-        let idle_ms = if config.stream_idle_ms > 0 {
-            config.stream_idle_ms
+        let idle_ms = if idle > 0 {
+            idle
         } else {
             DEFAULT_STREAM_IDLE_MS
         };
-        let frame_max_bytes = if config.frame_max_bytes == 0 {
+        let frame_max_bytes = if frame_cap == 0 {
             DEFAULT_FRAME_MAX_BYTES
         } else {
-            config.frame_max_bytes
+            frame_cap
         };
         StreamVerifier {
-            config,
+            config: VerifierConfig {
+                keys,
+                request_sig,
+                now,
+            },
+            consumer,
             reader: SseReader::with_max_pending_bytes(frame_max_bytes),
             window_seconds,
             idle_ms,
@@ -450,7 +509,7 @@ impl StreamVerifier {
             return None;
         }
         // 6.2: one stdout line per data value, so a raw CR or LF aborts.
-        if self.config.consumer == StreamConsumer::Stdio
+        if self.consumer == StreamConsumer::Stdio
             && (frame.data.contains('\n') || frame.data.contains('\r'))
         {
             return Some(self.fail(StreamCode::BadFrame));

@@ -5,6 +5,7 @@ This file records repository history. The dated `0.1.0` section below is the cur
 ## 0.1.0 (2026-11-26)
 
 - Rust server-side configuration for six selected types now uses private fields and builder construction, replacing the unpublished config-record constructors.
+- Rust RPC clients and signed-stream verifiers now use private-field builders instead of public configuration records.
 
 - Adds synchronous `NonceAdmission` for volatile verifier storage and typed verifier configuration errors; admission failures fail closed as `503 durability_unavailable`.
 

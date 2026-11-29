@@ -2,11 +2,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use mcp_jack::client::Clock;
 use mcp_jack::client::RotationResponseKey;
 use mcp_jack::encoding::{decode_b64url, encode_b64url};
-use mcp_jack::stream::{
-    StaticStreamSigner, StreamBuilder, StreamConsumer, StreamVerifier, StreamVerifierConfig,
-};
+use mcp_jack::stream::{StaticStreamSigner, StreamBuilder, StreamConsumer, StreamVerifierBuilder};
 use mcp_jack::user_key::ServerSigningKey;
 use serde_json::Value;
 
@@ -170,23 +169,7 @@ fn run_variant(
         })
         .unwrap_or_default();
     let sample_copy = Arc::clone(&samples);
-    let mut config = StreamVerifierConfig::new(keys, text(&state["request_sig"], "request_sig"));
-    config.window_seconds = int(&state["window_seconds"], "window_seconds");
-    config.frame_max_bytes = state["frame_max_bytes"].as_u64().expect("frame_max_bytes") as usize;
-    config.stream_idle_ms = state
-        .get("stream_idle_ms")
-        .and_then(Value::as_i64)
-        .unwrap_or(90_000);
-    config.consumer = match case
-        .get("consumer")
-        .and_then(Value::as_str)
-        .unwrap_or("mcp")
-    {
-        "mcp" => StreamConsumer::Message,
-        "stdio" => StreamConsumer::Stdio,
-        consumer => panic!("unknown consumer: {consumer}"),
-    };
-    config.now = Arc::new(move || {
+    let now: Clock = Arc::new(move || {
         let mut samples = sample_copy.lock().unwrap();
         let index = samples.len();
         let value = if index == 0 {
@@ -200,7 +183,29 @@ fn run_variant(
         samples.push(value);
         value
     });
-    let mut verifier = StreamVerifier::new(config);
+    let config = StreamVerifierBuilder::new(keys, text(&state["request_sig"], "request_sig"))
+        .window_seconds(int(&state["window_seconds"], "window_seconds"))
+        .frame_max_bytes(state["frame_max_bytes"].as_u64().expect("frame_max_bytes") as usize)
+        .stream_idle_ms(
+            state
+                .get("stream_idle_ms")
+                .and_then(Value::as_i64)
+                .unwrap_or(90_000),
+        )
+        .consumer(
+            match case
+                .get("consumer")
+                .and_then(Value::as_str)
+                .unwrap_or("mcp")
+            {
+                "mcp" => StreamConsumer::Message,
+                "stdio" => StreamConsumer::Stdio,
+                consumer => panic!("unknown consumer: {consumer}"),
+            },
+        )
+        .clock(now)
+        .build();
+    let mut verifier = config;
     let headers: Vec<(String, String)> = response["headers"]
         .as_array()
         .expect("headers")
