@@ -27,7 +27,7 @@
 //! ## Memory hygiene (exact limits)
 //!
 //! No new DIRECT dependency was added. zeroize 1.9.1 is resolved
-//! transitively via ed25519-dalek 2.2.0 default features, and
+//! transitively via ed25519-dalek 3.0.0 with the selected `zeroize` feature, and
 //! `ed25519_dalek::SigningKey` best-effort zeroizes its internally stored
 //! seed on drop. There is NO comprehensive erasure guarantee: imported
 //! seed copies, stack temporaries, handoff/export bytes returned by

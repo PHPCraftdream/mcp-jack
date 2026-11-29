@@ -21,7 +21,7 @@ mcp-jack = { path = "../vendor/mcp-jack-0.1.0", default-features = false }
 # used by the `client-http` feature — exactly the features the SDK's own
 # client-http graph already enables (rust/Cargo.toml: client-http =
 # [... "tokio/rt", "tokio/time", ...]; tokio declared with net).
-ed25519-dalek = { version = "2.2", features = ["std"], optional = true }
+ed25519-dalek = { version = "3.0.0", optional = true }
 getrandom = { version = "0.2", optional = true }
 http = { version = "1", optional = true }
 bytes = { version = "1", optional = true }

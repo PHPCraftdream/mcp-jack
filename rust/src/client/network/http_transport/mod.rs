@@ -133,7 +133,7 @@ struct TaskState {
     tasks: JoinSet<Result<(), TransportError>>,
 }
 impl hickory_resolver::net::runtime::Spawn for TaskHandle {
-    // hickory-net 0.26.1 background DNS futures return unit; lookup errors are
+    // hickory-net 0.26.3 background DNS futures return unit; lookup errors are
     // surfaced by lookup_ip, while driver join errors are collected here.
     fn spawn_bg(&mut self, future: impl Future<Output = ()> + Send + 'static) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());

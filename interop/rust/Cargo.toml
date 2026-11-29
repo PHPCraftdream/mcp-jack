@@ -24,7 +24,7 @@ path = "src/bin/interop_transfer.rs"
 mcp-jack = { path = "../../rust", features = ["http", "client-http"] }
 base64 = { version = "0.23" }
 bytes = { version = "1" }
-ed25519-dalek = { version = "2.2", features = ["std"] }
+ed25519-dalek = { version = "3.0.0", features = ["fast", "zeroize"] }
 http = { version = "1" }
 http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", features = ["server", "http1"] }
