@@ -11,7 +11,7 @@ use base64::{alphabet, engine::DecodePaddingMode, Engine as _};
 use core::fmt;
 use std::sync::LazyLock;
 
-use hmac::digest::crypto_common::KeyInit;
+use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
