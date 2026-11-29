@@ -17,18 +17,20 @@ const recordsToMessages = records => records.filter(record => record?.type === '
 export async function runRotationScenario(ctx) {
   const { scenario, activation, clock, erin } = ctx;
   let observedSid = null;
+  // Failure-only evidence for a missing acknowledgement: both process tails and the stage reached.
+  const ackDiagnostics = () => `; server stderr=${JSON.stringify(String(ctx.server.stderr ?? '').slice(-1500))}; old-stream client stderr=${JSON.stringify(String(first?.stderr ?? '').slice(-1500))}; old-stream client stdout lines=${JSON.stringify(String(first?.stdout ?? '').split('\n').filter(Boolean).length)}; clock file written at activation=${activation}`;
   const readReleaseAck = async () => {
     const startedAt = Date.now(), observed = [];
     while (Date.now() - startedAt < 10000) {
       let line;
       try { line = await ctx.server.nextLine(Math.max(1, 10000 - (Date.now() - startedAt))); }
-      catch (error) { throw Error(`rotation release acknowledgement unavailable after ${Date.now() - startedAt}ms; stdout lines=${JSON.stringify(observed)}; nextLine failed: ${error.message}`); }
+      catch (error) { throw Error(`rotation release acknowledgement unavailable after ${Date.now() - startedAt}ms; stdout lines=${JSON.stringify(observed)}; nextLine failed: ${error.message}${ackDiagnostics()}`); }
       observed.push(line);
       let record;
       try { record = JSON.parse(line); } catch { continue; }
       if (record?.control === 'released') return { record, observed };
     }
-    throw Error(`rotation release acknowledgement timed out after ${Date.now() - startedAt}ms; stdout lines=${JSON.stringify(observed)}`);
+    throw Error(`rotation release acknowledgement timed out after ${Date.now() - startedAt}ms; stdout lines=${JSON.stringify(observed)}${ackDiagnostics()}`);
   };
   // Called by the relay at injection time so seq/prev bind to the live chain and the
   // frame is signed by the predecessor key only after they are fixed.
