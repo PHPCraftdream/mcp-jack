@@ -121,10 +121,13 @@ func TestPortableHTTPRefreshConflictAndUnknownOutcome(t *testing.T) {
 	}
 }
 
-func TestPortableHTTPUnknownRefreshOutcome(t *testing.T) {
-	anchor := portableKey(54)
-	var calls atomic.Int32
-	hijacked := make(chan io.Closer, 1)
+// silentServer reads each request in full, signals the first delivery and then holds the hijacked
+// socket silent. The returned stop closes the held sockets after the client gave up.
+func silentServer(t *testing.T) (url string, calls *atomic.Int32, delivered <-chan struct{}, stop func()) {
+	t.Helper()
+	calls = new(atomic.Int32)
+	signal := make(chan struct{}, 1)
+	held := make(chan io.Closer, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
@@ -136,28 +139,52 @@ func TestPortableHTTPUnknownRefreshOutcome(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		hijacked <- connection
-	}))
-	defer server.Close()
-	// The hijacked socket is silent and server-owned: close it here, after the client gave up.
-	defer func() {
+		held <- connection
 		select {
-		case connection := <-hijacked:
-			_ = connection.Close()
+		case signal <- struct{}{}:
 		default:
 		}
-	}()
-	binding := rotation.Binding{Endpoint: server.URL + "/mcp", Audience: "portable-http-unknown"}
+	}))
+	return server.URL, calls, signal, func() {
+		server.Close()
+		for {
+			select {
+			case connection := <-held:
+				_ = connection.Close()
+			default:
+				return
+			}
+		}
+	}
+}
+
+// The client gives up only after the server holds the whole request, so the outcome is unknown
+// and not "never sent"; the cancel is tied to the delivery, not to a clock.
+func TestPortableHTTPUnknownRefreshOutcome(t *testing.T) {
+	anchor := portableKey(54)
+	url, calls, delivered, stop := silentServer(t)
+	defer stop()
+	binding := rotation.Binding{Endpoint: url + "/mcp", Audience: "portable-http-unknown"}
 	checkpoint := rotation.Checkpoint{Hash: "-", KID: anchor.KID()}
 	copy(checkpoint.PublicKey[:], anchor.PublicKey())
 	store := newMemStore(binding, 30, checkpoint, anchor, 1200)
 	before := append([]byte(nil), store.encoded...)
-	sender, err := rotationclient.NewHTTP(store, portableKey(55), 300*time.Millisecond)
+	// The sender timeout only bounds a hung test; it never decides the outcome.
+	sender, err := rotationclient.NewHTTP(store, portableKey(55), 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = sender.Refresh(context.Background())
-	if !errors.Is(err, context.DeadlineExceeded) { // The Call/Refresh context deadline or http.Client Timeout may fire; this accepts either.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-delivered:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	_, err = sender.Refresh(ctx)
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("unknown outcome: %v", err)
 	}
 	if calls.Load() != 1 {
@@ -165,6 +192,30 @@ func TestPortableHTTPUnknownRefreshOutcome(t *testing.T) {
 	}
 	if !bytes.Equal(before, store.encoded) {
 		t.Fatal("unknown outcome modified snapshot")
+	}
+}
+
+// The http.Client timeout surfaces as context.DeadlineExceeded whatever the machine load; whether
+// the request was delivered before it fired is not part of this check.
+func TestPortableHTTPClientTimeoutIsDeadlineExceeded(t *testing.T) {
+	anchor := portableKey(58)
+	url, _, _, stop := silentServer(t)
+	defer stop()
+	binding := rotation.Binding{Endpoint: url + "/mcp", Audience: "portable-http-timeout"}
+	checkpoint := rotation.Checkpoint{Hash: "-", KID: anchor.KID()}
+	copy(checkpoint.PublicKey[:], anchor.PublicKey())
+	store := newMemStore(binding, 30, checkpoint, anchor, 1200)
+	before := append([]byte(nil), store.encoded...)
+	sender, err := rotationclient.NewHTTP(store, portableKey(59), 300*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = sender.Refresh(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("client timeout: %v", err)
+	}
+	if !bytes.Equal(before, store.encoded) {
+		t.Fatal("client timeout modified snapshot")
 	}
 }
 
