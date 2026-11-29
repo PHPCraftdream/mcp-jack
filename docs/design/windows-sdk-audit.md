@@ -1,6 +1,6 @@
 # Windows SDK audit
 
-Status: audit result and work plan, 2026-11-29. Owner decision: the repository ships SDKs, not binaries, and every part of the client and the server in Go, Rust and TypeScript must work on Windows. The `jack` CLI, its bridge and its gateway are out of this scope and keep failing closed on Windows. Private-file and stdio facts live in `windows-storage-contract.md` and `windows-stdio-contract.md`; native Windows behavior stays UNVERIFIED until native tests pass.
+Status: audit result and work plan, 2026-11-29. Owner decision: the repository ships SDKs, not binaries, and every part of the client and the server in Go, Rust and TypeScript must work on Windows. The `jack` CLI, its bridge and its gateway are out of this scope and keep failing closed on Windows. Second owner decision: the SDK does not enforce file privacy on Windows; whoever runs the server runs it under a dedicated user, in a directory only that user can use. `windows-storage-contract.md` (owner-only DACLs, by-handle checks) and `windows-stdio-contract.md` (bridge stdio) are superseded by that decision and kept as background only; native Windows behavior stays UNVERIFIED until native tests pass.
 
 ## 1. Method
 
@@ -35,16 +35,17 @@ Why Linux-only: the shared private-file layer uses Unix ownership (`uid`, `Stat_
 
 ## 4. Plan
 
-Each language gets the same private-file layer, then the stores that sit on it. The shared durable and rotation vectors then run on Windows too.
+Windows gets the same correctness as Linux, not the same privacy enforcement. The Linux layer does two jobs: it makes the stores correct (exclusive create, atomic durable replace, a single owner per store) and it enforces privacy (owner, mode, ancestors, no symlinks). Windows gets the first job only. Each language writes its Windows file layer with its standard library first; the stores then run on it and the shared durable and rotation vectors run on Windows too.
 
-1. Go: Windows implementation of `durable/internal/ownedfile` with `golang.org/x/sys/windows` (already in `go.sum` as an indirect requirement of bbolt; it becomes direct), then enable `durable`, `rotationstore`, `server/rotation` and the client reference trust store, and un-tag the tests.
-2. Rust: Windows private-file layer, then `server::durable` and `rotation` for Windows, then `FileState` permissions. Needs a decision on how to reach the Windows security API (section 5).
-3. TypeScript: Windows private-file layer, then the durable store and the rotation stores. Needs a decision on how to set and verify DACLs from Node (section 5).
-4. CI: the `windows-latest` jobs run the un-skipped tests and the new Windows-specific tests (SDDL of created files, junction and symlink refusal, hard links, exclusive owner, crash and replace semantics).
-5. Documentation: the platform table in `docs/operations.md` and the Windows paragraphs change only when a part passes its native tests.
+1. Go: Windows file layer in `durable/internal/ownedfile`: absolute clean paths, `CREATE_NEW` exclusive create, same-directory temporary file with `File.Sync` and a replace that is atomic (the primitive and its guarantee are stated in the code), a single-owner rule through an exclusive share mode or `LockFileEx`, a best-effort refusal of a symbolic final component. `golang.org/x/sys/windows` only if the standard library lacks a primitive. Then enable `durable`, `rotationstore`, `server/rotation` and the client reference trust store, and un-tag their tests.
+2. Rust: the same layer with `std` only (`OpenOptionsExt::share_mode` for the single owner, `File::sync_all`, `std::fs::rename`), then `server::durable` and `rotation` (server side, trust store, controller) for Windows. The Linux-only `rustix` calls move behind a platform module. `FileState` is unchanged: its new files inherit the directory ACL, which is documented.
+3. TypeScript: the same layer with Node `fs` only: on `win32` the `O_NOFOLLOW` and `O_DIRECTORY` flags are not used, exclusive create is `wx`, replace is a same-directory `rename` after `fsync`, directory `fsync` is skipped (Windows cannot open a directory for it) and the weaker durability is stated. Then the durable store and the rotation stores, and the 111 skipped tests.
+4. CI: the `windows-latest` jobs run the un-skipped tests and the new Windows tests (exclusive create, atomic replace, single owner, path validation).
+5. Documentation: the platform table in `docs/operations.md` and the Windows paragraphs change only when a part passes its native tests, and they say plainly that on Windows the SDK does not check who can read or write the store directory.
 
-## 5. Decisions needed from the owner
+## 5. Decisions
 
-1. Rust access to the Windows security API: (a) the `windows-sys` crate, narrow features, new dependency; (b) hand-written `extern "system"` declarations, no dependency but `unsafe` code to keep correct; (c) spawning `icacls`, no dependency and no `unsafe`, but no handle-based checks. Recommendation: (a).
-2. TypeScript DACL handling, Node has no ACL API: (a) a private directory created once with `icacls` (inheritance removed, owner-only), new files inherit it, verification by saving the descriptor with `icacls /save` and parsing the locale-independent SDDL; (b) a native addon, a dependency and a compiled binary. Recommendation: (a).
-3. Go: promote `golang.org/x/sys` from indirect to direct. No new module is added. Recommendation: yes.
+1. Privacy is not enforced on Windows (owner, 2026-11-29): operators run the server under a dedicated user and in a directory only that user can use. The documentation states this; the SDK cannot notice a directory open to everyone.
+2. No new dependency in any language. The questions about `windows-sys`, hand-written FFI, `icacls` and a native addon are closed.
+3. Hardening can be added later as a separate layer without changing store formats, if a consumer asks for it.
+4. Durability differs from Linux where Windows has no directory flush; each language states what its replace guarantees.
