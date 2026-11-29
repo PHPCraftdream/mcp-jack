@@ -207,7 +207,11 @@ func main() {
 		if e != nil {
 			return time.Unix(0, 0)
 		}
-		n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+		n, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+		if perr != nil {
+			// Failure evidence: a torn read of the shared clock file would otherwise turn into epoch 0.
+			fmt.Fprintf(os.Stderr, "t=%d clock file read %q does not parse: %v\n", time.Now().UnixMilli(), string(b), perr)
+		}
 		return time.Unix(n, 0)
 	}
 	clockAtStart := now().Unix()

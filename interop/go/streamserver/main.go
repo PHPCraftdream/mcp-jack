@@ -41,12 +41,22 @@ func (s ringSigner) Sign(message []byte) ([]byte, error) {
 	return ed25519.Sign(s.priv, message), nil
 }
 
+// evidence writes one timestamped line (Unix ms, comparable with the harness timeline) to stderr;
+// the harness prints the stderr tail only when a release acknowledgement is missing.
+func evidence(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "t=%d %s\n", time.Now().UnixMilli(), fmt.Sprintf(format, args...))
+}
+
 func (c fixedClock) Now() int64 {
 	b, err := os.ReadFile(c.path)
 	if err != nil {
 		return 0
 	}
-	n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	n, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if perr != nil {
+		// Failure evidence: a torn read of the shared clock file would otherwise turn into epoch 0.
+		evidence("clock file read %q does not parse: %v", string(b), perr)
+	}
 	return n
 }
 
@@ -353,7 +363,9 @@ func main() {
 			if c.Action == "release" {
 				select {
 				case releaseControls <- c:
+					evidence("control release queued")
 				default:
+					evidence("control release dropped: channel full")
 				}
 			} else {
 				select {
@@ -451,20 +463,27 @@ func main() {
 			emit(map[string]any{"jsonrpc": "2.0", "method": "notifications/progress", "params": map[string]any{"progress": 1, "message": "stream:first"}})
 			emit(final)
 		case "rotation-cutoff-reopen":
-			hold := *successorActivation > 0 && clock.Now() < *successorActivation && release != nil
+			holdClock := clock.Now()
+			hold := *successorActivation > 0 && holdClock < *successorActivation && release != nil
+			// The decision and every early exit go to stderr: the harness prints its tail when the release acknowledgement is missing.
+			evidence("rotation hold: armed=%v clock=%d activation=%d", hold, holdClock, *successorActivation)
 			emit(progress)
 			emit(final)
 			if hold {
 				select {
 				case <-r.Context().Done():
+					evidence("rotation hold: request context ended before release: cause=%v clock=%d", context.Cause(r.Context()), clock.Now())
 					return
 				case _, open := <-release.release:
 					if !open {
+						evidence("rotation hold: release channel closed before a release arrived")
 						return
 					}
 					release.mu.Lock()
 					release.ack = release.sid
+					emptySid := release.ack == ""
 					release.mu.Unlock()
+					evidence("rotation hold: release consumed, sid empty=%v", emptySid)
 				}
 			}
 		case "progress-final", "relay-drop", "relay-edit-data", "relay-truncate", "relay-reorder", "relay-splice", "relay-replay":
@@ -557,7 +576,11 @@ func main() {
 		// Printed after the handler returned; the SDK exposes no later completion hook.
 		release.mu.Lock()
 		ack := release.ack
+		openedSid := release.sid
 		release.mu.Unlock()
+		if openedSid != "" {
+			evidence("stream handler returned: sid=%s ack=%q", openedSid, ack)
+		}
 		if ack != "" {
 			fmt.Fprintln(os.Stdout, mustJSON(map[string]any{"control": "released", "sid": ack}))
 		}

@@ -17,8 +17,11 @@ const recordsToMessages = records => records.filter(record => record?.type === '
 export async function runRotationScenario(ctx) {
   const { scenario, activation, clock, erin } = ctx;
   let observedSid = null;
-  // Failure-only evidence for a missing acknowledgement: both process tails and the stage reached.
-  const ackDiagnostics = () => `; server stderr=${JSON.stringify(String(ctx.server.stderr ?? '').slice(-1500))}; old-stream client stderr=${JSON.stringify(String(first?.stderr ?? '').slice(-1500))}; old-stream client stdout lines=${JSON.stringify(String(first?.stdout ?? '').split('\n').filter(Boolean).length)}; clock file written at activation=${activation}`;
+  // Unix-ms marks, comparable with the `t=` stamps in the server and client stderr.
+  const timeline = [];
+  const mark = label => timeline.push(`${Date.now()} ${label}`);
+  // Failure-only evidence for a missing acknowledgement: both process tails, the timeline and the stage reached.
+  const ackDiagnostics = () => `; timeline=${JSON.stringify(timeline)}; server stderr=${JSON.stringify(String(ctx.server.stderr ?? '').slice(-3000))}; old-stream client stderr=${JSON.stringify(String(first?.stderr ?? '').slice(-1500))}; old-stream client stdout lines=${JSON.stringify(String(first?.stdout ?? '').split('\n').filter(Boolean).length)}; clock file written at activation=${activation}`;
   const readReleaseAck = async () => {
     const startedAt = Date.now(), observed = [];
     while (Date.now() - startedAt < 10000) {
@@ -26,6 +29,7 @@ export async function runRotationScenario(ctx) {
       try { line = await ctx.server.nextLine(Math.max(1, 10000 - (Date.now() - startedAt))); }
       catch (error) { throw Error(`rotation release acknowledgement unavailable after ${Date.now() - startedAt}ms; stdout lines=${JSON.stringify(observed)}; nextLine failed: ${error.message}${ackDiagnostics()}`); }
       observed.push(line);
+      mark('server stdout line');
       let record;
       try { record = JSON.parse(line); } catch { continue; }
       if (record?.control === 'released') return { record, observed };
@@ -45,16 +49,19 @@ export async function runRotationScenario(ctx) {
   let relay, first, second;
   try {
     relay = await ctx.startRelay({ upstreamPort: ctx.upstreamPort, transform: 'after-cutoff', scenario: { ...scenario, relayCutoffSign: signCutoff } });
+    mark('relay started');
     // Old stream: through the cutoff relay, predecessor identity, shared clock still at publish P.
     const firstArgs = ctx.clientArgs.map((value, index) => (index > 0 && ctx.clientArgs[index - 1] === '--url' ? `http://127.0.0.1:${relay.port}` : value));
     firstArgs.push('--known-server-key', knownServerKey);
     first = ctx.launchResolved(ctx.resolvedTargets[`${ctx.client}:client`], firstArgs);
+    mark('old-stream client launched');
     const firstRecords = [];
     for (let i = 0; i < 2; i++) {
       let record;
       try { record = JSON.parse(await first.nextLine(10000)); } catch (error) { throw Error(`rotation old-stream record ${i + 1} is unreadable: ${error.message}: client stderr: ${String(first.stderr).slice(-1500)}`); }
       if (record?.type !== 'message') throw Error(`rotation old-stream record ${i + 1} is ${record?.type}, expected a delivered message before the cutoff`);
       firstRecords.push(record);
+      mark(`old-stream record ${i + 1} read`);
     }
     for (const record of firstRecords) ctx.verifyRecord(record, scenario.request_id);
     const observedSids = firstRecords.map(record => record?.open?.sid);
@@ -64,7 +71,9 @@ export async function runRotationScenario(ctx) {
     // Cutoff: advance the shared clock to A, then release the server hold so the end
     // frame crosses (and is replaced) while the client clock reads A.
     writeFileSync(ctx.clockFile, `${activation}\n`);
+    mark('clock written');
     ctx.server.write(`${JSON.stringify({ action: 'release' })}\n`);
+    mark('release written');
     const { record: releaseAck, observed: releaseLines } = await readReleaseAck();
     if (releaseAck.sid !== observedSid) throw Error(`rotation release acknowledgement sid mismatch: expected=${observedSid} actual=${releaseAck.sid}; stdout lines=${JSON.stringify(releaseLines)}`);
     const firstResult = await first.done;
