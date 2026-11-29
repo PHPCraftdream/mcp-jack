@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
@@ -47,7 +48,20 @@ func evidence(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "t=%d %s\n", time.Now().UnixMilli(), fmt.Sprintf(format, args...))
 }
 
+// pinnedClock freezes what the server reads while a rotation hold waits for its release. The SDK stream
+// timer re-reads the clock every 100ms and ends the stream at the successor cutoff, which cancels the
+// request context; the harness writes the clock before the release, so an unpinned tick in between
+// drops the hold and the release arrives after the handler returned.
+var pinnedClock atomic.Pointer[int64]
+
 func (c fixedClock) Now() int64 {
+	if pinned := pinnedClock.Load(); pinned != nil {
+		return *pinned
+	}
+	return c.fileNow()
+}
+
+func (c fixedClock) fileNow() int64 {
 	b, err := os.ReadFile(c.path)
 	if err != nil {
 		return 0
@@ -467,18 +481,26 @@ func main() {
 			hold := *successorActivation > 0 && holdClock < *successorActivation && release != nil
 			// The decision and every early exit go to stderr: the harness prints its tail when the release acknowledgement is missing.
 			evidence("rotation hold: armed=%v clock=%d activation=%d", hold, holdClock, *successorActivation)
+			if hold {
+				// Pinned before the first record leaves: the harness advances the clock only after reading both.
+				pinned := holdClock
+				pinnedClock.Store(&pinned)
+				defer pinnedClock.Store(nil)
+			}
 			emit(progress)
 			emit(final)
 			if hold {
 				select {
 				case <-r.Context().Done():
-					evidence("rotation hold: request context ended before release: cause=%v clock=%d", context.Cause(r.Context()), clock.Now())
+					evidence("rotation hold: request context ended before release: cause=%v clock file=%d", context.Cause(r.Context()), clock.fileNow())
 					return
 				case _, open := <-release.release:
 					if !open {
 						evidence("rotation hold: release channel closed before a release arrived")
 						return
 					}
+					// The end frame is signed after the release, with the clock the harness advanced.
+					pinnedClock.Store(nil)
 					release.mu.Lock()
 					release.ack = release.sid
 					emptySid := release.ack == ""
