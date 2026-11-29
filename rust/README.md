@@ -14,6 +14,8 @@ The crate's current minimum supported Rust version is **1.88**. This is required
 
 **Verified caller identity (spec 02 section 3).** The tower layer inserts `mcp_jack::server::identity::VerifiedIdentity` — a `{kid, name, admin}` snapshot taken at verification time — as a typed request extension into every forwarded request (ordinary MCP POST and GET); handlers read it via `req.extensions().get::<VerifiedIdentity>()`. It has no public constructor or setter, and it is `Clone`, so a handler may retain its snapshot. Native `jack.*` calls never reach the wrapped handler and therefore carry no identity. Registry changes affect subsequent requests while an in-flight handler keeps its snapshot.
 
+**Embedding an `rmcp` server.** `tools/rmcp-embedding` (isolated crate, CI job `mcp-rmcp-embedding`) puts `JackLayer` in front of `rmcp` 3.9.0's `StreamableHttpService` in one process over TCP: legacy 2025-11-25, stateless JSON responses, exact allowed hosts and a whole-service deadline. Its tools read `VerifiedIdentity` from the request parts, an admin-only tool refuses other callers, and an event-stream answer is refused with a signed 501. Design and limits: `docs/design/rmcp-embedding.md`.
+
 ```rust,ignore
 use bytes::Bytes;
 use http_body_util::Full;
