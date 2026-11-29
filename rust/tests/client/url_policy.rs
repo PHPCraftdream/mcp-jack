@@ -118,11 +118,11 @@ fn spy() -> Spy {
 
 fn spy_status(status: u16) -> Spy {
     spy_with(Box::new(move |_| {
-        Ok(HttpResponse {
+        Ok(HttpResponse::new(
             status,
-            headers: vec![("Location".to_string(), "http://evil.example/".to_string())],
-            body: Vec::new(),
-        })
+            vec![("Location".to_string(), "http://evil.example/".to_string())],
+            Vec::new(),
+        ))
     }))
 }
 
@@ -564,14 +564,14 @@ fn signed_reply(
     Box::new(move |req| {
         let raw = req.header("Jack-Auth").expect("signed request header");
         let auth = parse_request_auth(&[raw]).expect("canonical request header");
-        Ok(HttpResponse {
+        Ok(HttpResponse::new(
             status,
-            headers: vec![(
+            vec![(
                 "Jack-Auth".to_string(),
                 srv.sign_response(&auth.sig, sign_status, sign_body),
             )],
-            body: body.to_vec(),
-        })
+            body.to_vec(),
+        ))
     })
 }
 

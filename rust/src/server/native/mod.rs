@@ -27,12 +27,24 @@ const MAX_KEY_TTL: i64 = 31536000;
 type RandomBytes = Arc<dyn Fn(usize) -> Result<Vec<u8>, JackError> + Send + Sync>;
 
 /// Configures the native tool implementation (Go: NativeOptions).
+#[non_exhaustive]
 #[derive(Default)]
 pub struct NativeOptions {
     /// Random source returning n bytes; None = OS getrandom. Invite codes come
     /// from it: tests inject a deterministic source, production must not
     /// (Go: NativeOptions.RandomBytes).
     pub random_bytes: Option<RandomBytes>,
+}
+
+impl NativeOptions {
+    /// Uses the supplied random source instead of operating-system entropy.
+    pub fn with_random_bytes(
+        mut self,
+        random_bytes: impl Fn(usize) -> Result<Vec<u8>, JackError> + Send + Sync + 'static,
+    ) -> Self {
+        self.random_bytes = Some(Arc::new(random_bytes));
+        self
+    }
 }
 
 /// Implements the jack.* tools of spec 03: enrollment, key rotation, whoami

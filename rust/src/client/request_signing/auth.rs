@@ -16,6 +16,7 @@ pub const NONCE_SIZE: usize = 16;
 /// value, the parsed header fields, and the signing string. Exposed so
 /// interop scenarios can replay and tamper with raw bytes (design doc
 /// interop.md sections 5 and 8).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedRequest {
     pub header_value: String,

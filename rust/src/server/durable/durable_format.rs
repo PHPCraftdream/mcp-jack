@@ -27,6 +27,7 @@ const MAX_METADATA_BYTES: usize = 2048;
 const CHECKSUM_BYTES: usize = 32;
 
 /// Store-level failures; admission refusals use `DurableAdmissionError` instead.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DurableStoreError {
     /// The store or its environment is currently unusable.
@@ -72,6 +73,7 @@ pub(crate) fn counter_to_usize(value: u32) -> usize {
 
 /// Exact committed receipt (spec section 1 tuple). `format_version` and the
 /// deployment identity are part of every persisted record and receipt.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableReceipt {
     pub version: u8,
@@ -87,6 +89,42 @@ pub struct DurableReceipt {
     pub timestamp: i64,
     pub retain_until: i64,
     pub high_water: i64,
+}
+
+impl DurableReceipt {
+    /// Creates a receipt from its complete persisted tuple, in declaration order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        version: u8,
+        deployment: impl Into<String>,
+        store_generation: u64,
+        owner_generation: u64,
+        intent_id: impl Into<String>,
+        operation_id: [u8; 16],
+        kid: impl Into<String>,
+        nonce: impl Into<String>,
+        signature: impl Into<String>,
+        request_hash: impl Into<String>,
+        timestamp: i64,
+        retain_until: i64,
+        high_water: i64,
+    ) -> Self {
+        Self {
+            version,
+            deployment: deployment.into(),
+            store_generation,
+            owner_generation,
+            intent_id: intent_id.into(),
+            operation_id,
+            kid: kid.into(),
+            nonce: nonce.into(),
+            signature: signature.into(),
+            request_hash: request_hash.into(),
+            timestamp,
+            retain_until,
+            high_water,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

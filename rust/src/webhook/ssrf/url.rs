@@ -23,6 +23,7 @@ const SCHEME_NOT_HTTPS: &str = "scheme_not_https";
 const HTTPS_PORT: u16 = 443;
 
 /// The validated parts of a callback url (spec 06 R6.2, R8.2).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlParts {
     /// The scheme, always `https` (spec 06 R6.1).

@@ -273,10 +273,7 @@ async fn notification_at_capacity_gets_202_without_stream_slot() {
     const NOTIFICATION: &[u8] = br#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#;
     let now = FIXTURE_NOW;
     let seen = Arc::new(Seen::default());
-    let options = StreamOptions {
-        max_concurrent_streams: 1,
-        ..StreamOptions::default()
-    };
+    let options = StreamOptions::default().with_max_concurrent_streams(1);
     let layer = layer_with_options(Profile::Modern, now, options);
     let registry = layer.registry();
     let held = registry

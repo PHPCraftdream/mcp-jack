@@ -15,6 +15,7 @@ use crate::encoding::encode_b64url;
 
 /// One signed frame and every input of its signature (spec 05 section 2.15, the section 9
 /// build fields).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedFrame {
     pub seq: u64,
@@ -26,6 +27,7 @@ pub struct SignedFrame {
 }
 
 /// The signed open header (2.1, 2.5).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedOpen {
     pub signing_string: String,

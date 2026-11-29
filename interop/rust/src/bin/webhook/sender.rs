@@ -397,6 +397,7 @@ fn run() {
                     SendAction::Final { last_error } | SendAction::Abandoned { last_error } => {
                         Some(last_error.as_str().to_owned())
                     }
+                    _ => usage("unsupported sender action"),
                 },
                 out.attempts,
             )

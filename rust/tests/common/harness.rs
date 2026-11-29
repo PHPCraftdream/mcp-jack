@@ -193,14 +193,14 @@ impl TestServer {
     /// application/json headers (Go: writeSignedJSON). ts = self.now.
     pub fn write_signed_json(&self, auth: &RequestAuth, status: u16, body: &[u8]) -> HttpResponse {
         let header = self.sign_response(&auth.sig, status, body);
-        HttpResponse {
+        HttpResponse::new(
             status,
-            headers: vec![
+            vec![
                 ("Jack-Auth".to_string(), header),
                 ("Content-Type".to_string(), "application/json".to_string()),
             ],
-            body: body.to_vec(),
-        }
+            body.to_vec(),
+        )
     }
 
     /// Builds only the signed Jack-Auth response header value for
@@ -219,11 +219,11 @@ impl TestServer {
 
     /// Writes status+body without a Jack-Auth header (Go: writeUnsignedJSON).
     pub fn write_unsigned_json(&self, status: u16, body: &[u8]) -> HttpResponse {
-        HttpResponse {
+        HttpResponse::new(
             status,
-            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
-            body: body.to_vec(),
-        }
+            vec![("Content-Type".to_string(), "application/json".to_string())],
+            body.to_vec(),
+        )
     }
 }
 

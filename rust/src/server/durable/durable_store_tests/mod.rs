@@ -26,10 +26,46 @@ fn ok_snapshot(_now: i64) -> bool {
 }
 
 fn options() -> DurableStoreOptions {
-    DurableStoreOptions {
-        deployment_id: "candidate-test-deployment".into(),
-        window: WINDOW,
-    }
+    DurableStoreOptions::new("candidate-test-deployment", WINDOW)
+}
+
+#[test]
+fn options_constructor_preserves_deployment_and_window() {
+    let options = DurableStoreOptions::new("deployment", 42);
+    assert_eq!(options.deployment_id, "deployment");
+    assert_eq!(options.window, 42);
+}
+
+#[test]
+fn durable_receipt_constructor_preserves_every_field() {
+    let receipt = DurableReceipt::new(
+        FORMAT_VERSION,
+        "constructor-deployment",
+        2,
+        3,
+        "constructor-intent",
+        [4; 16],
+        "kid",
+        "nonce",
+        b64(9, 64),
+        b64(10, 32),
+        11,
+        12,
+        13,
+    );
+    assert_eq!(receipt.version, FORMAT_VERSION);
+    assert_eq!(receipt.deployment, "constructor-deployment");
+    assert_eq!(receipt.store_generation, 2);
+    assert_eq!(receipt.owner_generation, 3);
+    assert_eq!(receipt.intent_id, "constructor-intent");
+    assert_eq!(receipt.operation_id, [4; 16]);
+    assert_eq!(receipt.kid, "kid");
+    assert_eq!(receipt.nonce, "nonce");
+    assert_eq!(receipt.signature, b64(9, 64));
+    assert_eq!(receipt.request_hash, b64(10, 32));
+    assert_eq!(receipt.timestamp, 11);
+    assert_eq!(receipt.retain_until, 12);
+    assert_eq!(receipt.high_water, 13);
 }
 
 struct Sandbox(PathBuf);

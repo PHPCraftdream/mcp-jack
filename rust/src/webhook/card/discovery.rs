@@ -129,6 +129,7 @@ pub fn select_remote<'a>(card: &'a Value, mcp_url: &str) -> Result<&'a Value, We
 }
 
 /// The events webhooks object of the selected remote (spec 06 R7.1).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookInfo {
     /// The `signingKeys` JWK set as published, or `None` when the member is
@@ -214,6 +215,7 @@ pub fn published_jwks(card: &Value, mcp_url: &str) -> Result<Vec<Value>, Webhook
 }
 
 /// One accepted advisory egress range (spec 06 R7.5).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedCidr {
     /// The range exactly as published (spec 06 R7.5).
@@ -225,6 +227,7 @@ pub struct AcceptedCidr {
 }
 
 /// One dropped advisory egress range (spec 06 R7.5).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RejectedCidr {
     /// The entry exactly as published (spec 06 R7.5).
@@ -234,6 +237,7 @@ pub struct RejectedCidr {
 }
 
 /// The accepted and rejected advisory egress ranges (spec 06 R7.5).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CidrList {
     /// The entries that parse as an R6.11 CIDR, in card order
@@ -336,6 +340,7 @@ pub struct CardFetchInput<'a> {
 
 /// The accepted result of one card fetch decision (spec 06 R7.2, R7.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FetchedCard {
     /// The accepted card keys, with the configured server key and every
     /// duplicated `kid` moved out (spec 06 R7.2, R7.3).

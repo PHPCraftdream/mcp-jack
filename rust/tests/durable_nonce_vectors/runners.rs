@@ -426,21 +426,21 @@ fn run_unknown_intent(case: &VectorCase, plan: Plan) {
         "case {}: failed intent persisted an H advance",
         case.id
     );
-    let claim = mcp_jack::server::durable_format::DurableReceipt {
-        version: 1,
-        deployment: report.deployment_id.clone(),
-        store_generation: report.store_generation,
-        owner_generation: report.owner_generation,
-        intent_id: "candidate-vector-claim".to_owned(),
-        operation_id: [7; 16],
-        kid: kid(&event.kid),
-        nonce: nonce(&event.nonce),
-        signature: signature(&format!("{}:{}", event.kid, event.nonce)),
-        request_hash: encode_b64url(&[9; 32]),
-        timestamp: event.ts,
-        retain_until: event.ts + event.window,
-        high_water: 0,
-    };
+    let claim = mcp_jack::server::durable_format::DurableReceipt::new(
+        1,
+        report.deployment_id.clone(),
+        report.store_generation,
+        report.owner_generation,
+        "candidate-vector-claim".to_owned(),
+        [7; 16],
+        kid(&event.kid),
+        nonce(&event.nonce),
+        signature(&format!("{}:{}", event.kid, event.nonce)),
+        encode_b64url(&[9; 32]),
+        event.ts,
+        event.ts + event.window,
+        0,
+    );
     use mcp_jack::server::durable_format::DurableStoreError;
     let reconciled = reconcile_unknown(&harness.path, &harness.options, &report.hash, &claim);
     assert!(

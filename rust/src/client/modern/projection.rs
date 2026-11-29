@@ -67,6 +67,7 @@ fn integer_text(value: &Value) -> Option<String> {
 }
 
 /// Why a projection was refused (spec 04 `C6`).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectionError {
     /// The argument does not match the annotated type, so the client MUST NOT
@@ -146,6 +147,7 @@ fn read_path<'a>(arguments: &'a Value, property_path: &[String]) -> Option<&'a V
 }
 
 /// One tool definition that passed `C5`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolEntry {
     /// The tool name exactly as received.
@@ -158,6 +160,7 @@ pub struct ToolEntry {
 }
 
 /// One event type descriptor that passed `C11`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventTypeEntry {
     /// The event type name exactly as received.
@@ -170,6 +173,7 @@ pub struct EventTypeEntry {
 }
 
 /// One tool definition excluded from a `tools/list` result, with the reason.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExcludedTool {
     /// The tool name, or the event type name for an `events/list` result.
@@ -218,6 +222,7 @@ fn filter_definitions(result: &Value, key: &str) -> (Vec<ValidDefinition>, Vec<E
 
 /// The `tools/list` result after `C5`: valid definitions only, invalid ones
 /// excluded (never an error response).
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolCatalog {
     entries: Vec<ToolEntry>,
@@ -281,6 +286,7 @@ impl ToolCatalog {
 }
 
 /// The `events/list` result after `C11`: valid event type descriptors only.
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EventCatalog {
     entries: Vec<EventTypeEntry>,

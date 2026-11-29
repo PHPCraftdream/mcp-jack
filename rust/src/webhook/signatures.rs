@@ -235,6 +235,7 @@ pub fn check_schemes(entries: &[SignatureEntry]) -> Result<(), WebhookError> {
 
 /// One signature value after the length-carrying decode of spec 06 R3.12.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodedSignature {
     /// The scheme the value belongs to (spec 06 R2.4, R3.11).
     pub scheme: Scheme,

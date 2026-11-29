@@ -15,6 +15,7 @@ use super::close::{events_stream_result, is_final_response};
 use super::options::StreamLimits;
 
 /// Why the pump stopped (3.2, 3.4, 5.1 and the two defect paths).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipeStop {
     /// 3.2: the signalled transport frame was written and the stream closed.

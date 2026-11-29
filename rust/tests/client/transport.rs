@@ -110,11 +110,11 @@ fn transport_refuses_streaming_response() {
         // Streams cannot be body-hashed so they are refused per spec 01
         // section 5 (open question Q1) — signed or not; an unsigned stream
         // suffices here because the streaming guard fires before verification.
-        HttpResponse {
-            status: 200,
-            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
-            body: b"data: x\n\n".to_vec(),
-        }
+        HttpResponse::new(
+            200,
+            vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            b"data: x\n\n".to_vec(),
+        )
     }));
     let tr = new_transport(&srv);
     let err = tr
@@ -135,14 +135,14 @@ fn transport_detects_tampered_body() {
         let last = body_b.len() - 2;
         body_b[last] = b'X';
         let header = srv.sign_response(&auth.sig, 200, &body_a);
-        HttpResponse {
-            status: 200,
-            headers: vec![
+        HttpResponse::new(
+            200,
+            vec![
                 ("Jack-Auth".to_string(), header),
                 ("Content-Type".to_string(), "application/json".to_string()),
             ],
-            body: body_b,
-        }
+            body_b,
+        )
     }));
     let tr = new_transport(&srv);
     let err = tr
@@ -213,11 +213,7 @@ fn streaming_refusal_fixture() {
             .collect();
         srv.set_handler(Box::new(move |_srv, _method, _target, _auth, _body| {
             // Unsigned suffices: the streaming guard fires before verification.
-            HttpResponse {
-                status: 200,
-                headers: headers.clone(),
-                body: b"data: x\n\n".to_vec(),
-            }
+            HttpResponse::new(200, headers.clone(), b"data: x\n\n".to_vec())
         }));
         let tr = new_transport(&srv);
         let res = tr.round_trip(post_mcp(br#"{"ping":1}"#));

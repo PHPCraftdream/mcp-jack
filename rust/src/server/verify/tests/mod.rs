@@ -181,9 +181,7 @@ impl NativeTools for TimeRecordingNative {
     fn call(&self, c: &mut NativeCall) -> Result<NativeResult, JackError> {
         self.0.store(c.now, Ordering::SeqCst);
         c.target = c.kid.to_owned();
-        Ok(NativeResult {
-            structured: serde_json::Value::Null,
-        })
+        Ok(NativeResult::new(serde_json::Value::Null))
     }
 }
 
@@ -216,10 +214,7 @@ fn durable_test_store() -> (
         .create(&directory)
         .expect("create private test directory");
     let path = directory.join("nonce-store");
-    let options = DurableStoreOptions {
-        deployment_id: "verify-window-test".to_owned(),
-        window: 30,
-    };
+    let options = DurableStoreOptions::new("verify-window-test", 30);
     let init_clock: Box<dyn FnMut() -> i64 + Send> = Box::new(|| 100);
     DurableNonceStore::initialize_unused(&path, &options, init_clock)
         .expect("initialize durable test store");
@@ -249,9 +244,7 @@ impl NativeTools for StubNative {
                 "stub: admin required",
             ));
         }
-        Ok(NativeResult {
-            structured: serde_json::Value::Null,
-        })
+        Ok(NativeResult::new(serde_json::Value::Null))
     }
 }
 

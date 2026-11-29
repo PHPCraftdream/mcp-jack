@@ -88,6 +88,7 @@ pub struct OutgoingMessage {
 
 /// What happened to one message after the R1.8 loop (spec 06 R1.7, R1.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SendAction {
     /// A `2xx` accepted the message; no retry is needed (spec 06 R1.7).
     Accepted,
@@ -108,6 +109,7 @@ pub enum SendAction {
 
 /// The result of one [`Sender::deliver`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SendOutcome {
     /// The accept, final or abandoned decision (spec 06 R1.7, R1.8).
     pub action: SendAction,

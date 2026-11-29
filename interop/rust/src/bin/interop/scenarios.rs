@@ -169,10 +169,7 @@ impl Env {
             Err(ClientError::Unauthenticated(u)) => self.unauth_result(u.status),
             Err(ClientError::Rpc(e)) => StepResult::rejected(200, e.code.to_string()),
             Err(ClientError::Protocol(j)) => StepResult::client_error(j.code),
-            // Go's default branch: a harness-level failure.
-            Err(e @ (ClientError::Tool(_) | ClientError::Streaming | ClientError::Client(_))) => {
-                fatal(format!("unexpected error from typed call: {e}"))
-            }
+            Err(other) => fatal(format!("unexpected error from typed call: {other}")),
         }
     }
 

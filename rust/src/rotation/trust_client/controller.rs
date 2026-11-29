@@ -17,6 +17,7 @@ pub struct RotationResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RotationRefreshResult {
     pub head: super::ResultCursor,
     pub terminal: super::ResultCursor,

@@ -122,11 +122,7 @@ impl Transport for LoopbackTransport {
             .expect("Full body collects")
             .to_bytes()
             .to_vec();
-        Ok(HttpResponse {
-            status,
-            headers,
-            body,
-        })
+        Ok(HttpResponse::new(status, headers, body))
     }
 }
 

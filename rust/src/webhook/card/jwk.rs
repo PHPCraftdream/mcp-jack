@@ -91,6 +91,7 @@ impl ServerKey for WebhookKeyRecord {
 
 /// One rejected card key: the `kid` the JWK carried, when it was a string,
 /// and the fixed-literal reason (spec 06 R7.3).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyRejection {
     /// The `kid` member of the rejected JWK, or `None` when it was absent,
@@ -184,6 +185,7 @@ fn is_server_key(
 /// The accepted card keys and the rejected ones, each with its reason
 /// (spec 06 R7.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AcceptedKeys {
     /// The accepted records, in card order, with a unique `kid` each
     /// (spec 06 R7.3).

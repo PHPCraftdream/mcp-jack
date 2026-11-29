@@ -12,6 +12,7 @@ pub struct StreamResponse {
 }
 
 /// One incremental body read.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum ChunkRead {
     Data(Vec<u8>),

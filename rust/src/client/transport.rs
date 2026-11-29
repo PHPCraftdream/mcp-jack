@@ -66,6 +66,7 @@ pub struct HttpRequest {
 }
 
 /// One buffered HTTP response as plain data. The body is always fully read.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -94,6 +95,15 @@ impl HttpRequest {
 }
 
 impl HttpResponse {
+    /// Creates a buffered response while preserving its status, headers and body.
+    pub fn new(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            headers,
+            body,
+        }
+    }
+
     /// First value of the named header, case-insensitive (Go: Header.Get).
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -113,6 +123,9 @@ impl HttpResponse {
     }
 }
 
+#[cfg(test)]
+mod response_constructor_tests;
+
 /// Errors of one round trip. The full response-to-outcome mapping:
 ///
 /// | response | outcome |
@@ -124,6 +137,7 @@ impl HttpResponse {
 /// | any other verification failure (unpinned kid, window, signature; missing/malformed header on a non-401) | `Protocol(JackError)` — client-side code, http_status 0 |
 /// | verification succeeds | `Ok(HttpResponse)` (a signed non-2xx passes through; rpc.rs parses that VERIFIED body) |
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum TransportError {
     /// The server answered with a text/event-stream body: a stream cannot be
     /// read in full and therefore cannot be signature-verified, so it is

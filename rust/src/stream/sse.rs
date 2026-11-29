@@ -22,6 +22,7 @@ pub struct SseField {
 
 /// One complete event: its field lines and `end`, the offset just past the
 /// terminating blank line in the ORIGINAL (unstripped) body coordinates.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
     pub lines: Vec<SseField>,

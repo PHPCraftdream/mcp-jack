@@ -124,10 +124,7 @@ impl ScriptedClock {
 }
 
 fn options() -> DurableStoreOptions {
-    DurableStoreOptions {
-        deployment_id: "candidate-test-deployment".into(),
-        window: WINDOW,
-    }
+    DurableStoreOptions::new("candidate-test-deployment", WINDOW)
 }
 
 /// Registers the synthetic signing key and returns the signed GET request.
@@ -388,9 +385,7 @@ struct CountingNative {
 impl NativeTools for CountingNative {
     fn call(&self, _c: &mut NativeCall) -> Result<NativeResult, JackError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(NativeResult {
-            structured: serde_json::Value::Null,
-        })
+        Ok(NativeResult::new(serde_json::Value::Null))
     }
 }
 

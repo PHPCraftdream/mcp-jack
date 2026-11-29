@@ -7,16 +7,42 @@ use crate::stream::{
 };
 
 #[test]
+fn builder_setters_resolve_limits_and_heartbeat() {
+    let options = StreamOptions::default()
+        .with_frame_max_bytes(2048)
+        .with_max_concurrent_streams(7)
+        .with_max_stream_duration_ms(9000)
+        .with_heartbeat_ms(Some(123));
+    let limits = options.limits(30);
+    assert_eq!(limits.frame_max_bytes, 2048);
+    assert_eq!(limits.max_concurrent_streams, 7);
+    assert_eq!(limits.max_stream_duration_ms, 9000);
+    assert_eq!(limits.heartbeat_ms, 123);
+    assert_eq!(options.granted_heartbeat_ms(30), 123);
+}
+
+#[test]
+fn stream_limits_constructor_preserves_resolved_values() {
+    let limits = StreamLimits::new(2048, 7, 9000, 123);
+    assert_eq!(limits.frame_max_bytes, 2048);
+    assert_eq!(limits.max_concurrent_streams, 7);
+    assert_eq!(limits.max_stream_duration_ms, 9000);
+    assert_eq!(limits.heartbeat_ms, 123);
+}
+
+#[test]
+fn heartbeat_setter_none_grants_ceiling() {
+    let options = StreamOptions::default().with_heartbeat_ms(None);
+    assert_eq!(options.limits(30).heartbeat_ms, 15_000);
+}
+
+#[test]
 fn default_options_are_the_38_table() {
-    assert_eq!(
-        StreamOptions::default(),
-        StreamOptions {
-            frame_max_bytes: 1_048_576,
-            max_concurrent_streams: 4,
-            max_stream_duration_ms: 3_600_000,
-            heartbeat_ms: None,
-        }
-    );
+    let defaults = StreamOptions::default();
+    assert_eq!(defaults.frame_max_bytes, 1_048_576);
+    assert_eq!(defaults.max_concurrent_streams, 4);
+    assert_eq!(defaults.max_stream_duration_ms, 3_600_000);
+    assert_eq!(defaults.heartbeat_ms, None);
     assert_eq!(DEFAULT_FRAME_MAX_BYTES, 1_048_576);
     assert_eq!(DEFAULT_MAX_CONCURRENT_STREAMS, 4);
     assert_eq!(DEFAULT_MAX_STREAM_DURATION_MS, 3_600_000);
@@ -25,44 +51,29 @@ fn default_options_are_the_38_table() {
 
 #[test]
 fn default_limits_apply_the_spec_defaults() {
-    assert_eq!(
-        StreamOptions::default().limits(30),
-        StreamLimits {
-            frame_max_bytes: 1_048_576,
-            max_concurrent_streams: 4,
-            max_stream_duration_ms: 3_600_000,
-            heartbeat_ms: 15_000,
-        }
-    );
+    let limits = StreamOptions::default().limits(30);
+    assert_eq!(limits.frame_max_bytes, 1_048_576);
+    assert_eq!(limits.max_concurrent_streams, 4);
+    assert_eq!(limits.max_stream_duration_ms, 3_600_000);
+    assert_eq!(limits.heartbeat_ms, 15_000);
 }
 
 #[test]
 fn zero_means_the_default() {
-    let options = StreamOptions {
-        frame_max_bytes: 0,
-        max_concurrent_streams: 0,
-        max_stream_duration_ms: 0,
-        heartbeat_ms: None,
-    };
+    let options = StreamOptions::default()
+        .with_frame_max_bytes(0)
+        .with_max_concurrent_streams(0)
+        .with_max_stream_duration_ms(0);
     assert_eq!(options.limits(30), StreamOptions::default().limits(30));
 }
 
 #[test]
 fn frame_cap_below_1024_is_raised() {
-    let options = StreamOptions {
-        frame_max_bytes: 10,
-        ..StreamOptions::default()
-    };
+    let options = StreamOptions::default().with_frame_max_bytes(10);
     assert_eq!(options.limits(30).frame_max_bytes, MIN_FRAME_MAX_BYTES);
-    let at_minimum = StreamOptions {
-        frame_max_bytes: 1024,
-        ..StreamOptions::default()
-    };
+    let at_minimum = StreamOptions::default().with_frame_max_bytes(1024);
     assert_eq!(at_minimum.limits(30).frame_max_bytes, 1024);
-    let above = StreamOptions {
-        frame_max_bytes: 2048,
-        ..StreamOptions::default()
-    };
+    let above = StreamOptions::default().with_frame_max_bytes(2048);
     assert_eq!(above.limits(30).frame_max_bytes, 2048);
 }
 
@@ -78,16 +89,10 @@ fn heartbeat_grant_is_floor_of_w_times_500() {
 
 #[test]
 fn heartbeat_suggestion_is_clamped_or_honoured() {
-    let clamping = StreamOptions {
-        heartbeat_ms: Some(99_999),
-        ..StreamOptions::default()
-    };
+    let clamping = StreamOptions::default().with_heartbeat_ms(Some(99_999));
     assert_eq!(clamping.granted_heartbeat_ms(30), 15_000);
     assert_eq!(clamping.limits(30).heartbeat_ms, 15_000);
-    let honoured = StreamOptions {
-        heartbeat_ms: Some(100),
-        ..StreamOptions::default()
-    };
+    let honoured = StreamOptions::default().with_heartbeat_ms(Some(100));
     assert_eq!(honoured.granted_heartbeat_ms(30), 100);
     assert_eq!(honoured.limits(30).heartbeat_ms, 100);
 }

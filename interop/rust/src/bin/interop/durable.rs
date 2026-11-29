@@ -33,10 +33,7 @@ pub fn parse_window(raw: Option<&str>) -> i64 {
 }
 
 fn options(aud: &str, window: i64) -> DurableStoreOptions {
-    DurableStoreOptions {
-        deployment_id: aud.to_owned(),
-        window,
-    }
+    DurableStoreOptions::new(aud, window)
 }
 
 fn boxed_clock() -> BoxedDurableClock {

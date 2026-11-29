@@ -55,6 +55,7 @@ impl HostKind {
 }
 
 /// A host normalized to its canonical spelling (spec 06 R6.3, R8.2).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHost {
     /// The form that matched (spec 06 R6.3).

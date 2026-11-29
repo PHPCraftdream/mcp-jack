@@ -51,6 +51,7 @@ impl StreamCancellation {
 
 /// 3.5: the granted heartbeat interval handed to the handler in the forwarded request
 /// extensions.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamHeartbeat {
     pub granted_ms: u64,

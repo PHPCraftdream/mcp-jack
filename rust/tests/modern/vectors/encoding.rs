@@ -73,6 +73,7 @@ fn check_decode(case: &Value) -> Result<(), String> {
         }
         match decoded {
             Err(DecodeHeaderValueError::BadEncoding) => Ok(()),
+            Err(other) => Err(format!("unexpected decode error: {other:?}")),
             Ok(text_value) => Err(format!(
                 "decode of `{}` succeeded as `{}`, expected BadEncoding",
                 header_value, text_value

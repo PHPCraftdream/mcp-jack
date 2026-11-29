@@ -11,6 +11,7 @@ use crate::modern::is_modern_version;
 
 /// Deployment profile (spec 04 section 1): chosen once per server, unlike the
 /// per-request era.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Profile {
     /// Every request is served as legacy-era (0.1.x behaviour).
@@ -72,6 +73,7 @@ pub struct ModernRequest<'a> {
 /// Why the modern-era rules refuse a request (spec 04 section 5.1). Each
 /// variant carries the fixed token, rule id, HTTP status, JSON-RPC code and
 /// message; the message never echoes a header or body value.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusalReason {
     /// `S2`: the method is not `POST`.
@@ -195,6 +197,7 @@ impl RefusalReason {
 
 /// A refusal of one of the modern-era rules: the reason plus the JSON-RPC `id`
 /// the signed error carries (`null` when there is none).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     /// Why the request was refused.
@@ -207,6 +210,7 @@ pub struct Refusal {
 }
 
 /// What the rules decide for one request.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModernOutcome {
     /// Forward the request to the wrapped handler in `era` with `headers`.

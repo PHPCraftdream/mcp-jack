@@ -27,6 +27,7 @@ const DEFAULT_PORT: u16 = 443;
 
 /// One parsed allowlist entry: a host pattern, a port and a path prefix
 /// (spec 06 R5.7).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowlistEntry {
     /// The literal host or `*.` plus a parent domain, lowercased

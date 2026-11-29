@@ -12,6 +12,7 @@ use super::VerifyResult;
 /// Outcome of the authentication phase of [`super::Verifier::authenticate`].
 // The size gap is deliberate: boxing either half would obscure the two shapes
 // this split exists to separate, and one value is alive per request.
+#[non_exhaustive]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Authentication {
@@ -36,6 +37,7 @@ pub enum Authentication {
 ///   `dispatch` fails closed with the signed 500 `internal_error`.
 ///
 /// It has no public constructor and is deliberately not `Clone`.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct PendingRequest {
     /// Issuer id of the verifier that authenticated the request.

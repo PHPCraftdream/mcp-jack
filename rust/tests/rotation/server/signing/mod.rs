@@ -136,9 +136,7 @@ struct CountingNative {
 impl NativeTools for CountingNative {
     fn call(&self, _c: &mut NativeCall) -> Result<NativeResult, JackError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(NativeResult {
-            structured: serde_json::Value::Null,
-        })
+        Ok(NativeResult::new(serde_json::Value::Null))
     }
 }
 

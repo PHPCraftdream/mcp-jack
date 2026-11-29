@@ -165,20 +165,19 @@ fn call_req<'a>(
     caller: Option<&'a RegistryEntry>,
     aud: &'a str,
 ) -> NativeCall<'a> {
-    NativeCall {
+    NativeCall::new(
         tool,
-        arguments: arguments.map(|text| {
+        arguments.map(|text| {
             serde_json::value::RawValue::from_string(text.to_owned())
                 .expect("arguments are valid JSON")
         }),
         caller,
-        kid: "kid-x",
-        ts: 1000,
-        now: 1000,
+        "kid-x",
+        1000,
+        1000,
         aud,
-        state: Arc::new(MemoryState::new()) as Arc<dyn StateStore>,
-        target: String::new(),
-    }
+        Arc::new(MemoryState::new()) as Arc<dyn StateStore>,
+    )
 }
 
 /// Every refusal of this tool carries the same collapsed message.

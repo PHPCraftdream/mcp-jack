@@ -110,6 +110,7 @@ pub type EnqueueResult = Result<(), WebhookError>;
 /// A pending entry starts with `subscription_id` `None` and keeps the
 /// callback url it was registered with; a verification envelope binds it to
 /// the `X-MCP-Subscription-Id` it authenticated (spec 06 R5.6).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiverSecretView {
     /// The subscription id the secret is bound to, `None` while pending
@@ -128,6 +129,7 @@ pub struct ReceiverSecretView {
 /// `callback_url`, so two receivers with the same history render the same
 /// snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReceiverSnapshot {
     /// The subscription ids the receiver currently routes, sorted
     /// (spec 06 R3.8).

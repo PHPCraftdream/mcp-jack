@@ -27,6 +27,7 @@ const SENTINEL_SUFFIX: &str = "?=";
 const SENTINEL_MIN_LEN: usize = SENTINEL_PREFIX.len() + SENTINEL_SUFFIX.len();
 
 /// Why a header value could not be decoded as a base64 sentinel (C4).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeHeaderValueError {
     /// The sentinel's inner text is not canonical standard base64 or not UTF-8.

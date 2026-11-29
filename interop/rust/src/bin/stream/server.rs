@@ -657,12 +657,11 @@ pub fn run() -> ! {
     let verifier = Arc::new(build_verifier(&audience, state, &clock_file, 0));
     let _idle_timeout_ms = number(&arguments, "--idle-timeout-ms", 90_000);
     // The SDK's StreamOptions does not currently consume a server idle timeout.
-    let options = mcp_jack::server::stream::StreamOptions {
-        frame_max_bytes: number(&arguments, "--frame-max-bytes", 1_048_576) as usize,
-        max_concurrent_streams: number(&arguments, "--max-concurrent-streams", 4) as usize,
-        max_stream_duration_ms: number(&arguments, "--max-stream-duration-ms", 3_600_000),
-        heartbeat_ms: arg(&arguments, "--heartbeat-ms").and_then(|value| value.parse().ok()),
-    };
+    let options = mcp_jack::server::stream::StreamOptions::default()
+        .with_frame_max_bytes(number(&arguments, "--frame-max-bytes", 1_048_576) as usize)
+        .with_max_concurrent_streams(number(&arguments, "--max-concurrent-streams", 4) as usize)
+        .with_max_stream_duration_ms(number(&arguments, "--max-stream-duration-ms", 3_600_000))
+        .with_heartbeat_ms(arg(&arguments, "--heartbeat-ms").and_then(|value| value.parse().ok()));
     let lifecycle = matrix == "rotation-stream" || matrix == "durable-stream";
     let args = Args {
         producer: lookup_producer(&scenario),

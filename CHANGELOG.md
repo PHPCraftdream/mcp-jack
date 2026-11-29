@@ -7,6 +7,7 @@ This file records repository history. The dated `0.1.0` section below is the cur
 - Rust webhook sender and receiver configurations now use private fields and builders, preserving their existing defaults and validation behavior.
 - Rust server-side configuration for six selected types now uses private fields and builder construction, replacing the unpublished config-record constructors.
 - Rust RPC clients and signed-stream verifiers now use private-field builders instead of public configuration records.
+- Rust public API evolution audit completed (#303): selected enums and SDK-produced outputs are non-exhaustive, with construction APIs and per-item decisions documented.
 
 - Adds synchronous `NonceAdmission` for volatile verifier storage and typed verifier configuration errors; admission failures fail closed as `503 durability_unavailable`.
 

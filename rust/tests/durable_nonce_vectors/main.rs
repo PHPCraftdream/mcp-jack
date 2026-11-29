@@ -522,10 +522,7 @@ struct Harness {
 }
 
 fn options_for(case: &VectorCase) -> DurableStoreOptions {
-    DurableStoreOptions {
-        deployment_id: deployment_of(case),
-        window: window_of(case),
-    }
+    DurableStoreOptions::new(deployment_of(case), window_of(case))
 }
 
 /// Creates a fresh store for one case, seeds the vector state, and registers

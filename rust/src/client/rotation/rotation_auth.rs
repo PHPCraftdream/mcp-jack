@@ -15,6 +15,7 @@ pub struct RotationResponseKey {
 }
 
 /// Crypto/interval metadata, not ClockGuard readiness or a trust ACK.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RotationCarrier {
     pub kid: String,

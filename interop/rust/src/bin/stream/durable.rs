@@ -29,10 +29,7 @@ fn clock(path: String) -> BoxedDurableClock {
 }
 
 fn options(audience: &str) -> DurableStoreOptions {
-    DurableStoreOptions {
-        deployment_id: audience.to_owned(),
-        window: WINDOW_SECONDS,
-    }
+    DurableStoreOptions::new(audience, WINDOW_SECONDS)
 }
 
 pub fn initialize_if_requested(
