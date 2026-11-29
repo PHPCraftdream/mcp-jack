@@ -7,7 +7,7 @@ use mcp_jack::{
     webhook::{
         self,
         card::{fetch_decision, CardFetchInput},
-        receiver::{JackConfig, Receiver, ReceiverConfig, ReceiverSecret},
+        receiver::{JackConfigBuilder, Receiver, ReceiverBuilder, ReceiverSecret},
     },
 };
 use serde::Serialize;
@@ -346,22 +346,20 @@ fn run() {
     let secret = webhook::encoding::WebhookSecret::from_bytes(
         webhook::encoding::sha256(a.req("secret-seed").as_bytes()).to_vec(),
     );
-    let mut c = ReceiverConfig::default();
-    c.secrets.push(ReceiverSecret {
+    let secrets = vec![ReceiverSecret {
         secret,
         subscription_id: (!pending).then(|| sub.clone()),
         callback_url: pending.then(|| callback.clone()),
+    }];
+    let jack = a.has("require-jack").then(|| {
+        JackConfigBuilder::new()
+            .audience(aud.clone())
+            .window(30)
+            .callback_urls(BTreeMap::from([(sub.clone(), callback.clone())]))
+            .build()
     });
-    if !pending {
-        c.routed.push(sub.clone())
-    }
-    if a.has("require-jack") {
-        c.jack = Some(JackConfig {
-            aud: aud.clone(),
-            window: 30,
-            callback_urls: BTreeMap::from([(sub.clone(), callback.clone())]),
-        })
-    }
+    let mut keys = Vec::new();
+    let mut mcp_server_kid = None;
     if let Some(file) = a.get("card-file") {
         let body = fs::read(file).unwrap_or_else(|e| fail(format!("card: {e}")));
         let url = a
@@ -381,13 +379,27 @@ fn run() {
             mcp_server_public_key: None,
         })
         .unwrap_or_else(|e| fail(format!("card: {e}")));
-        c.keys = card.keys;
-        if let Some(k) = kid {
-            c.mcp_server_kid = Some(k.into())
-        }
+        keys = card.keys;
+        mcp_server_kid = kid.map(str::to_owned);
     }
-    c.enforce_server_identity = a.has("enforce-server-identity");
-    let receiver = Arc::new(Receiver::new(c).unwrap_or_else(|e| fail(format!("receiver: {e}"))));
+    let mut builder = ReceiverBuilder::new()
+        .secrets(secrets)
+        .routed(if pending {
+            Vec::new()
+        } else {
+            vec![sub.clone()]
+        })
+        .keys(keys)
+        .mcp_server_kid(mcp_server_kid)
+        .enforce_server_identity(a.has("enforce-server-identity"));
+    if let Some(jack) = jack {
+        builder = builder.jack(jack);
+    }
+    let receiver = Arc::new(
+        builder
+            .try_build()
+            .unwrap_or_else(|e| fail(format!("receiver: {e}"))),
+    );
     let known = receiver.snapshot().routed.contains(&sub);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -4,6 +4,7 @@ This file records repository history. The dated `0.1.0` section below is the cur
 
 ## 0.1.0 (2026-11-26)
 
+- Rust webhook sender and receiver configurations now use private fields and builders, preserving their existing defaults and validation behavior.
 - Rust server-side configuration for six selected types now uses private fields and builder construction, replacing the unpublished config-record constructors.
 - Rust RPC clients and signed-stream verifiers now use private-field builders instead of public configuration records.
 

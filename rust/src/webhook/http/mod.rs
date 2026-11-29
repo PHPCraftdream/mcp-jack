@@ -45,7 +45,7 @@ pub use entry::{accept, RECEIVER_BODY_CAP};
 #[cfg(feature = "client-http")]
 pub use https::{HttpsTransport, SystemResolver};
 pub use sender::{
-    delivery_headers, Clock, OutgoingMessage, SendAction, SendOutcome, Sender, SenderConfig,
+    delivery_headers, Clock, OutgoingMessage, SendAction, SendOutcome, Sender, SenderBuilder,
     JACK_WINDOW_SECONDS,
 };
 pub use transport::{

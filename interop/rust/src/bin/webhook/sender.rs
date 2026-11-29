@@ -7,7 +7,7 @@ use mcp_jack::{
     webhook::{
         self,
         http::{
-            Clock, HostResolver, HttpsTransport, OutgoingMessage, SendAction, Sender, SenderConfig,
+            Clock, HostResolver, HttpsTransport, OutgoingMessage, SendAction, SenderBuilder,
             SystemResolver, TransportFailure, TransportRequest, TransportResponse,
             WebhookTransport,
         },
@@ -290,17 +290,16 @@ fn run() {
         ids: Mutex::new(vec![]),
         challenge: Mutex::new(vec![]),
     });
-    let sender = Sender::new(
+    let sender = SenderBuilder::new(
         capture.clone(),
         resolver,
         Arc::new(VClock(cp.clone())),
-        SenderConfig {
-            allowed_ranges: a.all("allowed-range"),
-            max_body_bytes: 262144,
-            verification_ttl_ms: Some(3600000),
-        },
         Arc::new(EndpointGate::new(a.all("allowlist"), Some(3600000))),
-    );
+    )
+    .allowed_ranges(a.all("allowed-range"))
+    .max_body_bytes(262144)
+    .verification_ttl_ms(Some(3600000))
+    .build();
     let sign = a.one("signing-seed-hex").map(|s| {
         let k = ServerSigningKey::from_bytes(
             &hex_decode_32(s).unwrap_or_else(|_| fail("bad signing seed")),

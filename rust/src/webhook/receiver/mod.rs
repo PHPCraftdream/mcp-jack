@@ -31,7 +31,7 @@ pub mod state;
 pub(crate) mod tests;
 
 pub use body::BodyCollector;
-pub use config::{JackConfig, ReceiverConfig, ReceiverSecret};
+pub use config::{JackConfig, JackConfigBuilder, ReceiverBuilder, ReceiverConfig, ReceiverSecret};
 pub use errors::{
     code_is_retryable, code_last_error, code_status, rejection, DeliveryOutcome, MAX_BODY_BYTES,
 };

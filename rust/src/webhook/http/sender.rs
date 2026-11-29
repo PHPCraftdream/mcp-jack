@@ -118,19 +118,158 @@ pub struct SendOutcome {
     pub last_status: Option<u16>,
 }
 
-/// The sender's fixed configuration.
+/// The sender's fixed configuration, retained internally by the sender.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SenderConfig {
-    /// The operator override ranges of R6.11, checked after the registry
-    /// tables.
-    pub allowed_ranges: Vec<String>,
-    /// The largest raw body a request may carry (spec 06 R1.2).
-    pub max_body_bytes: usize,
-    /// The grant TTL a verification success is cached for, in Unix
-    /// MILLISECONDS (spec 06 R5.2). The sender bounds every verification by
-    /// this TTL and by the message's grant expiry; the gate is built from the
-    /// same value, so one configuration serves both.
-    pub verification_ttl_ms: Option<i64>,
+pub(crate) struct SenderConfig {
+    pub(crate) allowed_ranges: Vec<String>,
+    pub(crate) max_body_bytes: usize,
+    pub(crate) verification_ttl_ms: Option<i64>,
+}
+
+impl Default for SenderConfig {
+    fn default() -> Self {
+        Self {
+            allowed_ranges: Vec::new(),
+            max_body_bytes: crate::webhook::delivery::MAX_BODY_BYTES,
+            verification_ttl_ms: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod builder_tests {
+    use super::*;
+    use crate::webhook::http::transport::{TransportFailure, TransportRequest};
+
+    #[test]
+    fn builder_defaults_and_setters_preserve_sender_options() {
+        let defaults = SenderConfig::default();
+        assert!(defaults.allowed_ranges.is_empty());
+        assert_eq!(
+            defaults.max_body_bytes,
+            crate::webhook::delivery::MAX_BODY_BYTES
+        );
+        assert_eq!(defaults.verification_ttl_ms, None);
+
+        let builder = SenderBuilder::new(
+            Arc::new(StubTransport),
+            Arc::new(StubResolver),
+            Arc::new(StubClock),
+            Arc::new(StubGate),
+        );
+        assert!(builder.config.allowed_ranges.is_empty());
+        assert_eq!(
+            builder.config.max_body_bytes,
+            crate::webhook::delivery::MAX_BODY_BYTES
+        );
+        assert_eq!(builder.config.verification_ttl_ms, None);
+        let builder = builder
+            .allowed_ranges(vec!["127.0.0.0/8".into()])
+            .max_body_bytes(1)
+            .verification_ttl_ms(Some(42));
+        assert_eq!(builder.config.allowed_ranges, vec!["127.0.0.0/8"]);
+        assert_eq!(builder.config.max_body_bytes, 1);
+        assert_eq!(builder.config.verification_ttl_ms, Some(42));
+        // Building consumes the builder and keeps the configuration as set.
+        let sender = builder.build();
+        assert_eq!(sender.config.allowed_ranges, vec!["127.0.0.0/8"]);
+        assert_eq!(sender.config.max_body_bytes, 1);
+        assert_eq!(sender.config.verification_ttl_ms, Some(42));
+    }
+
+    struct StubTransport;
+    impl WebhookTransport for StubTransport {
+        fn send(&self, _: &TransportRequest) -> Result<TransportResponse, TransportFailure> {
+            unreachable!()
+        }
+    }
+    struct StubResolver;
+    impl HostResolver for StubResolver {
+        fn resolve(&self, _: &str, _: u16) -> Result<Vec<std::net::IpAddr>, WebhookError> {
+            Ok(Vec::new())
+        }
+    }
+    struct StubClock;
+    impl Clock for StubClock {
+        fn now_ms(&self) -> i64 {
+            0
+        }
+        fn sleep_until_ms(&self, _: i64) {}
+    }
+    use crate::webhook::verification::route::VerificationRoute;
+
+    struct StubGate;
+    impl EndpointVerifier for StubGate {
+        fn is_verified(
+            &self,
+            _: &crate::webhook::verification::gate::EndpointPair,
+            _: i64,
+        ) -> bool {
+            true
+        }
+        fn verify(
+            &self,
+            _: &crate::webhook::verification::gate::EndpointPair,
+            _: &str,
+            _: i64,
+            _: Option<i64>,
+            _: &dyn crate::webhook::verification::gate::ChallengeSender,
+        ) -> Result<VerificationRoute, crate::webhook::WebhookError> {
+            unreachable!()
+        }
+    }
+}
+
+/// Builder for an HTTP webhook sender. Transport, resolver, clock and gate are required.
+pub struct SenderBuilder {
+    transport: Arc<dyn WebhookTransport>,
+    resolver: Arc<dyn HostResolver>,
+    clock: Arc<dyn Clock>,
+    gate: Arc<dyn EndpointVerifier>,
+    config: SenderConfig,
+}
+
+impl SenderBuilder {
+    /// Creates a sender builder with the sender's historical configuration defaults.
+    pub fn new(
+        transport: Arc<dyn WebhookTransport>,
+        resolver: Arc<dyn HostResolver>,
+        clock: Arc<dyn Clock>,
+        gate: Arc<dyn EndpointVerifier>,
+    ) -> Self {
+        Self {
+            transport,
+            resolver,
+            clock,
+            gate,
+            config: SenderConfig::default(),
+        }
+    }
+    /// Sets operator override address ranges.
+    pub fn allowed_ranges(mut self, value: Vec<String>) -> Self {
+        self.config.allowed_ranges = value;
+        self
+    }
+    /// Sets the maximum raw request body size.
+    pub fn max_body_bytes(mut self, value: usize) -> Self {
+        self.config.max_body_bytes = value;
+        self
+    }
+    /// Sets the endpoint verification cache TTL in milliseconds.
+    pub fn verification_ttl_ms(mut self, value: Option<i64>) -> Self {
+        self.config.verification_ttl_ms = value;
+        self
+    }
+    /// Builds the sender.
+    pub fn build(self) -> Sender {
+        Sender::from_builder_parts(
+            self.transport,
+            self.resolver,
+            self.clock,
+            self.config,
+            self.gate,
+        )
+    }
 }
 
 /// The sender's clock: the R1.8 schedule origin, the per-attempt timestamp,
@@ -159,11 +298,8 @@ pub struct Sender {
 }
 
 impl Sender {
-    /// Builds a sender over the given transport, resolver, clock and gate.
-    ///
-    /// There is no default gate: a sender cannot exist without one, so no
-    /// delivery path can skip the R5.1 check (spec 06 R5.1).
-    pub fn new(
+    /// Legacy internal constructor removed; construct through [`SenderBuilder`].
+    pub(crate) fn from_builder_parts(
         transport: Arc<dyn WebhookTransport>,
         resolver: Arc<dyn HostResolver>,
         clock: Arc<dyn Clock>,

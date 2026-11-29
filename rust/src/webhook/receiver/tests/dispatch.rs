@@ -15,7 +15,7 @@ use crate::webhook::receiver::tests::{
     headers, receiver, secret, verification_body, CHALLENGE, EVENT_BODY, NOW, OTHER_WEBHOOK_ID,
     SUBSCRIPTION_ID, WEBHOOK_ID,
 };
-use crate::webhook::receiver::{DeliveryOutcome, Receiver, ReceiverConfig, ReceiverSecret};
+use crate::webhook::receiver::{DeliveryOutcome, Receiver, ReceiverBuilder, ReceiverSecret};
 use crate::webhook::{codes, WebhookError};
 
 /// The `enqueue_failed` rejection a failing callback returns
@@ -373,13 +373,12 @@ fn a_pending_secret_refuses_a_non_verification_body_without_enqueueing() {
 /// Builds one receiver with a single pending secret and no routed id
 /// (spec 06 R3.7, R5.6).
 fn pending_receiver() -> Receiver {
-    Receiver::new(ReceiverConfig {
-        secrets: vec![ReceiverSecret {
+    ReceiverBuilder::new()
+        .secrets(vec![ReceiverSecret {
             secret: secret(),
             subscription_id: None,
             callback_url: None,
-        }],
-        ..ReceiverConfig::default()
-    })
-    .expect("the default receiver configuration is valid")
+        }])
+        .try_build()
+        .expect("the default receiver configuration is valid")
 }
