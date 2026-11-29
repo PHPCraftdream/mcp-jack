@@ -8,11 +8,12 @@
 //! (spec 06 section 3).
 
 mod body;
+mod builders;
 mod dispatch;
 
 use crate::webhook::encoding::WebhookSecret;
 use crate::webhook::receiver::config::ReceiverSecret;
-use crate::webhook::receiver::{Receiver, ReceiverConfig};
+use crate::webhook::receiver::{Receiver, ReceiverBuilder};
 use crate::webhook::signatures::{v1_sign, SignatureContent};
 
 /// A secret the profile accepts: `whsec_` plus the canonical padded standard
@@ -54,16 +55,15 @@ pub(crate) fn secret() -> WebhookSecret {
 /// Builds one receiver routing the fixture subscription id with a registered
 /// secret (spec 06 R3.7, R3.8).
 pub(crate) fn receiver() -> Receiver {
-    Receiver::new(ReceiverConfig {
-        secrets: vec![ReceiverSecret {
+    ReceiverBuilder::new()
+        .secrets(vec![ReceiverSecret {
             secret: secret(),
             subscription_id: Some(SUBSCRIPTION_ID.to_owned()),
             callback_url: None,
-        }],
-        routed: vec![SUBSCRIPTION_ID.to_owned()],
-        ..ReceiverConfig::default()
-    })
-    .expect("the default receiver configuration is valid")
+        }])
+        .routed(vec![SUBSCRIPTION_ID.to_owned()])
+        .try_build()
+        .expect("the default receiver configuration is valid")
 }
 
 /// Builds the four required headers of one delivery, signed with the fixture

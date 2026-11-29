@@ -18,7 +18,7 @@ use mcp_jack::webhook::delivery::{
 };
 use mcp_jack::webhook::encoding::WebhookSecret;
 use mcp_jack::webhook::receiver::{
-    DeliveryOutcome, JackConfig, Receiver, ReceiverConfig, ReceiverSecret,
+    DeliveryOutcome, JackConfig, JackConfigBuilder, Receiver, ReceiverBuilder, ReceiverSecret,
 };
 use mcp_jack::webhook::WebhookError;
 use serde_json::{json, Map, Value};
@@ -74,7 +74,7 @@ fn enqueue_failure_is_refused_by_the_callback() {
             panic!("webhook-receiver-vectors.json has no step with enqueue: \"fail\"")
         });
     let input = &case["input"];
-    let receiver = Receiver::new(config_of(&input["config"])).unwrap_or_else(|error| {
+    let receiver = config_of(&input["config"]).unwrap_or_else(|error| {
         panic!(
             "{}: the receiver configuration is refused ({error})",
             id_of(case)
@@ -144,7 +144,7 @@ fn run(case: &Value) -> Value {
 /// on it in order.
 fn sequence(case: &Value) -> Value {
     let input = &case["input"];
-    let receiver = Receiver::new(config_of(&input["config"])).unwrap_or_else(|error| {
+    let receiver = config_of(&input["config"]).unwrap_or_else(|error| {
         panic!(
             "{}: the receiver configuration is refused ({error})",
             id_of(case)
@@ -307,11 +307,12 @@ fn transport_of(spelling: &str) -> LastError {
 ///
 /// `keys` are fixture identity names, resolved to their card key record, and
 /// every absent member keeps the reference default of [`ReceiverConfig`].
-fn config_of(value: &Value) -> ReceiverConfig {
-    let mut config = ReceiverConfig::default();
-    if let Some(secrets) = value.get("secrets").and_then(Value::as_array) {
-        config.secrets = secrets.iter().map(secret_of).collect();
-    }
+fn config_of(value: &Value) -> Result<Receiver, WebhookError> {
+    let secrets = value
+        .get("secrets")
+        .and_then(Value::as_array)
+        .map(|entries| entries.iter().map(secret_of).collect())
+        .unwrap_or_default();
     let keys: Vec<WebhookKeyRecord> = value
         .get("keys")
         .and_then(Value::as_array)
@@ -322,24 +323,33 @@ fn config_of(value: &Value) -> ReceiverConfig {
                 .collect()
         })
         .unwrap_or_default();
-    config.keys = keys;
-    if let Some(routed) = value.get("routed") {
-        config.routed = strings_of(routed);
-    }
-    config.enforce_server_identity = value
+    let routed = value.get("routed").map(strings_of).unwrap_or_default();
+    let enforce_server_identity = value
         .get("enforce_server_identity")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    config.mcp_server_kid = optional_string(value, "mcp_server_kid");
-    config.mcp_server_public_key = optional_string(value, "mcp_server_public_key");
-    config.require_webhook_key_check =
+    let mcp_server_kid = optional_string(value, "mcp_server_kid");
+    let mcp_server_public_key = optional_string(value, "mcp_server_public_key");
+    let require_webhook_key_check =
         value.get("webhook_key_check").and_then(Value::as_str) == Some(REQUIRE_KEY_CHECK);
-    config.webhook_key_tool = value
+    let webhook_key_tool = value
         .get("webhook_key_tool")
         .filter(|tool| !tool.is_null())
         .cloned();
-    config.jack = value.get("jack").map(jack_of);
-    config
+    let jack = value.get("jack").map(jack_of);
+    let mut builder = ReceiverBuilder::new()
+        .secrets(secrets)
+        .keys(keys)
+        .routed(routed)
+        .enforce_server_identity(enforce_server_identity)
+        .mcp_server_kid(mcp_server_kid)
+        .mcp_server_public_key(mcp_server_public_key)
+        .require_webhook_key_check(require_webhook_key_check)
+        .webhook_key_tool(webhook_key_tool);
+    if let Some(jack) = jack {
+        builder = builder.jack(jack);
+    }
+    builder.try_build()
 }
 
 /// Builds one registered or pending secret entry (spec 06 R3.7, R5.6).
@@ -365,14 +375,16 @@ fn jack_of(value: &Value) -> JackConfig {
                 .collect()
         })
         .unwrap_or_default();
-    JackConfig {
-        aud: text_of(&value["aud"]),
-        window: value
-            .get("window")
-            .map(integer_of)
-            .unwrap_or(DEFAULT_JACK_WINDOW),
-        callback_urls,
-    }
+    JackConfigBuilder::new()
+        .audience(text_of(&value["aud"]))
+        .window(
+            value
+                .get("window")
+                .map(integer_of)
+                .unwrap_or(DEFAULT_JACK_WINDOW),
+        )
+        .callback_urls(callback_urls)
+        .build()
 }
 
 /// Renders `receiver.snapshot()` as the corpus `final_state`: sorted `routed`,

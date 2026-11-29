@@ -1,19 +1,20 @@
 #[test]
 fn receiver_header_body_mutations() {
     use mcp_jack::webhook::encoding::WebhookSecret;
-    use mcp_jack::webhook::receiver::{Receiver, ReceiverConfig, ReceiverSecret};
+    use mcp_jack::webhook::receiver::{ReceiverBuilder, ReceiverSecret};
     let sid = "sub_a3f1c8e2b0d49f7e";
     let secret = WebhookSecret::parse("whsec_XnU10kns2Fq27j9gLmtVokIK8FOLWR23RQF1a6WdHNY=")
         .expect("fixture secret");
     let config = || {
-        let mut config = ReceiverConfig::default();
-        config.secrets.push(ReceiverSecret {
-            secret: secret.clone(),
-            subscription_id: Some(sid.into()),
-            callback_url: None,
-        });
-        config.routed.push(sid.into());
-        Receiver::new(config).expect("configured receiver")
+        ReceiverBuilder::new()
+            .secrets(vec![ReceiverSecret {
+                secret: secret.clone(),
+                subscription_id: Some(sid.into()),
+                callback_url: None,
+            }])
+            .routed(vec![sid.into()])
+            .try_build()
+            .expect("configured receiver")
     };
     let timestamp = "1767225600";
     let valid_body = br#"{"eventId":"evt_1","name":"incident.created","timestamp":"2026-01-01T00:00:00Z","data":{"severity":"P1"}}"#;

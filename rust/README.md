@@ -41,6 +41,33 @@ let service = layer.layer(tower::service_fn(
 ));
 ```
 
+## Webhook configuration builders
+
+Webhook configurations are constructed with builders; `SenderConfig` is internal and receiver config fields are private. A sender requires its transport, resolver, clock and endpoint-verification gate; receiver defaults are retained and checked by `try_build`.
+
+```rust,ignore
+use mcp_jack::webhook::http::SenderBuilder;
+use mcp_jack::webhook::receiver::{JackConfigBuilder, ReceiverBuilder};
+
+let sender = SenderBuilder::new(transport, resolver, clock, gate)
+    .allowed_ranges(allowed_ranges)
+    .max_body_bytes(262_144)
+    .verification_ttl_ms(Some(3_600_000))
+    .build();
+let jack = JackConfigBuilder::new()
+    .audience("https://mcp.example")
+    .window(30)
+    .callback_urls(callback_urls)
+    .build();
+let receiver = ReceiverBuilder::new()
+    .keys(keys)
+    .secrets(secrets)
+    .jack(jack)
+    .try_build()?;
+```
+
+Use `ReceiverBuilder::default()` and `JackConfigBuilder::default()` for their default configurations. `SenderBuilder` defaults its optional limits/policy configuration while taking all required dependencies in `new`.
+
 ## Modern profile (MCP 2026-07-28)
 
 Spec 04 selects a per-request era (`legacy` = `2025-11-25`/`2025-06-18`, `modern` = `2026-07-28` and later) and adds request-metadata mirror headers around the unchanged `mcp-jack/v1` request and response signatures.

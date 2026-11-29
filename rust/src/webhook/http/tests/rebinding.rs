@@ -17,7 +17,7 @@ use crate::user_key::ServerSigningKey;
 
 use crate::webhook::delivery::{LastError, MAX_BODY_BYTES};
 use crate::webhook::encoding::WebhookSecret;
-use crate::webhook::http::sender::{Clock, OutgoingMessage, SendAction, Sender, SenderConfig};
+use crate::webhook::http::sender::{Clock, OutgoingMessage, SendAction, Sender, SenderBuilder};
 use crate::webhook::http::transport::{
     prepare, FailureKind, HostResolver, PreparedRequest, TransportFailure, TransportRequest,
     TransportResponse, WebhookTransport, MAX_DOCUMENT_BYTES,
@@ -386,17 +386,14 @@ pub(super) fn rig_with_gate(
     let resolver = Arc::new(FakeResolver::new(answers));
     let clock = Arc::new(FakeClock::new(T0_MS));
     let gate = Arc::new(ScriptedGate::new(mode));
-    let sender = Sender::new(
+    let sender = SenderBuilder::new(
         transport.clone(),
         resolver.clone(),
         clock.clone(),
-        SenderConfig {
-            allowed_ranges: Vec::new(),
-            max_body_bytes: MAX_BODY_BYTES,
-            verification_ttl_ms: None,
-        },
         gate.clone(),
-    );
+    )
+    .max_body_bytes(MAX_BODY_BYTES)
+    .build();
     Rig {
         sender,
         transport,
@@ -665,17 +662,14 @@ fn r6_9_a_peer_mismatch_is_final_after_one_attempt() {
     let rig = rig(vec![vec![ip(PUBLIC)]], vec![(200, None)]);
     // The fake transport reports the R6.9 mismatch instead of a response.
     let transport = Arc::new(FakeTransport::new(vec![(200, None)]).with_peer_mismatch());
-    let sender = Sender::new(
+    let sender = SenderBuilder::new(
         transport.clone(),
         rig.resolver.clone(),
         rig.clock.clone(),
-        SenderConfig {
-            allowed_ranges: Vec::new(),
-            max_body_bytes: MAX_BODY_BYTES,
-            verification_ttl_ms: None,
-        },
         rig.gate.clone(),
-    );
+    )
+    .max_body_bytes(MAX_BODY_BYTES)
+    .build();
     let outcome = sender.deliver(&message(NAME_URL));
     assert_eq!(
         outcome.action,
@@ -862,17 +856,10 @@ fn grant_rig(responses: Vec<(u16, Option<i64>)>) -> GrantRig {
         vec![NAME_ALLOWLIST.to_owned()],
         Some(GRANT_TTL_MS),
     )));
-    let sender = Sender::new(
-        transport.clone(),
-        resolver,
-        clock.clone(),
-        SenderConfig {
-            allowed_ranges: Vec::new(),
-            max_body_bytes: MAX_BODY_BYTES,
-            verification_ttl_ms: Some(GRANT_TTL_MS),
-        },
-        gate.clone(),
-    );
+    let sender = SenderBuilder::new(transport.clone(), resolver, clock.clone(), gate.clone())
+        .max_body_bytes(MAX_BODY_BYTES)
+        .verification_ttl_ms(Some(GRANT_TTL_MS))
+        .build();
     let pair = EndpointPair::new(PRINCIPAL, NAME_URL).expect("the test url is a valid pair");
     GrantRig {
         sender,

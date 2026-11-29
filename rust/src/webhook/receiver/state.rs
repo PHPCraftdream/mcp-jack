@@ -234,7 +234,7 @@ impl Receiver {
     /// (spec 06 R3.8). Every secret entry keeps its `subscription_id` and
     /// `callback_url`, `None` for a pending entry of section 5
     /// (spec 06 R5.6).
-    pub fn new(config: ReceiverConfig) -> Result<Self, WebhookError> {
+    pub(crate) fn new(config: ReceiverConfig) -> Result<Self, WebhookError> {
         // R1.2: the shared bounded collector validates the configured limit.
         BodyCollector::new(config.max_body)?;
         let server_kid = config.mcp_server_kid.clone();

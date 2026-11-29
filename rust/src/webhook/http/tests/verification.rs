@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::webhook::delivery::LastError;
 use crate::webhook::http::document::WebhookDocumentFetcher;
-use crate::webhook::http::sender::{Clock, SendAction, Sender, SenderConfig};
+use crate::webhook::http::sender::{Clock, SendAction, SenderBuilder};
 use crate::webhook::http::transport::{
     TransportFailure, TransportRequest, TransportResponse, WebhookTransport, MAX_DOCUMENT_BYTES,
 };
@@ -82,17 +82,14 @@ fn challenge_rig_with(transport: FakeTransport) -> Rig {
     let resolver = Arc::new(FakeResolver::new(vec![vec![ip(PUBLIC)]]));
     let clock = Arc::new(FakeClock::new(T0_MS));
     let gate = Arc::new(ScriptedGate::new(GateMode::Challenge));
-    let sender = Sender::new(
+    let sender = SenderBuilder::new(
         transport.clone(),
         resolver.clone(),
         clock.clone(),
-        SenderConfig {
-            allowed_ranges: Vec::new(),
-            max_body_bytes: BODY_LIMIT,
-            verification_ttl_ms: None,
-        },
         gate.clone(),
-    );
+    )
+    .max_body_bytes(BODY_LIMIT)
+    .build();
     Rig {
         sender,
         transport,
@@ -403,17 +400,9 @@ fn r5_3_a_response_that_outlived_the_nonce_is_expired() {
         step_ms: NONCE_TTL_MS + 1,
     });
     let gate = Arc::new(EndpointGate::new(Vec::new(), None));
-    let sender = Sender::new(
-        slow,
-        resolver,
-        clock.clone(),
-        SenderConfig {
-            allowed_ranges: Vec::new(),
-            max_body_bytes: BODY_LIMIT,
-            verification_ttl_ms: None,
-        },
-        gate.clone(),
-    );
+    let sender = SenderBuilder::new(slow, resolver, clock.clone(), gate.clone())
+        .max_body_bytes(BODY_LIMIT)
+        .build();
 
     let outcome = sender.deliver(&message(NAME_URL));
     assert_eq!(

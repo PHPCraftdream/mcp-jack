@@ -40,19 +40,42 @@ const DEFAULT_JACK_WINDOW: i64 = 30;
 /// header entirely, its grammar included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JackConfig {
-    /// The Jack audience the signing string carries, never taken from the
-    /// request (spec 06 R4.3).
-    pub aud: String,
-    /// The Jack freshness window in seconds, independent of the 300 s
-    /// Standard Webhooks window (spec 06 R4.4). [`JackConfig::default`] uses
-    /// the 30 s of R4.4.
-    pub window: i64,
-    /// The callback url of every known subscription, keyed by subscription
-    /// id; `w1` binds that exact byte string (spec 06 R4.3, R4.5).
-    ///
-    /// The pending-secret path of section 5 does not read this map: it uses
-    /// the callback url of the pending entry that verified (spec 06 R5.6).
-    pub callback_urls: BTreeMap<String, String>,
+    pub(crate) aud: String,
+    pub(crate) window: i64,
+    pub(crate) callback_urls: BTreeMap<String, String>,
+}
+
+/// Builder for Jack webhook authentication settings.
+pub struct JackConfigBuilder {
+    config: JackConfig,
+}
+
+impl JackConfigBuilder {
+    /// Starts with [`JackConfig::default`].
+    pub fn new() -> Self {
+        Self {
+            config: JackConfig::default(),
+        }
+    }
+    /// Sets the Jack audience.
+    pub fn audience(mut self, value: impl Into<String>) -> Self {
+        self.config.aud = value.into();
+        self
+    }
+    /// Sets the freshness window in seconds.
+    pub fn window(mut self, value: i64) -> Self {
+        self.config.window = value;
+        self
+    }
+    /// Sets callback urls by subscription id.
+    pub fn callback_urls(mut self, value: BTreeMap<String, String>) -> Self {
+        self.config.callback_urls = value;
+        self
+    }
+    /// Produces the configured Jack settings.
+    pub fn build(self) -> JackConfig {
+        self.config
+    }
 }
 
 impl Default for JackConfig {
@@ -98,59 +121,22 @@ pub struct ReceiverSecret {
 pub struct ReceiverConfig {
     /// The freshness window on the receiver clock, in seconds
     /// (spec 06 R3.9). Defaults to 300.
-    pub window: i64,
-    /// The largest accepted raw body, in bytes (spec 06 R1.2, R3.6).
-    /// Defaults to 262144.
-    pub max_body: usize,
-    /// How long an accepted `webhook-id` stays remembered, in seconds
-    /// (spec 06 R3.16). Defaults to 1200.
-    pub dedup_retention: i64,
-    /// `true` when server identity is enforced, so a `v1a` or `v2a` entry
-    /// must verify with an accepted card key (spec 06 R3.14).
-    pub enforce_server_identity: bool,
-    /// The configured MCP server key id, never accepted as a `w1` `kid`
-    /// (spec 06 R4.5).
-    pub mcp_server_kid: Option<String>,
-    /// The configured MCP server raw public key in unpadded base64url, which
-    /// names its own `kid` and drops the matching card key (spec 06 R4.5).
-    pub mcp_server_public_key: Option<String>,
-    /// The accepted card keys `v1a`, `v2a` and `w1` verify with
-    /// (spec 06 R2.7, R4.5, R7.3).
-    ///
-    /// These are the static key source: they are used when [`Self::key_source`]
-    /// is `None`, and ignored when a source is configured, because the source
-    /// then reports the accepted keys and the raw published JWKs valid at the
-    /// delivery clock time (spec 06 R7.1-R7.4, R7.6).
-    pub keys: Vec<WebhookKeyRecord>,
-    /// The rotating key source, or `None` to use the static [`Self::keys`]
-    /// (spec 06 R7.1-R7.4, R7.6).
-    ///
-    /// When a source is configured, the receiver takes
-    /// [`KeySource::snapshot`] on every delivery with that delivery's `now`,
-    /// so rotation reaches the receiver without a re-delivery, and the R7.6
-    /// cross-check compares the source's raw published JWKs, including ones
-    /// the R7.3 validator rejects (spec 06 R7.4, R7.6).
-    pub key_source: Option<Arc<dyn KeySource>>,
-    /// `true` when the optional `jack.server.webhook_key` cross-check of R7.6
-    /// is required, so a missing or disagreeing result rejects the delivery.
-    pub require_webhook_key_check: bool,
-    /// The `jack.server.webhook_key` tool result the cross-check compares
-    /// with the card (spec 06 R7.6).
-    pub webhook_key_tool: Option<Value>,
-    /// The Jack `w1` settings, or `None` when `w1` is not configured and the
-    /// header is ignored (spec 06 R4.6).
-    pub jack: Option<JackConfig>,
-    /// The registered and pending delivery secrets, in configuration order
-    /// (spec 06 R3.7, R5.6).
-    pub secrets: Vec<ReceiverSecret>,
-    /// The subscription ids the receiver was told to route (spec 06 R3.8).
-    pub routed: Vec<String>,
+    pub(crate) window: i64,
+    pub(crate) max_body: usize,
+    pub(crate) dedup_retention: i64,
+    pub(crate) enforce_server_identity: bool,
+    pub(crate) mcp_server_kid: Option<String>,
+    pub(crate) mcp_server_public_key: Option<String>,
+    pub(crate) keys: Vec<WebhookKeyRecord>,
+    pub(crate) key_source: Option<Arc<dyn KeySource>>,
+    pub(crate) require_webhook_key_check: bool,
+    pub(crate) webhook_key_tool: Option<Value>,
+    pub(crate) jack: Option<JackConfig>,
+    pub(crate) secrets: Vec<ReceiverSecret>,
+    pub(crate) routed: Vec<String>,
 }
 
 impl Default for ReceiverConfig {
-    /// Returns the reference defaults: window 300, max body 262144, dedup
-    /// retention 1200, and everything else empty, `false` or `None`
-    /// (spec 06 R1.2, R3.6, R3.9, R3.16).
     fn default() -> Self {
         Self {
             window: DEFAULT_WINDOW,
@@ -167,6 +153,86 @@ impl Default for ReceiverConfig {
             secrets: Vec::new(),
             routed: Vec::new(),
         }
+    }
+}
+
+/// Builder for a webhook receiver, initialized with [`ReceiverConfig::default`].
+pub struct ReceiverBuilder {
+    config: ReceiverConfig,
+}
+
+impl ReceiverBuilder {
+    pub fn new() -> Self {
+        Self {
+            config: ReceiverConfig::default(),
+        }
+    }
+    pub fn window(mut self, value: i64) -> Self {
+        self.config.window = value;
+        self
+    }
+    pub fn max_body(mut self, value: usize) -> Self {
+        self.config.max_body = value;
+        self
+    }
+    pub fn dedup_retention(mut self, value: i64) -> Self {
+        self.config.dedup_retention = value;
+        self
+    }
+    pub fn enforce_server_identity(mut self, value: bool) -> Self {
+        self.config.enforce_server_identity = value;
+        self
+    }
+    pub fn mcp_server_kid(mut self, value: Option<String>) -> Self {
+        self.config.mcp_server_kid = value;
+        self
+    }
+    pub fn mcp_server_public_key(mut self, value: Option<String>) -> Self {
+        self.config.mcp_server_public_key = value;
+        self
+    }
+    pub fn keys(mut self, value: Vec<WebhookKeyRecord>) -> Self {
+        self.config.keys = value;
+        self
+    }
+    pub fn key_source(mut self, value: Option<Arc<dyn KeySource>>) -> Self {
+        self.config.key_source = value;
+        self
+    }
+    pub fn require_webhook_key_check(mut self, value: bool) -> Self {
+        self.config.require_webhook_key_check = value;
+        self
+    }
+    pub fn webhook_key_tool(mut self, value: Option<Value>) -> Self {
+        self.config.webhook_key_tool = value;
+        self
+    }
+    pub fn jack(mut self, value: JackConfig) -> Self {
+        self.config.jack = Some(value);
+        self
+    }
+    pub fn secrets(mut self, value: Vec<ReceiverSecret>) -> Self {
+        self.config.secrets = value;
+        self
+    }
+    pub fn routed(mut self, value: Vec<String>) -> Self {
+        self.config.routed = value;
+        self
+    }
+    pub fn try_build(self) -> Result<super::state::Receiver, crate::webhook::WebhookError> {
+        super::state::Receiver::new(self.config)
+    }
+}
+
+impl Default for ReceiverBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Default for JackConfigBuilder {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -190,5 +256,97 @@ impl std::fmt::Debug for ReceiverConfig {
             .field("secrets", &self.secrets)
             .field("routed", &self.routed)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod builder_tests {
+    use super::*;
+    use crate::webhook::card::keys::KeySnapshot;
+
+    struct EmptyKeys;
+    impl KeySource for EmptyKeys {
+        fn snapshot(&self, _: i64) -> KeySnapshot {
+            KeySnapshot::empty()
+        }
+    }
+
+    #[test]
+    fn receiver_builder_new_holds_each_historical_default() {
+        let builder = ReceiverBuilder::new();
+        let config = &builder.config;
+        assert_eq!(config.window, DEFAULT_WINDOW);
+        assert_eq!(config.max_body, DEFAULT_MAX_BODY);
+        assert_eq!(config.dedup_retention, DEFAULT_DEDUP_RETENTION);
+        assert!(!config.enforce_server_identity);
+        assert_eq!(config.mcp_server_kid, None);
+        assert_eq!(config.mcp_server_public_key, None);
+        assert!(config.keys.is_empty());
+        assert!(config.key_source.is_none());
+        assert!(!config.require_webhook_key_check);
+        assert_eq!(config.webhook_key_tool, None);
+        assert!(config.jack.is_none());
+        assert!(config.secrets.is_empty());
+        assert!(config.routed.is_empty());
+    }
+
+    #[test]
+    fn receiver_builder_setters_assign_every_config_field() {
+        let key = WebhookKeyRecord {
+            kid: "kid-1".into(),
+            kty: "OKP".into(),
+            crv: "Ed25519".into(),
+            x: "x-1".into(),
+            public_key: "public-1".into(),
+        };
+        let secret = ReceiverSecret {
+            secret: WebhookSecret::parse("whsec_+Zzlgla8N3pwerY+qnV84RsV/0dtERRT")
+                .expect("fixture secret"),
+            subscription_id: Some("sub-1".into()),
+            callback_url: Some("https://example.test/hook".into()),
+        };
+        let jack = JackConfigBuilder::new()
+            .audience("aud-1")
+            .window(19)
+            .build();
+        let builder = ReceiverBuilder::new()
+            .window(41)
+            .max_body(1024)
+            .dedup_retention(53)
+            .enforce_server_identity(true)
+            .mcp_server_kid(Some("server-kid".into()))
+            .mcp_server_public_key(Some("server-public".into()))
+            .keys(vec![key.clone()])
+            .key_source(Some(Arc::new(EmptyKeys)))
+            .require_webhook_key_check(true)
+            .webhook_key_tool(Some(serde_json::json!({"tool":"marker"})))
+            .jack(jack.clone())
+            .secrets(vec![secret])
+            .routed(vec!["route-1".into()]);
+        let config = &builder.config;
+        assert_eq!(config.window, 41);
+        assert_eq!(config.max_body, 1024);
+        assert_eq!(config.dedup_retention, 53);
+        assert!(config.enforce_server_identity);
+        assert_eq!(config.mcp_server_kid.as_deref(), Some("server-kid"));
+        assert_eq!(
+            config.mcp_server_public_key.as_deref(),
+            Some("server-public")
+        );
+        assert_eq!(config.keys, vec![key]);
+        assert!(config.key_source.is_some());
+        assert!(config.require_webhook_key_check);
+        assert_eq!(
+            config.webhook_key_tool,
+            Some(serde_json::json!({"tool":"marker"}))
+        );
+        assert_eq!(config.jack.as_ref(), Some(&jack));
+        assert_eq!(config.secrets.len(), 1);
+        assert_eq!(config.secrets[0].subscription_id.as_deref(), Some("sub-1"));
+        assert_eq!(
+            config.secrets[0].callback_url.as_deref(),
+            Some("https://example.test/hook")
+        );
+        assert_eq!(config.routed, vec!["route-1"]);
     }
 }

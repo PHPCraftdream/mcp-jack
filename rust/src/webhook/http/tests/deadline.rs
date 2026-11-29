@@ -16,7 +16,7 @@ use super::rebinding::{
     T0_MS,
 };
 use crate::webhook::delivery::{LastError, MAX_BODY_BYTES};
-use crate::webhook::http::sender::{SendAction, Sender, SenderConfig};
+use crate::webhook::http::sender::{SendAction, SenderBuilder};
 use crate::webhook::http::transport::{resolve_answers, HostResolver};
 use crate::webhook::ssrf::url::check_url;
 use crate::webhook::WebhookError;
@@ -104,17 +104,9 @@ fn r1_6_a_spent_lookup_budget_is_timeout_on_the_delivery_path() {
     });
     let clock = Arc::new(FakeClock::new(T0_MS));
     let gate = Arc::new(ScriptedGate::new(GateMode::Verified));
-    let sender = Sender::new(
-        transport.clone(),
-        resolver,
-        clock,
-        SenderConfig {
-            allowed_ranges: Vec::new(),
-            max_body_bytes: MAX_BODY_BYTES,
-            verification_ttl_ms: None,
-        },
-        gate,
-    );
+    let sender = SenderBuilder::new(transport.clone(), resolver, clock, gate)
+        .max_body_bytes(MAX_BODY_BYTES)
+        .build();
 
     let started = Instant::now();
     let outcome = sender.deliver(&message(NAME_URL));
