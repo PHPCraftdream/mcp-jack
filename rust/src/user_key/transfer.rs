@@ -85,23 +85,19 @@ impl ConnectionData {
             .expect("fixed-size decoding returns exactly 32 bytes")
     }
 
-    /// Builds the existing client configuration without performing I/O or
-    /// mutating a profile or pin.
-    pub fn client_config(
+    /// Returns a configured RPC builder without performing I/O or mutating a profile or pin.
+    pub fn client_builder(
         &self,
         signer: std::sync::Arc<dyn crate::client::signer::Signer>,
         transport: std::sync::Arc<dyn crate::client::transport::Transport>,
-    ) -> crate::client::rpc::Config {
-        crate::client::rpc::Config {
-            base_url: self.url.clone(),
-            aud: self.aud.clone(),
+    ) -> crate::client::rpc::RpcClientBuilder {
+        crate::client::rpc::RpcClientBuilder::new(
+            self.url.clone(),
+            self.aud.clone(),
             signer,
-            server_key: self.server_key_bytes(),
+            self.server_key_bytes(),
             transport,
-            now: None,
-            nonce: None,
-            window_seconds: 0,
-        }
+        )
     }
 }
 

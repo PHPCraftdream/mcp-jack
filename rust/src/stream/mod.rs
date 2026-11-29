@@ -32,7 +32,7 @@ pub use grammar::{
 };
 pub use signer::{StaticStreamSigner, StreamSigner};
 pub use sse::{SseEvent, SseField, SseReader};
-pub use verifier::{StreamConsumer, StreamStep, StreamVerifier, StreamVerifierConfig};
+pub use verifier::{StreamConsumer, StreamStep, StreamVerifier, StreamVerifierBuilder};
 
 /// The `s1` opt-in token of the `Jack-Accept` header (spec 05 section 1.1).
 pub const ACCEPT_TOKEN: &str = "s1";

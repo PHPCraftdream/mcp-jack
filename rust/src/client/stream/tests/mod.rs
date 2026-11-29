@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use crate::user_key::ServerSigningKey;
 
 use crate::client::transport::Clock;
-use crate::stream::{SignedOpen, StaticStreamSigner, StreamBuilder, StreamVerifierConfig};
+use crate::stream::{SignedOpen, StaticStreamSigner, StreamBuilder, StreamVerifierBuilder};
 
 // TEST ONLY: spec/fixtures/keys.json ("svc", "alice" and "root").
 const SVC_SEED_HEX: &str = "cc9e39e830a43e09c6372b14852ef80a2bb8e7b1aa4c04bf076f33e0aad2c901";
@@ -74,9 +74,7 @@ fn seconds_clock(samples: &[i64]) -> Clock {
 }
 
 /// The verifier config of the pinned fixture key with `REQUEST_SIG`.
-fn config(samples: &[i64]) -> StreamVerifierConfig {
-    let mut config =
-        StreamVerifierConfig::pinned(SVC_KID, svc_signer().verifying_key(), REQUEST_SIG);
-    config.now = seconds_clock(samples);
-    config
+fn config(samples: &[i64]) -> StreamVerifierBuilder {
+    StreamVerifierBuilder::pinned(SVC_KID, svc_signer().verifying_key(), REQUEST_SIG)
+        .clock(seconds_clock(samples))
 }

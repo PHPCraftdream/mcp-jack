@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::client::error::ClientError;
-use crate::client::rpc::{Client, Config};
+use crate::client::rpc::{Client, RpcClientBuilder};
 use crate::client::signer::Signer;
 use crate::client::transport::Transport;
 
@@ -114,16 +114,14 @@ impl Client {
     ) -> Result<Self, ClientError> {
         validate_profile(profile)?;
         let server_key = profile.server_key_bytes()?;
-        Client::new(Config {
-            base_url: profile.url.clone(),
-            aud: profile.aud.clone(),
+        RpcClientBuilder::new(
+            profile.url.clone(),
+            profile.aud.clone(),
             signer,
             server_key,
             transport,
-            now: None,
-            nonce: None,
-            window_seconds: 0,
-        })
+        )
+        .try_build()
     }
 }
 

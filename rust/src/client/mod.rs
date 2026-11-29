@@ -38,7 +38,7 @@ pub use profile::{load_profile, save_profile, Profile};
 pub use rotation_auth::{verify_rotation_carrier, RotationCarrier, RotationResponseKey};
 #[cfg(all(target_os = "linux", feature = "client-http"))]
 pub use rotation_http::RotationHttpClient;
-pub use rpc::{Client, Config};
+pub use rpc::{Client, RpcClientBuilder};
 pub use signer::{InMemorySigner, Signer};
 pub use stream::{ChunkRead, StreamBody, StreamResponse, StreamSource, VerifiedStream};
 pub use tools::{

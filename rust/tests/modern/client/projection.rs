@@ -19,7 +19,7 @@ use tower::{Layer, ServiceExt};
 
 use mcp_jack::client::url::request_target;
 use mcp_jack::client::{
-    Client, ClientEra, Config, HttpRequest, HttpResponse, Transport, TransportError,
+    Client, ClientEra, HttpRequest, HttpResponse, RpcClientBuilder, Transport, TransportError,
 };
 use mcp_jack::server::http::{HandlerBuilder, JackService};
 use mcp_jack::server::modern::Profile;
@@ -257,16 +257,17 @@ fn modern_client(runtime: tokio::runtime::Runtime) -> (Client, Arc<LoopbackTrans
         Ok(nonce)
     });
     let now: Clock = Arc::new(move || FIXTURE_NOW);
-    let client = Client::new(Config {
-        base_url: format!("{FIXTURE_AUD}/mcp"),
-        aud: FIXTURE_AUD.to_string(),
-        signer: Arc::new(harness::signer_by_name("alice")),
-        server_key: *server_signing_key().verifying_key().as_bytes(),
-        transport: Arc::clone(&transport) as Arc<dyn Transport>,
-        now: Some(now),
-        nonce: Some(nonce),
-        window_seconds: 30,
-    })
+    let client = RpcClientBuilder::new(
+        format!("{FIXTURE_AUD}/mcp"),
+        FIXTURE_AUD,
+        Arc::new(harness::signer_by_name("alice")),
+        *server_signing_key().verifying_key().as_bytes(),
+        Arc::clone(&transport) as Arc<dyn Transport>,
+    )
+    .clock(now)
+    .nonce_source(nonce)
+    .response_window(30)
+    .try_build()
     .expect("valid config")
     .with_era(ClientEra::Auto);
     (client, transport)

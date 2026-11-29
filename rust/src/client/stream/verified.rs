@@ -12,7 +12,7 @@ use crate::client::transport::{is_redirect_status, TransportError};
 use crate::error::JackError;
 use crate::stream::{
     is_event_stream, OpenAuth, StreamCode, StreamFailure, StreamStep, StreamVerifier,
-    StreamVerifierConfig, DEFAULT_STREAM_IDLE_MS,
+    StreamVerifierBuilder,
 };
 
 use super::source::{ChunkRead, StreamBody, StreamResponse};
@@ -46,7 +46,7 @@ impl VerifiedStream {
     /// (the caller must use the v1 response path for it).
     pub fn from_response(
         response: StreamResponse,
-        config: StreamVerifierConfig,
+        config: StreamVerifierBuilder,
     ) -> Result<Self, TransportError> {
         // 1.4 routing: the same local no-follow guard as `SigningTransport`, the Location is
         // ignored. A redirect is never verified against the old target.
@@ -64,12 +64,8 @@ impl VerifiedStream {
         }
         // The verifier clamps a non-positive idle value to the default but does not expose the
         // resolved one, so this module keeps its own copy for the 4.5 deadline.
-        let idle_ms = if config.stream_idle_ms > 0 {
-            config.stream_idle_ms
-        } else {
-            DEFAULT_STREAM_IDLE_MS
-        };
-        let mut verifier = StreamVerifier::new(config);
+        let idle_ms = config.resolved_idle_ms();
+        let mut verifier = config.build();
         verifier
             .open(response.status, &response.headers)
             .map_err(|failure| {

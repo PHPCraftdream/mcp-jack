@@ -28,7 +28,7 @@ use mcp_jack::server::nonce::NonceStore;
 use mcp_jack::server::state::{MemoryState, RegistryEntry, StateStore};
 use mcp_jack::server::stream::StreamOptions;
 use mcp_jack::server::verify::{Clock, Verifier, VerifierBuilder};
-use mcp_jack::stream::{StreamVerifier, StreamVerifierConfig};
+use mcp_jack::stream::StreamVerifierBuilder;
 
 /// Process-wide nonce source (the same idiom as the other HTTP harnesses).
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -236,9 +236,10 @@ async fn opted_in_modern_request_opens_a_verified_stream() {
     let body = body_bytes(response.into_body()).await;
 
     let public = server_signing_key().verifying_key().to_bytes();
-    let mut config = StreamVerifierConfig::pinned(key_id(&public), public, signed.auth.sig.clone());
-    config.now = Arc::new(move || now);
-    let mut verifier = StreamVerifier::new(config);
+    let mut verifier =
+        StreamVerifierBuilder::pinned(key_id(&public), public, signed.auth.sig.clone())
+            .clock(Arc::new(move || now))
+            .build();
     verifier
         .open(status, &headers)
         .expect("the open header verifies");

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use mcp_jack::client::error::ClientError;
-use mcp_jack::client::rpc::{Client, Config};
+use mcp_jack::client::rpc::{Client, RpcClientBuilder};
 use mcp_jack::client::signer::{InMemorySigner, Signer};
 use mcp_jack::client::tools::{
     InviteCreateParams, InviteCreateResult, UserCreateParams, TOOL_ADMIN_USER_LIST,
@@ -120,16 +120,15 @@ impl Env {
 
     /// An SDK client for an identity (Go: e.typed; no memoization needed).
     fn typed(&self, name: &str) -> Client {
-        match Client::new(Config {
-            base_url: format!("{}/mcp", self.base_url),
-            aud: self.aud.clone(),
-            signer: self.signer(name),
-            server_key: self.server_key,
-            transport: Arc::clone(&self.transport) as Arc<dyn Transport>,
-            now: None,
-            nonce: None,
-            window_seconds: 0,
-        }) {
+        match RpcClientBuilder::new(
+            format!("{}/mcp", self.base_url),
+            self.aud.clone(),
+            self.signer(name),
+            self.server_key,
+            Arc::clone(&self.transport) as Arc<dyn Transport>,
+        )
+        .try_build()
+        {
             Ok(c) => c,
             Err(e) => fatal(format!("client for '{name}': {e}")),
         }

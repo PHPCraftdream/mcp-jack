@@ -1,6 +1,6 @@
 #[test]
 fn signed_stream_mutations() {
-    use mcp_jack::stream::{StreamCode, StreamVerifier, StreamVerifierConfig};
+    use mcp_jack::stream::{StreamCode, StreamVerifierBuilder};
     use std::sync::Arc;
 
     let doc = crate::common::fixture("stream-vectors.json");
@@ -50,11 +50,9 @@ fn signed_stream_mutations() {
         .collect();
     let status = response["status"].as_u64().expect("response status") as u16;
     let config = || {
-        let mut config = StreamVerifierConfig::pinned(kid, verifying_key, request_sig);
-        config.now = Arc::new(move || now);
-        config
+        StreamVerifierBuilder::pinned(kid, verifying_key, request_sig).clock(Arc::new(move || now))
     };
-    let mut verifier = StreamVerifier::new(config());
+    let mut verifier = config().build();
     verifier
         .open(status, &headers)
         .expect("fixture stream open");
@@ -75,7 +73,7 @@ fn signed_stream_mutations() {
         .position(|window| window == b"sig=")
         .expect("frame signature");
     bad_signature[sig_at + 4] ^= 1;
-    let mut verifier = StreamVerifier::new(config());
+    let mut verifier = config().build();
     verifier
         .open(status, &headers)
         .expect("fixture stream open");
@@ -103,7 +101,7 @@ fn signed_stream_mutations() {
     seed_bytes.push(body.clone());
     let seed_refs: Vec<&[u8]> = seed_bytes.iter().map(Vec::as_slice).collect();
     crate::common::assert_mutations(0, &seed_refs, |mutated| {
-        let mut verifier = StreamVerifier::new(config());
+        let mut verifier = config().build();
         assert!(verifier.open(status, &headers).is_ok());
         let step = verifier.push(mutated, 0);
         let mut outputs = step.messages;
@@ -141,10 +139,10 @@ fn signed_stream_mutations() {
     let (_, frame) = builder.frame(now, "line\nnext", &signer).expect("LF frame");
     let (_, end) = builder.end(now, &signer).expect("LF end");
     let lf_body = format!("{frame}{end}");
-    let mut message_config =
-        StreamVerifierConfig::pinned(signer.kid(), signer.verifying_key(), request_sig);
-    message_config.now = Arc::new(move || now);
-    let mut verifier = StreamVerifier::new(message_config);
+    let mut verifier =
+        StreamVerifierBuilder::pinned(signer.kid(), signer.verifying_key(), request_sig)
+            .clock(Arc::new(move || now))
+            .build();
     verifier
         .open(200, &[("Jack-Auth".into(), open.jack_auth.clone())])
         .expect("signed open for Message");
@@ -152,11 +150,11 @@ fn signed_stream_mutations() {
     assert_eq!(result.messages, vec!["line\nnext"]);
     assert!(result.terminal.is_none());
 
-    let mut stdio_config =
-        StreamVerifierConfig::pinned(signer.kid(), signer.verifying_key(), request_sig);
-    stdio_config.now = Arc::new(move || now);
-    stdio_config.consumer = mcp_jack::stream::StreamConsumer::Stdio;
-    let mut verifier = StreamVerifier::new(stdio_config);
+    let mut verifier =
+        StreamVerifierBuilder::pinned(signer.kid(), signer.verifying_key(), request_sig)
+            .clock(Arc::new(move || now))
+            .consumer(mcp_jack::stream::StreamConsumer::Stdio)
+            .build();
     verifier
         .open(200, &[("Jack-Auth".into(), open.jack_auth)])
         .expect("signed open for Stdio");
@@ -181,9 +179,10 @@ fn signed_stream_mutations() {
     let (_, frame) = builder.frame(now, "line\rnext", &signer).expect("CR frame");
     let (_, end) = builder.end(now, &signer).expect("CR end");
     let cr_body = format!("{frame}{end}");
-    let mut cfg = StreamVerifierConfig::pinned(signer.kid(), signer.verifying_key(), request_sig);
-    cfg.now = Arc::new(move || now);
-    let mut verifier = StreamVerifier::new(cfg);
+    let mut verifier =
+        StreamVerifierBuilder::pinned(signer.kid(), signer.verifying_key(), request_sig)
+            .clock(Arc::new(move || now))
+            .build();
     verifier
         .open(200, &[("Jack-Auth".into(), open.jack_auth)])
         .expect("signed open");

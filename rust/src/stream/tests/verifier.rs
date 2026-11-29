@@ -14,9 +14,11 @@ use crate::encoding::encode_b64url;
 use crate::stream::{
     data_hash, format_open_auth, frame_signing_string, serialize_frame, signal_data, FrameKind,
     OpenAuth, SignedOpen, SseReader, StaticStreamSigner, StreamBuilder, StreamCode, StreamConsumer,
-    StreamFailure, StreamSigner, StreamVerifier, StreamVerifierConfig,
+    StreamFailure, StreamSigner, StreamVerifier, StreamVerifierBuilder, DEFAULT_FRAME_MAX_BYTES,
 };
 use StreamCode::*;
+
+mod builder_options;
 
 // TEST ONLY: spec/fixtures/keys.json ("svc").
 const SEED_HEX: &str = "cc9e39e830a43e09c6372b14852ef80a2bb8e7b1aa4c04bf076f33e0aad2c901";
@@ -60,19 +62,16 @@ fn clock(samples: &[i64]) -> Clock {
     })
 }
 
-fn config(samples: &[i64]) -> StreamVerifierConfig {
-    let mut config = StreamVerifierConfig::pinned(KID, signer().verifying_key(), REQUEST_SIG);
-    config.now = clock(samples);
-    config
+fn config(samples: &[i64]) -> StreamVerifierBuilder {
+    StreamVerifierBuilder::pinned(KID, signer().verifying_key(), REQUEST_SIG).clock(clock(samples))
 }
 
-fn with_key(samples: &[i64], key: RotationResponseKey) -> StreamVerifierConfig {
-    let mut config = config(samples);
-    config.keys = BTreeMap::from([(KID.to_string(), key)]);
-    config
+fn with_key(samples: &[i64], key: RotationResponseKey) -> StreamVerifierBuilder {
+    let keys = BTreeMap::from([(KID.to_string(), key)]);
+    StreamVerifierBuilder::new(keys, REQUEST_SIG).clock(clock(samples))
 }
 
-fn with_cutoff(samples: &[i64], cutoff: i64) -> StreamVerifierConfig {
+fn with_cutoff(samples: &[i64], cutoff: i64) -> StreamVerifierBuilder {
     with_key(
         samples,
         RotationResponseKey {
@@ -94,8 +93,8 @@ fn headers(values: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn started(config: StreamVerifierConfig) -> StreamVerifier {
-    let mut verifier = StreamVerifier::new(config);
+fn started(config: StreamVerifierBuilder) -> StreamVerifier {
+    let mut verifier = config.build();
     let open = opened().1;
     verifier
         .open(200, &headers(&[open.jack_auth]))
@@ -112,16 +111,16 @@ fn open_value(kid: &str, ts: i64, sid: &str, sig: &str) -> String {
     })
 }
 
-fn open_outcome(config: StreamVerifierConfig, values: &[&str]) -> (Option<StreamCode>, usize) {
+fn open_outcome(config: StreamVerifierBuilder, values: &[&str]) -> (Option<StreamCode>, usize) {
     let values: Vec<String> = values.iter().map(|value| value.to_string()).collect();
-    let mut verifier = StreamVerifier::new(config);
+    let mut verifier = config.build();
     match verifier.open(200, &headers(&values)) {
         Ok(_) => (None, verifier.frames_verified()),
         Err(failure) => (Some(failure.code), failure.frames_verified),
     }
 }
 
-fn open_err(values: &[&str], config: StreamVerifierConfig, code: StreamCode) {
+fn open_err(values: &[&str], config: StreamVerifierBuilder, code: StreamCode) {
     assert_eq!(
         open_outcome(config, values),
         (Some(code), 0),
@@ -129,7 +128,7 @@ fn open_err(values: &[&str], config: StreamVerifierConfig, code: StreamCode) {
     );
 }
 
-fn open_ok(values: &[&str], config: StreamVerifierConfig) {
+fn open_ok(values: &[&str], config: StreamVerifierBuilder) {
     assert_eq!(open_outcome(config, values), (None, 0), "values {values:?}");
 }
 
@@ -192,7 +191,7 @@ struct Outcome {
 fn run(
     chunks: &[(usize, usize, i64)],
     body: &[u8],
-    config: StreamVerifierConfig,
+    config: StreamVerifierBuilder,
     silent: Option<i64>,
 ) -> Outcome {
     let mut verifier = started(config);
@@ -240,7 +239,7 @@ fn event_chunks(body: &[u8]) -> Vec<(usize, usize)> {
 fn three_ways(
     body: &[u8],
     arrive: &dyn Fn(usize) -> i64,
-    make: &dyn Fn() -> StreamVerifierConfig,
+    make: &dyn Fn() -> StreamVerifierBuilder,
 ) -> Outcome {
     let whole = vec![(0, body.len(), arrive(0))];
     let bytes: Vec<(usize, usize, i64)> = (0..body.len()).map(|i| (i, i + 1, arrive(i))).collect();
@@ -260,7 +259,7 @@ fn three_ways(
 
 fn check_with(
     body: &[u8],
-    make: &dyn Fn() -> StreamVerifierConfig,
+    make: &dyn Fn() -> StreamVerifierBuilder,
     code: Option<StreamCode>,
     frames: usize,
     messages: &[&str],
@@ -339,8 +338,9 @@ fn open_header_codes_and_order() {
     // 4.2 step 7: a corrupted signature and an open signed for another request.
     let bad_sig = open_value(KID, OPEN_TS, SID, &corrupt(OPEN_SIG));
     open_err(&[&bad_sig], config(&samples), BadSignature);
-    let mut spliced = config(&samples);
-    spliced.request_sig = encode_b64url(&[9u8; 64]);
+    let spliced =
+        StreamVerifierBuilder::pinned(KID, signer().verifying_key(), encode_b64url(&[9u8; 64]))
+            .clock(clock(&samples));
     open_err(&[value_ref], spliced, BadSignature);
 }
 
@@ -401,11 +401,7 @@ fn frame_size_boundary() {
     let big = "a".repeat(1024);
     let input = [(OPEN_TS, big.as_str()), (OPEN_TS, "")];
     let samples = samples_of(&input);
-    let capped = || {
-        let mut config = config(&samples);
-        config.frame_max_bytes = 1024;
-        config
-    };
+    let capped = || config(&samples).frame_max_bytes(1024);
     check_with(&body_of(&input), &capped, None, 2, &[big.as_str()]);
     // 2.17 bounds the data value: one byte over is frame_too_large.
     let over = "a".repeat(1025);
@@ -418,11 +414,7 @@ fn frame_size_boundary() {
         (OPEN_TS + 2, ""),
     ];
     let samples = samples_of(&input);
-    let capped = || {
-        let mut config = config(&samples);
-        config.frame_max_bytes = 1024;
-        config
-    };
+    let capped = || config(&samples).frame_max_bytes(1024);
     check_with(&body_of(&input), &capped, Some(FrameTooLarge), 1, &[MSG_A]);
 }
 
@@ -462,9 +454,7 @@ fn frame_ts_rules() {
 
 #[test]
 fn completed_event_precedes_oversized_unterminated_data_line_in_same_push() {
-    let mut config = config(&[OPEN_TS, OPEN_TS]);
-    config.frame_max_bytes = 1024;
-    let mut verifier = started(config);
+    let mut verifier = started(config(&[OPEN_TS, OPEN_TS]).frame_max_bytes(1024));
     let frame = wires(&[(OPEN_TS, MSG_A)]).concat();
     let oversized_line = format!("data: {}", "x".repeat(1025));
     let chunk = format!("{frame}{oversized_line}");
@@ -482,9 +472,7 @@ fn completed_event_precedes_oversized_unterminated_data_line_in_same_push() {
 
 #[test]
 fn oversized_unterminated_line_fails_incrementally_as_frame_too_large() {
-    let mut config = config(&[OPEN_TS]);
-    config.frame_max_bytes = 1024;
-    let mut verifier = started(config);
+    let mut verifier = started(config(&[OPEN_TS]).frame_max_bytes(1024));
     let mut terminal = None;
     for _ in 0..(1024 + 4097) {
         let step = verifier.push(b"x", 0);
@@ -647,7 +635,7 @@ fn truncation_shapes() {
 
 #[test]
 fn finish_without_a_open_header_is_truncated_and_sticky() {
-    let mut verifier = StreamVerifier::new(config(&[OPEN_TS]));
+    let mut verifier = config(&[OPEN_TS]).build();
     let first = verifier.finish(None);
     assert_eq!(first.terminal, Some(StreamFailure::new(Truncated, 0)));
     assert_eq!(first.messages, Vec::<String>::new());
@@ -775,13 +763,7 @@ fn chunked(wires: &[String], arrivals: &[i64]) -> (Vec<u8>, Vec<(usize, usize, i
 
 #[test]
 fn stdio_consumer_rules() {
-    let stdio = |samples: Vec<i64>| {
-        move || {
-            let mut config = config(&samples);
-            config.consumer = StreamConsumer::Stdio;
-            config
-        }
-    };
+    let stdio = |samples: Vec<i64>| move || config(&samples).consumer(StreamConsumer::Stdio);
     let input = [(OPEN_TS, MSG_A), (OPEN_TS, MSG_B), (OPEN_TS, "")];
     check_with(
         &body_of(&input),

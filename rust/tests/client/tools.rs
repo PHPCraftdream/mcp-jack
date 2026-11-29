@@ -10,7 +10,7 @@ use crate::common::harness::*;
 
 use mcp_jack::auth_header::{format_request_auth, parse_request_auth};
 use mcp_jack::client::error::ClientError;
-use mcp_jack::client::rpc::{Client, Config};
+use mcp_jack::client::rpc::{Client, RpcClientBuilder};
 use mcp_jack::client::signer::{InMemorySigner, Signer};
 use mcp_jack::client::tools::{EnrollResult, Entry, InviteCreateParams};
 use mcp_jack::client::transport::Transport;
@@ -55,19 +55,20 @@ fn fixture_body(step: &Step) -> Vec<u8> {
 /// fixtureNow (Go: newFixtureClient).
 fn new_fixture_client(srv: &Arc<TestServer>, signer: InMemorySigner, nonce_b64u: &str) -> Client {
     let transport: Arc<dyn Transport> = Arc::clone(srv) as Arc<dyn Transport>;
-    Client::new(Config {
-        base_url: TEST_URL.to_string(),
-        aud: FIXTURE_AUD.to_string(),
-        signer: Arc::new(signer),
-        server_key: srv.pub_key,
+    RpcClientBuilder::new(
+        TEST_URL,
+        FIXTURE_AUD,
+        Arc::new(signer),
+        srv.pub_key,
         transport,
-        now: Some(fixed_clock(FIXTURE_NOW)),
-        // The admin-list test issues two calls, so the fixture nonce is
-        // queued twice (Go queues it once, which exhausts its queue). The
-        // fake server does no replay detection, so reuse is harmless here.
-        nonce: Some(queued_nonce(&[nonce_b64u, nonce_b64u])),
-        window_seconds: 30,
-    })
+    )
+    .clock(fixed_clock(FIXTURE_NOW))
+    // The admin-list test issues two calls, so the fixture nonce is
+    // queued twice (Go queues it once, which exhausts its queue). The
+    // fake server does no replay detection, so reuse is harmless here.
+    .nonce_source(queued_nonce(&[nonce_b64u, nonce_b64u]))
+    .response_window(30)
+    .try_build()
     .expect("valid fixture client")
 }
 

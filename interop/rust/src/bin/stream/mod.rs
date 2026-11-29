@@ -1,5 +1,5 @@
 //! Signed-stream interop modes. Signing, SSE parsing and stream verification are delegated to the SDK.
-use mcp_jack::stream::{StreamStep, StreamVerifier, StreamVerifierConfig};
+use mcp_jack::stream::{StreamStep, StreamVerifierBuilder};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -76,9 +76,9 @@ pub fn verify_wire(
     now: mcp_jack::client::Clock,
 ) -> VerifiedWire {
     use mcp_jack::stream::SseReader;
-    let mut cfg = StreamVerifierConfig::pinned(kid, public_key, request_sig);
-    cfg.now = now;
-    let mut v = StreamVerifier::new(cfg);
+    let mut v = StreamVerifierBuilder::pinned(kid, public_key, request_sig)
+        .clock(now)
+        .build();
     let open = v.open(status, headers).ok().cloned();
     let Some(_) = open else {
         return VerifiedWire {

@@ -167,18 +167,13 @@ impl Transport for StubTransport {
 fn mk_client(transport: Arc<StubTransport>, era: ClientEra) -> Client {
     let now: Clock = Arc::new(|| FIXED_TS);
     let nonce: NonceSource = Arc::new(|| Ok(vec![7u8; 16]));
-    Client::new(crate::client::Config {
-        base_url: BASE_URL.to_string(),
-        aud: AUD.to_string(),
-        signer: alice(),
-        server_key: svc_key(),
-        transport,
-        now: Some(now),
-        nonce: Some(nonce),
-        window_seconds: 30,
-    })
-    .expect("valid config")
-    .with_era(era)
+    crate::client::rpc::RpcClientBuilder::new(BASE_URL, AUD, alice(), svc_key(), transport)
+        .clock(now)
+        .nonce_source(nonce)
+        .response_window(30)
+        .try_build()
+        .expect("valid config")
+        .with_era(era)
 }
 
 /// A successful `tools/call` result.

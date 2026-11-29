@@ -53,7 +53,9 @@ Spec 04 selects a per-request era (`legacy` = `2025-11-25`/`2025-06-18`, `modern
 let layer = HandlerBuilder::new(Arc::new(verifier), server_key)
     .with_profile(Profile::Both)
     .build();
-let client = Client::new(cfg)?.with_era(ClientEra::Modern);
+let client = RpcClientBuilder::new(base_url, aud, signer, server_key, transport)
+    .try_build()?
+    .with_era(ClientEra::Modern);
 ```
 
 **Conformance.** `rust/tests/modern` runs every case of `spec/fixtures/modern/{modern-request-vectors,header-encoding-vectors,x-mcp-header-vectors,era-detection-vectors}.json` against this crate and prints one `VECTOR-SUMMARY corpus=…` line per corpus; the spec's exemption table (`C7`, `C8`, `C10`, `C12`) is carried by the SDK tests `native_result_era_shape`, `client_cache_private_only`, `client_header_resync` and `client_events_resync` in the same group.
@@ -62,7 +64,7 @@ let client = Client::new(cfg)?.with_era(ClientEra::Modern);
 
 ### Client URL policy
 
-Spec 01 section 1 requires HTTPS for any non-loopback connection. `Client::new`, `load_profile`, `Client::from_profile` and `SigningTransport` (`round_trip` / `round_trip_as`) apply one literal-only policy to the raw destination URL string, locally, before signing and before the injected `Transport` is called (normative table: `spec/fixtures/client-url-policy.json`; prose: `docs/design/interop.md` section 9):
+Spec 01 section 1 requires HTTPS for any non-loopback connection. `RpcClientBuilder::try_build`, `load_profile`, `Client::from_profile` and `SigningTransport` (`round_trip` / `round_trip_as`) apply one literal-only policy to the raw destination URL string, locally, before signing and before the injected `Transport` is called (normative table: `spec/fixtures/client-url-policy.json`; prose: `docs/design/interop.md` section 9):
 
 - `https` is accepted for any host with valid syntax (no DNS is done).
 - `http` is accepted only for a literal canonical `127.x.y.z` (four decimal octets, no leading zeros) or `[::1]`. `localhost` and its aliases, `127.1`, hex/octal/integer IPv4, `[::ffff:127.0.0.1]` and every other spelling are refused over `http`.
@@ -76,7 +78,7 @@ Transport obligations: an implementation must use TLS with certificate validatio
 
 `client-http` enables `HttpTransport`, a blocking HTTP/HTTPS `Transport` implemented with Hyper's low-level HTTP/1 client, a current-thread Tokio runtime, rustls with the ring provider, and Hickory DNS. Each round trip runs on its own joined standard thread; its registered DNS and HTTP-driver tasks are closed, aborted, and awaited before return. The builder snapshots system DNS configuration, hosts, and certificate roots during `build()`, outside the round-trip deadline. Those local file/registry reads are not interruptible and construction can fail because of the environment; both `HttpTransport::new()` and `HttpTransportBuilder::build()` are fallible. The default deadline is 15 seconds. The runtime deadline bounds asynchronous round-trip work, not exact wall-clock return. No claim is made that all runtime properties have been verified.
 
-Pass the RAW transport to `Config.transport: Arc<dyn Transport>`; `Client` wraps it in `SigningTransport` exactly once. For standalone signing use, wrap it in `SigningTransport` yourself. Caller headers (including repeated `Jack-Auth` values) are sent as given. CONNECT, caller framing headers (`Content-Length`/`Transfer-Encoding`), duplicate `Host`, non-UTF-8 `Host`/`Authorization`, and nonempty bodies on methods other than POST/PUT/PATCH are refused locally. Any valid HTTP token method (e.g. `PROPFIND`) is transmitted byte-exactly.
+Pass the RAW transport to `RpcClientBuilder::new(base_url, aud, signer, server_key, transport)`; `clock`, `nonce_source`, and `response_window` are optional chained settings. `try_build()` validates the same URL/audience/key rules before I/O. For standalone signing use, wrap it in `SigningTransport` yourself. Caller headers (including repeated `Jack-Auth` values) are sent as given. CONNECT, caller framing headers (`Content-Length`/`Transfer-Encoding`), duplicate `Host`, non-UTF-8 `Host`/`Authorization`, and nonempty bodies on methods other than POST/PUT/PATCH are refused locally. Any valid HTTP token method (e.g. `PROPFIND`) is transmitted byte-exactly.
 
 ```rust,ignore
 use std::sync::Arc;
@@ -105,23 +107,21 @@ let resp = signing.round_trip(HttpRequest {
 })?;
 ```
 
-For the usual `Client` path, hand the raw transport to `Config.transport`:
+For the usual `Client` path, hand the raw transport to `RpcClientBuilder::new` (the builder wraps it in `SigningTransport` exactly once):
 
 ```rust,ignore
 use std::sync::Arc;
-use mcp_jack::client::rpc::{Client, Config};
+use mcp_jack::client::rpc::RpcClientBuilder;
 use mcp_jack::client::http_transport::HttpTransport;
 
-let client = Client::new(Config {
-    base_url: "https://mcp.example.test/mcp".to_owned(),
-    aud: "https://svc.example.test".to_owned(),
-    signer: Arc::new(signer),
+let client = RpcClientBuilder::new(
+    "https://mcp.example.test/mcp",
+    "https://svc.example.test",
+    Arc::new(signer),
     server_key,
-    transport: Arc::new(HttpTransport::new()?),
-    now: None,
-    nonce: None,
-    window_seconds: 0,
-})?;
+    Arc::new(HttpTransport::new()?),
+)
+.try_build()?;
 ```
 
 Status and guarantees: TLS certificate and hostname validation are enabled; `trusted_certificates_der` replaces the default roots (empty input selects WebPKI roots). URL policy is checked locally, fragments are stripped, and the HTTP/1 origin-form target remains byte-exact. Duplicate request header values are appended in order. Redirects are not followed; environment proxies are not used; there are no retries or connection pool/reuse/cache. No automatic `User-Agent`, `Accept`, or `Accept-Encoding` headers are added. `text/event-stream` is refused on response headers. Response bytes are streamed and capped at `MAX_BODY_BYTES + 1`; the raw transport returns those bytes and `SigningTransport` refuses an oversized response. Status and repeated response headers are preserved; cross-header wire order is not.
@@ -284,7 +284,7 @@ let expected = ExpectedIdentity { url, aud, server_public_key, server_kid };
 let imported = client::import_credential(&bytes, &expected)?;
 let signature = imported.signer.sign(b"payload"); // works like any signer
 // The imported signer itself becomes the client's signer.
-let config = imported.connection.client_config(Arc::new(imported.signer), transport_arc);
+let builder = imported.connection.client_builder(Arc::new(imported.signer), transport_arc);
 ```
 
 The expected tuple must match the credential's decoded url/aud/server key exactly, byte for byte; a mismatch (wrong server, wrong aud, wrong server public key, wrong server kid, incomplete or invalid tuple — including a malformed kid spelling) fails closed with `server_identity_mismatch` AFTER the document itself has validated, and no signer or configuration is returned (the API returns `Result::Err` and nothing else).

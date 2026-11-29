@@ -2,7 +2,7 @@
 
 ## Premise and scope
 
-`mcp-jack` is unpublished (`rust/Cargo.toml:1-5`); there are no external users or semver promise to preserve yet (task premise). Make breaking public-API changes within unpublished 0.1.0 to reduce avoidable breaks after first release. This is an API-shape document only: no wire-format, signature-byte, fixture, or protocol changes. Task #300 concerns server-side input/config builders only; #301/#302 remain non-goals here. The six selected server-side records are `server::verify::Config`, `HandlerConfig`, `RotatingHandlerConfig`, `StreamConfig`, `RotatingStreamConfig`, and `StreamPipeConfig`. Other input, output, enum, and implementor-trait recommendations below are separate recommendations, not work claimed by #300.
+`mcp-jack` is unpublished (`rust/Cargo.toml:1-5`); there are no external users or semver promise to preserve yet (task premise). Make breaking public-API changes within unpublished 0.1.0 to reduce avoidable breaks after first release. This is an API-shape document only: no wire-format, signature-byte, fixture, or protocol changes. Task #300 concerns server-side input/config builders; task #301 now covers RPC client and stream-verifier builders. The six selected server-side records are `server::verify::Config`, `HandlerConfig`, `RotatingHandlerConfig`, `StreamConfig`, `RotatingStreamConfig`, and `StreamPipeConfig`. Other input, output, enum, and implementor-trait recommendations below are separate recommendations, not work claimed by #300 or #301.
 
 ## Compatibility classes and inventory
 
@@ -10,12 +10,12 @@ A declaration's visibility does not alone prove default-feature/root-export reac
 
 | Class | Examples and source locations | Compatibility rule to target |
 |---|---|---|
-| Input/config struct | The six selected server-side structs in the next table. Other examples: `NativeCall`/`NativeResult` (`rust/src/server/verify/mod.rs`), `StreamVerifierConfig` (`rust/src/stream/verifier.rs`), `SenderConfig` (`rust/src/webhook/http/sender.rs`). | `#[non_exhaustive]` prevents downstream struct literals (and requires a constructor/builder); pair it with a usable `new`/builder. Other input recommendations remain recommendations, not work claimed for task #300. |
+| Input/config struct | The six selected server-side structs in the next table. Other examples: `NativeCall`/`NativeResult` (`rust/src/server/verify/mod.rs`), `StreamVerifierBuilder` (`rust/src/stream/verifier.rs`), `RpcClientBuilder` (`rust/src/client/rpc.rs`), `SenderConfig` (`rust/src/webhook/http/sender.rs`). | Private-field builders prevent public struct literals; webhook recommendations remain recommendations. |
 | SDK output struct | `VerifyResult` (`rust/src/server/verify/mod.rs:668`), `PendingRequest` (`rust/src/server/verify/pending.rs:40`), `VerifiedIdentity` (`rust/src/server/identity.rs:22`), `HttpResponse` (`rust/src/client/transport.rs:70`), `ToolCatalog` (`rust/src/client/modern/projection.rs:222`), `DurableReceipt` (`rust/src/server/durable/durable_format.rs:76`). | Non-exhaustive output prevents downstream exhaustive destructuring; expose accessors, not an assumption all output values are non-constructible. Per-item annotations still require confirming actual consumption/export. |
 | Matched enum | `Authentication`, `Profile`, `RefusalReason`, `ModernOutcome` (`rust/src/server/verify/pending.rs:17`; `rust/src/server/modern/mod.rs:15,76,211`); `PipeStop` (`rust/src/server/stream/pipe.rs:20`); `ClientError` (`rust/src/client/error.rs:197`); `StreamCode` (`rust/src/stream/mod.rs:60`). | A downstream exhaustive match can break on a new variant. `#[non_exhaustive]` requires wildcard matches and must be chosen per enum now; it does not prevent constructing existing variants. |
 | Implementor trait | `NativeTools` (`rust/src/server/verify/mod.rs:139-141`), `StateStore` (`rust/src/server/registry/state.rs:166-189`), `Transport` (`rust/src/client/transport.rs:203-220`), `Signer` (`rust/src/client/request_signing/signer.rs:18-27`), `ResponseKeys` (`rust/src/server/response_keys.rs:86`), `AuditSink` (`rust/src/server/audit.rs:41`). | Adding a required method breaks implementors. Use a semantically sound default method or companion trait; sealing forecloses downstream implementations and is a deliberate policy choice, not a blanket fix. Preserve object safety where trait objects are used. |
 
-This is a relevant-item audit, not a claim that every public type is exhaustive. Task #300 implements Option B only for the six selected server-side input/config structs; it does not implement the recommendations for client, stream-verifier, or webhook configurations, output structs, enums, or implementor traits. Draft's broad inventory includes many public values but no use-site proof for each; complete generated/exported/feature-gated inventory remains **UNVERIFIED**.
+This is a relevant-item audit, not a claim that every public type is exhaustive. Task #300 implements Option B for the six selected server-side input/config structs; task #301 replaces client RPC and stream-verifier configuration records with builders. Webhook configurations, output structs, enums, and implementor traits remain recommendations, not implementation claimed here. Draft's broad inventory includes many public values but no use-site proof for each; complete generated/exported/feature-gated inventory remains **UNVERIFIED**.
 
 | Input type | Declaration / scope | Option B construction |
 |---|---|---|
@@ -25,8 +25,10 @@ This is a relevant-item audit, not a claim that every public type is exhaustive.
 | `StreamConfig` | `rust/src/server/http/stream_layer.rs`; static signing profile | `StreamLayerBuilder::new(...).build() -> StreamLayer` |
 | `RotatingStreamConfig` | `rust/src/server/http/stream_layer.rs`; rotating signing profile remains distinct | `StreamLayerBuilder::rotating(...).build() -> StreamLayer` |
 | `StreamPipeConfig` | `rust/src/server/stream/pipe.rs`; low-level pipe settings | `StreamPipeBuilder::new(required fields)...build() -> StreamPipe` |
+| `client::rpc::RpcClientBuilder` | `rust/src/client/rpc.rs`; request signer and pinned server key | `RpcClientBuilder::new(base_url, aud, signer, server_key, transport).clock(...).nonce_source(...).response_window(...).try_build() -> Result<Client, ClientError>` |
+| `StreamVerifierBuilder` | `rust/src/stream/verifier.rs`; trusted keys and request signature | `StreamVerifierBuilder::new(keys, request_sig)` / `::pinned(kid, key, request_sig)`, options `.window_seconds(...)`, `.frame_max_bytes(...)`, `.stream_idle_ms(...)`, `.consumer(...)`, `.clock(...)`, `.build() -> StreamVerifier` |
 
-The six selected configuration records are internal construction details, not public literal APIs. Their former public-field/config-record constructors are replaced because the crate is unpublished; any equivalent records retained internally are private implementation details. In particular, `StreamPipeConfig` is a private `pub(crate)` record used internally; callers construct `StreamPipe` with `StreamPipeBuilder`. #301/#302 remain non-goals.
+`StreamVerifierBuilder` and `RpcClientBuilder` are implemented. Their design sketch was not present in the prior server-only version of this document; this section documents the post-implementation target. Defaults and RPC validation ordering are preserved.
 
 ### Implemented builder surface
 
@@ -50,17 +52,22 @@ StreamLayerBuilder::rotating(verifier, response_keys) // rotating
     .max_body_bytes(...).max_response_bytes(...).streams(...).with_profile(...)
     .build() -> StreamLayer
 
-StreamPipeBuilder::new(sid, open_sig, open_ts, limits, method, started_ms, signer)
-    .request_id(...).cutoff(...).build() -> StreamPipe
+RpcClientBuilder::new(base_url, aud, signer, server_key, transport)
+    .clock(...).nonce_source(...).response_window(...)
+    .try_build() -> Result<Client, ClientError>
+
+StreamVerifierBuilder::new(keys, request_sig) // or ::pinned(kid, key, request_sig)
+    .window_seconds(...).frame_max_bytes(...).stream_idle_ms(...)
+    .consumer(...).clock(...).build() -> StreamVerifier
 ```
 
-`StreamLayerBuilder` has `profile` as an alias for `with_profile`; handler builders expose `with_profile`. The records produced/consumed internally are not public construction surfaces. The old `Verifier::new(config)` and layer/config-record construction APIs were replaced in the unpublished crate.
+`StreamLayerBuilder` has `profile` as an alias for `with_profile`; handler builders expose `with_profile`. The records produced/consumed internally are not public construction surfaces. The old `Verifier::new(config)` and layer/config-record construction APIs were replaced in the unpublished crate. The prior document was server-only; its claimed #301 design sketch was absent, so the signatures and invariants here record the post-implementation target instead.
 
 ## Per-struct construction-site counts
 
-The required acceptance metric is the count of original legacy struct-literal expressions at baseline HEAD, grouped by exact requested directories. Counts include every actual selected record literal, including internal `StreamLayer` implementation temporaries and the internal HTTP `StreamPipeConfig` literal; they are not limited to downstream construction sites.
+The required acceptance metric is the count of original legacy struct-literal expressions at baseline HEAD, grouped by exact requested directories. The server rows are retained from task #300; the #301 legacy client/config literal counts are below.
 
-| Original legacy struct literal (baseline HEAD) | `rust/src` | `rust/tests` | `interop/rust` | `tools/consumer/rust` | `tools/mcp-e2e/rust` | `rust/README.md` | Total |
+| Original legacy struct literal (baseline HEAD, task #300) | `rust/src` | `rust/tests` | `interop/rust` | `tools/consumer/rust` | `tools/mcp-e2e/rust` | `rust/README.md` | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `server::verify::Config` (including aliases `VerifierConfig`) | 2 | 15 | 4 | 1 | 0 | 1 | 23 |
 | `HandlerConfig` | 1 | 14 | 2 | 1 | 0 | 1 | 19 |
@@ -69,18 +76,27 @@ The required acceptance metric is the count of original legacy struct-literal ex
 | `RotatingStreamConfig` | 0 | 0 | 1 | 0 | 0 | 0 | 1 |
 | `StreamPipeConfig` | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
 
-Count literal expressions only: include aliases, assigned literals, and nested literals wherever they occur in the listed directories, including tests, interop, and documentation; exclude declarations, patterns, type/return positions, imports, comments, and unrelated `Config` types. The counts were manually inspected against baseline HEAD candidates after narrow searches. Current builder-call counts are listed separately for context; they are not a 1:1 migration measure because builder calls also occur in helpers and documentation, and builder methods differ from legacy struct literals.
+### #301 legacy literal counts
 
-| Current builder call | `rust/src` | `rust/tests` | `interop/rust` | `tools/consumer/rust` | `tools/mcp-e2e/rust` | `rust/README.md` | Total |
+For `client::rpc::Config`, the verified baseline total is 21 (the distribution and file-level audit are stated above). `StreamVerifierConfig` adds a separate one literal, so the combined total across these two legacy types is 22.
+
+| Original legacy #301 baseline literal | `rust/src` | `rust/tests` | `interop/rust` | `tools/consumer/rust` | `tools/mcp-e2e/rust` | `rust/README.md` | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `client::rpc::Config` | 7 | 4 | 1 | 8 | 0 | 1 | 21 |
+| `StreamVerifierConfig` (legacy struct literals only) | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+
+The #301 baseline method was to search baseline HEAD for `client::rpc::Config` aliases and literal candidates, then confirm actual struct-literal expressions against the baseline and current diff; declarations, helper return types, imports, comments, and method calls are excluded. Verified direct prior literals: `rust/src` 7 (`rust/src/client/rpc.rs` 4, `rust/src/client/profile.rs` 1, `rust/src/client/modern/flow/tests.rs` 1, `rust/src/user_key/transfer.rs` 1); `rust/tests` 4 (`client/tools.rs`, `client/url_policy.rs`, `modern/client/flow.rs`, `modern/client/projection.rs`, one each); `interop/rust` 1 (`scenarios.rs`); `tools/consumer/rust` 8 (`client_http.rs` 1, `main.rs` 2 (`cfg_wrong` and `cfg_tamper`), `server_layer.rs` 5); `tools/mcp-e2e/rust` 0; `rust/README.md` 1. Total: 21. For `StreamVerifierConfig`, only the actual constructor literal counts; declarations, method/helper return types, imports, comments and nonliteral `::new`/`::pinned` calls do not. The direct-constructor table below counts `RpcClientBuilder::new` only, not a helper method call such as `client_builder`; its current counts are not a 1:1 measure of legacy literals. RPC validation order remains URL, empty audience, control characters, then pinned key.
+
+| Current direct builder constructor call | `rust/src` | `rust/tests` | `interop/rust` | `tools/consumer/rust` | `tools/mcp-e2e/rust` | `rust/README.md` | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `VerifierBuilder::new` | 8 | 18 | 6 | 1 | 0 | 1 | 34 |
 | `HandlerBuilder::new` | 1 | 15 | 2 | 1 | 0 | 2 | 21 |
 | `RotatingHandlerBuilder::new` | 1 | 1 | 1 | 0 | 0 | 0 | 3 |
-| `StreamLayerBuilder::new` (static) | 0 | 1 | 1 | 0 | 0 | 0 | 2 |
+| `StreamLayerBuilder::new` | 0 | 1 | 1 | 0 | 0 | 0 | 2 |
 | `StreamLayerBuilder::rotating` | 0 | 0 | 1 | 0 | 0 | 0 | 1 |
 | `StreamPipeBuilder::new` | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
-
-The separate searches used were `VerifierBuilder::new`, `HandlerBuilder::new`, `RotatingHandlerBuilder::new`, `StreamLayerBuilder::new`, `StreamLayerBuilder::rotating`, and `StreamPipeBuilder::new` in each listed directory. No Cargo command, test, build, lint, or other check was run for this documentation edit.
+| `RpcClientBuilder::new` | 10 | 4 | 1 | 8 | 0 | 1 | 24 |
+| `StreamVerifierBuilder::new` / `::pinned` | 18 | 6 | 2 | 0 | 0 | 0 | 26 |
 
 ### Linux-gated candidate inventory
 
@@ -95,7 +111,7 @@ Inventory procedure: search `target_os = "linux"` in `rust/tests`, `rust/src`, a
 - `rust/src/server/verify/pending.rs` — Linux-gated durable-admission cleanup in `PendingRequest::drop`; verifier context only, no selected builder/config construction.
 - `interop/rust/src/bin/interop_server.rs` — Linux-gated verifier configuration includes `.with_durable_nonces(...)`; also builds the verifier and static `HandlerBuilder` layer.
 - `interop/rust/src/bin/stream/server.rs` — builds verifiers and uses `StreamLayerBuilder::new` (static) and `StreamLayerBuilder::rotating` (rotating); no selected config-record literals.
-- `interop/rust/src/bin/stream/mod.rs` — Linux-gated `durable` submodule declaration and `StreamVerifierConfig`/`StreamVerifier` use; the latter is the separate stream verifier configuration, not a selected server builder/config.
+- `interop/rust/src/bin/stream/mod.rs` — Linux-gated `durable` submodule declaration and `StreamVerifierBuilder`/`StreamVerifier` use; the latter is the separate stream verifier, not a selected server builder/config.
 - `interop/rust/src/bin/interop/mod.rs` — Linux-gated `rotation_server` module declaration; no selected server builder/config or verifier use in this file itself.
 - `interop/rust/src/bin/interop/rotation_server.rs` — included by the Linux-gated module above; constructs/configures a `VerifierBuilder` and a `RotatingHandlerBuilder` for rotating response signing.
 
@@ -103,7 +119,9 @@ Other Linux-gated files in these trees were not included: their inspected gated 
 
 ### Historical `#[non_exhaustive]` recommendations (not task #300 scope)
 
-The decisions below are prior recommendations for downstream-facing types. Task #300 changes only the six server-side input/config construction APIs above. It does not implement output, enum, client, stream-verifier, webhook, or implementor-trait recommendations. Export/feature completeness remains unverified.
+This recommendation inventory is historical for task #300. Task #301 has implemented the RPC client and stream-verifier builders; the webhook configurations and output/enum/implementor-trait recommendations remain recommendations. Export/feature completeness remains unverified.
+
+The historical #301 client builder records are implementation summaries. The live construction signatures are in the builder inventory above; the table here remains historical input-policy context.
 
 The following table is historical recommendation inventory, not implementation evidence for task #300.
 
@@ -115,8 +133,8 @@ The following table is historical recommendation inventory, not implementation e
 | `StreamConfig` | input | `rust/src/server/http/stream_layer.rs:31` | Now | Stream-layer configuration can grow; builder preserves defaults/profile. |
 | `RotatingStreamConfig` | input | `rust/src/server/http/stream_layer.rs:41` | Now | Same, without merging static and rotating profiles. |
 | `StreamPipeConfig` | input | `rust/src/server/stream/pipe.rs:37` | Now | Coordinated low-level fields; builder enables evolution. |
-| `StreamVerifierConfig` | input | `rust/src/stream/verifier.rs:42` | Now | Settings/defaults may evolve; builder exposes options. |
-| `client::rpc::Config` | input | `rust/src/client/rpc.rs:15` | Now | Transport, clock and nonce configuration can evolve; builder replaces literals. |
+| `StreamVerifierBuilder` | input | `rust/src/stream/verifier.rs` | Implemented #301 | Builder preserves defaults/options; no public config record remains. |
+| `client::rpc::RpcClientBuilder` | input | `rust/src/client/rpc.rs` | Implemented by #301 | Keeps transport, clock, nonce, window and validation surface evolvable. |
 | `SenderConfig` | input | `rust/src/webhook/http/sender.rs:123` | Now | Limits/policies can evolve; builder replaces literals. |
 | `ReceiverConfig` | input | `rust/src/webhook/receiver/config.rs:98` | Now | Large defaulted configuration may evolve; preserve `Default` through builder. |
 | `JackConfig` | input | `rust/src/webhook/receiver/config.rs:42` | Now | Webhook-auth settings can evolve; preserve `Default` through builder. |
