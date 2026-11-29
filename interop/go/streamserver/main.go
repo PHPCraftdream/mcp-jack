@@ -46,7 +46,11 @@ func (c fixedClock) Now() int64 {
 	if err != nil {
 		return 0
 	}
-	n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	n, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if perr != nil {
+		// Failure evidence: a torn read of the shared clock file would otherwise turn into epoch 0.
+		fmt.Fprintf(os.Stderr, "clock file read %q does not parse: %v\n", string(b), perr)
+	}
 	return n
 }
 
@@ -451,20 +455,29 @@ func main() {
 			emit(map[string]any{"jsonrpc": "2.0", "method": "notifications/progress", "params": map[string]any{"progress": 1, "message": "stream:first"}})
 			emit(final)
 		case "rotation-cutoff-reopen":
-			hold := *successorActivation > 0 && clock.Now() < *successorActivation && release != nil
+			holdClock := clock.Now()
+			hold := *successorActivation > 0 && holdClock < *successorActivation && release != nil
+			// The decision and every early exit go to stderr: the harness prints its tail when the release acknowledgement is missing.
+			fmt.Fprintf(os.Stderr, "rotation hold: armed=%v clock=%d activation=%d\n", hold, holdClock, *successorActivation)
 			emit(progress)
 			emit(final)
 			if hold {
 				select {
 				case <-r.Context().Done():
+					fmt.Fprintf(os.Stderr, "rotation hold: request context ended before release: cause=%v clock=%d\n", context.Cause(r.Context()), clock.Now())
 					return
 				case _, open := <-release.release:
 					if !open {
+						fmt.Fprintln(os.Stderr, "rotation hold: release channel closed before a release arrived")
 						return
 					}
 					release.mu.Lock()
 					release.ack = release.sid
+					emptySid := release.ack == ""
 					release.mu.Unlock()
+					if emptySid {
+						fmt.Fprintln(os.Stderr, "rotation hold: release received but the stream sid is empty, no acknowledgement will be printed")
+					}
 				}
 			}
 		case "progress-final", "relay-drop", "relay-edit-data", "relay-truncate", "relay-reorder", "relay-splice", "relay-replay":
