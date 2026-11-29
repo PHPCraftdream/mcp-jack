@@ -25,6 +25,7 @@ pub struct Mirrors {
 }
 
 /// Why a modern request could not be built.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirrorError {
     /// The method has a name source field but the body value is absent or not

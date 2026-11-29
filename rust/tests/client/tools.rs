@@ -12,7 +12,7 @@ use mcp_jack::auth_header::{format_request_auth, parse_request_auth};
 use mcp_jack::client::error::ClientError;
 use mcp_jack::client::rpc::{Client, RpcClientBuilder};
 use mcp_jack::client::signer::{InMemorySigner, Signer};
-use mcp_jack::client::tools::{EnrollResult, Entry, InviteCreateParams};
+use mcp_jack::client::tools::InviteCreateParams;
 use mcp_jack::client::transport::Transport;
 use mcp_jack::encoding::{decode_b64url_fixed, encode_b64url};
 use serde_json::json;
@@ -148,14 +148,9 @@ fn enroll_matches_fixture() {
     // The kid/name/admin oracle is keys.json + the fixture's expect.structured
     // (verified against admin-vectors.json enroll-ok step 0: {kid, name,
     // admin:false}).
-    assert_eq!(
-        res,
-        EnrollResult {
-            kid: signer_by_name("newbie").kid().to_string(),
-            name: "newbie".to_string(),
-            admin: false,
-        }
-    );
+    assert_eq!(res.kid, signer_by_name("newbie").kid());
+    assert_eq!(res.name, "newbie");
+    assert!(!res.admin);
 }
 
 /// Go: TestRotateMatchesFixture.
@@ -337,17 +332,15 @@ fn set_admin_matches_fixture() {
     let got = captured.lock().expect("mutex").clone().expect("captured");
     assert_fixture_request(&step, &got);
 
+    assert_eq!(res.kid, target_kid);
     assert_eq!(
-        res,
-        Entry {
-            kid: target_kid,
-            public_key: "eIG8ZZeMpm8SHo1jAeMPy5B-OC9f2JSGA0-J7GC1_YY".to_string(),
-            name: "admin2".to_string(),
-            admin: false,
-            not_before: None,
-            not_after: None,
-        }
+        res.public_key,
+        "eIG8ZZeMpm8SHo1jAeMPy5B-OC9f2JSGA0-J7GC1_YY"
     );
+    assert_eq!(res.name, "admin2");
+    assert!(!res.admin);
+    assert_eq!(res.not_before, None);
+    assert_eq!(res.not_after, None);
 }
 
 /// Byte-for-byte wire pin for jack.admin.invite.create arguments

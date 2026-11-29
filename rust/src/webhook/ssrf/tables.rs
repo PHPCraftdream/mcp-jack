@@ -108,6 +108,7 @@ impl Decision {
 
 /// The decision and its reason for one address (spec 06 R6.5, R6.7).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AddressVerdict {
     /// The decision over both tables (spec 06 R6.5).
     pub decision: Decision,

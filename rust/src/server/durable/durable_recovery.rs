@@ -19,6 +19,7 @@ use std::path::Path;
 
 /// Owned diagnostic snapshot of the full logical state; it is not an
 /// admission receipt and not permission to reopen.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct DurableRecoverySnapshot {
     pub deployment_id: String,
@@ -196,10 +197,7 @@ mod tests {
     }
 
     fn options() -> DurableStoreOptions {
-        DurableStoreOptions {
-            deployment_id: "reconcile-guard-deployment".into(),
-            window: WINDOW,
-        }
+        DurableStoreOptions::new("reconcile-guard-deployment", WINDOW)
     }
 
     fn clock(samples: &[i64]) -> impl FnMut() -> i64 {

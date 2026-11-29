@@ -9,6 +9,7 @@ pub struct ResultCursor {
 }
 
 /// Owned framing metadata, not automatic advancement of the ACKed cursor.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageFraming {
     pub extension_start: usize,

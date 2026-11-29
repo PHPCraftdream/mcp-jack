@@ -12,6 +12,7 @@ use crate::stream::{
 const DEFAULT_WINDOW_SECONDS: i64 = 30;
 
 /// Deployment options of the signed-stream profile (spec 05 section 3.8 table).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamOptions {
     /// `frameMaxBytes` of 3.2; 0 means the default (1 MiB).
@@ -36,6 +37,7 @@ impl Default for StreamOptions {
 }
 
 /// Resolved numeric limits (defaults applied, 3.2 minimum enforced).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamLimits {
     /// 2.17 cap on the data value of one message frame (3.2).
@@ -48,7 +50,48 @@ pub struct StreamLimits {
     pub heartbeat_ms: u64,
 }
 
+impl StreamLimits {
+    /// Creates resolved limits with the supplied values, without applying defaults.
+    pub fn new(
+        frame_max_bytes: usize,
+        max_concurrent_streams: usize,
+        max_stream_duration_ms: u64,
+        heartbeat_ms: u64,
+    ) -> Self {
+        Self {
+            frame_max_bytes,
+            max_concurrent_streams,
+            max_stream_duration_ms,
+            heartbeat_ms,
+        }
+    }
+}
+
 impl StreamOptions {
+    /// Sets the maximum data-frame size (0 selects the default).
+    pub fn with_frame_max_bytes(mut self, value: usize) -> Self {
+        self.frame_max_bytes = value;
+        self
+    }
+
+    /// Sets the per-identity concurrent-stream ceiling (0 selects the default).
+    pub fn with_max_concurrent_streams(mut self, value: usize) -> Self {
+        self.max_concurrent_streams = value;
+        self
+    }
+
+    /// Sets the maximum stream duration in milliseconds (0 selects the default).
+    pub fn with_max_stream_duration_ms(mut self, value: u64) -> Self {
+        self.max_stream_duration_ms = value;
+        self
+    }
+
+    /// Sets the requested heartbeat suggestion; `None` grants the ceiling.
+    pub fn with_heartbeat_ms(mut self, value: Option<u64>) -> Self {
+        self.heartbeat_ms = value;
+        self
+    }
+
     /// Applies the defaults and the 3.2 minimum: 0 means the default, a value
     /// below `MIN_FRAME_MAX_BYTES` is raised to it, 0 concurrent means the
     /// default, 0 duration means the default. `response_window_seconds` is the

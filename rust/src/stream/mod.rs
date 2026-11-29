@@ -56,6 +56,7 @@ pub const DEFAULT_STREAM_IDLE_MS: i64 = 90_000;
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// Closed set of spec 05 section 4.6 codes (client-side only).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StreamCode {
     MissingAuth,
@@ -127,6 +128,7 @@ impl std::fmt::Display for StreamCode {
 /// One terminal stream failure (spec 05 section 4.6) plus the number of
 /// verified frames at the moment of the failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StreamFailure {
     pub code: StreamCode,
     pub frames_verified: usize,

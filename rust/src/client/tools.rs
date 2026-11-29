@@ -25,6 +25,7 @@ pub const TOOL_ADMIN_INVITE_REVOKE: &str = "jack.admin.invite.revoke";
 
 /// The full registry entry view (spec 03 section 3.3): the admin flag is
 /// always present on results; Go's nil validity fields map to None.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Entry {
     pub kid: String,
@@ -39,6 +40,7 @@ pub struct Entry {
 
 /// Describes the calling key (spec 03 section 3.1); the admin flag is always
 /// present on results.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct WhoAmIResult {
     pub kid: String,
@@ -52,6 +54,7 @@ pub struct WhoAmIResult {
 
 /// Describes the key just enrolled via an invite (spec 03 section 3.2 step
 /// 8): the admin flag comes from the invite, so it is always present.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct EnrollResult {
     pub kid: String,
@@ -60,6 +63,7 @@ pub struct EnrollResult {
 }
 
 /// Reports the kid of the affected registry entry.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct KidResult {
     pub kid: String,
@@ -67,6 +71,7 @@ pub struct KidResult {
 
 /// Carries a freshly minted invite; the code is returned once (spec 03
 /// section 3.2).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct InviteCreateResult {
     pub invite_id: String,
@@ -76,6 +81,7 @@ pub struct InviteCreateResult {
 
 /// One live invite in the invite.list view (spec 03 section 3.3); the
 /// key_ttl_seconds bound is not part of the view.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct InviteListEntry {
     pub invite_id: String,
@@ -86,6 +92,7 @@ pub struct InviteListEntry {
 }
 
 /// Confirms a revoked invite.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct InviteRevokeResult {
     pub invite_id: String,

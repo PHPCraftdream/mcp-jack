@@ -32,6 +32,7 @@ const GLOBAL: &str = "global";
 const NOT_A_HOSTNAME: &str = "not_a_hostname";
 
 /// The address to connect to and the names to present (spec 06 R6.8).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectTarget {
     /// The validated address; the connection must use exactly this one
@@ -83,6 +84,7 @@ pub struct DeliveryInput<'a> {
 
 /// The classification of one address literal (spec 06 R6.4, R6.7, R6.11).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AddressClass {
     /// The decision (spec 06 R6.5).
     pub decision: Decision,

@@ -321,11 +321,7 @@ fn exchange(
     let mut reader = BufReader::new(stream);
     let (status, headers) = read_head(&mut reader)?;
     let resp_body = read_body(&mut reader, &headers)?;
-    Ok(HttpResponse {
-        status,
-        headers,
-        body: resp_body,
-    })
+    Ok(HttpResponse::new(status, headers, resp_body))
 }
 
 impl Transport for TcpTransport {

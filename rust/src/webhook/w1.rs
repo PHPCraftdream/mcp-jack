@@ -122,6 +122,7 @@ pub fn sign(key: &ServerSigningKey, kid: &str, parts: &JackSigningParts<'_>) -> 
 ///
 /// Both values stay encoded: the grammar never decodes, so the signature is
 /// decoded only at the verification step of R4.2.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JackHeader {
     /// The `kid` value, 43 characters of unpadded base64url (spec 06 R4.1).

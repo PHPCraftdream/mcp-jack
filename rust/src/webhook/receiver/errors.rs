@@ -131,6 +131,7 @@ pub fn code_last_error(code: &str) -> Option<crate::webhook::delivery::LastError
 /// table's fixed message, so it never names the selected secret, a header
 /// value or a body byte. `recorded` is `true` only after the durable enqueue
 /// succeeded and the `2xx` was returned (spec 06 R1.10, R3.16).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeliveryOutcome {
     /// The HTTP status of the answer (spec 06 section 3).

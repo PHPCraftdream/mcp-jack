@@ -85,14 +85,14 @@ fn signed_response(
         ts,
         sig: encode_b64url(&sig),
     });
-    HttpResponse {
+    HttpResponse::new(
         status,
-        headers: vec![
+        vec![
             ("Jack-Auth".to_string(), header),
             ("Content-Type".to_string(), "application/json".to_string()),
         ],
-        body: body.to_vec(),
-    }
+        body.to_vec(),
+    )
 }
 
 fn svc_signing_key() -> ServerSigningKey {

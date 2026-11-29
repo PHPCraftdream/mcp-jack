@@ -93,6 +93,7 @@ const ENTROPY_ROUNDS: usize = 8;
 
 /// The four-component subscription key and the three derived strings
 /// (spec 06 R8.1-R8.4).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscriptionKey {
     /// The derived routing handle, `sub_` plus 16 lowercase hex characters
@@ -120,6 +121,7 @@ pub enum TtlInput {
 
 /// The authoritative TTL grant and its refresh deadline (spec 06 R8.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TtlGrant {
     /// The granted lifetime in milliseconds, `None` for no expiry
     /// (spec 06 R8.5).

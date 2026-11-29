@@ -5,9 +5,7 @@ fn bootstrap_then_enroll() {
     // One store shared by bootstrap and both enroll calls: the invite must
     // be visible to the tool calls.
     let state = Arc::new(MemoryState::new());
-    let opts = || NativeOptions {
-        random_bytes: Some(Arc::new(|n| Ok(vec![0xA5; n]))),
-    };
+    let opts = || NativeOptions::default().with_random_bytes(|n| Ok(vec![0xA5; n]));
     // TTL bounds (Go TestBootstrapAdminThenEnroll).
     assert_eq!(
         bootstrap_admin(state.as_ref(), NOW, 0, opts())

@@ -121,6 +121,7 @@ pub enum SenderAction {
 /// The outcome of one attempt: the action and, unless accepted, the
 /// `lastError` category recorded for it (spec 06 R1.7, R1.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SenderDecision {
     /// The accept, retry or abandon decision (spec 06 R1.7, R1.8).
     pub action: SenderAction,

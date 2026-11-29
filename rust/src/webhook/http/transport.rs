@@ -86,6 +86,7 @@ pub trait HostResolver: Send + Sync {
 
 /// One outbound delivery request after the section 6 decision (spec 06
 /// R6.8-R6.10).
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct TransportRequest {
     /// The callback url exactly as subscribed, never normalized (R6.1).
@@ -136,6 +137,7 @@ pub struct TransportResponse {
 }
 
 /// Why one attempt failed (spec 06 R1.9, R6.9).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
     /// A network failure with an R1.9 category; the sender retries it on the
@@ -193,6 +195,7 @@ pub trait WebhookTransport: Send + Sync {
 
 /// A request that passed the section 6 decision and may be sent (spec 06
 /// R6.8-R6.10).
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct PreparedRequest {
     /// The request, including the validated connect target.

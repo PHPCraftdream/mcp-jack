@@ -4,7 +4,7 @@
 use mcp_jack::client::{InMemorySigner, Signer};
 use mcp_jack::encoding::{decode_b64url_fixed, key_id};
 use mcp_jack::rotation::{
-    self, Binding, Checkpoint, DecodedResult, PageFraming, Record, ResultCursor, RotationError,
+    self, Binding, Checkpoint, DecodedResult, Record, ResultCursor, RotationError,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -206,16 +206,10 @@ fn generated_pages_frame_one_contiguous_extension_from_the_exact_cursor() {
             &BTreeMap::new(),
         )
         .expect(&label);
-        assert_eq!(
-            framing,
-            PageFraming {
-                extension_start: 0,
-                terminal: tail.clone(),
-                head: tail.clone(),
-                complete: true,
-            },
-            "{label} framing"
-        );
+        assert_eq!(framing.extension_start, 0, "{label} framing");
+        assert_eq!(framing.terminal, tail);
+        assert_eq!(framing.head, tail);
+        assert!(framing.complete);
         // A partial page of two records is accepted as long as its terminal
         // is strictly below head; pages reaching head without complete (k = 4, 5)
         // or empty (k = 6) are refused with rotation_gap.
@@ -235,16 +229,10 @@ fn generated_pages_frame_one_contiguous_extension_from_the_exact_cursor() {
                     .hash
                     .clone(),
             };
-            assert_eq!(
-                framing,
-                PageFraming {
-                    extension_start: 0,
-                    terminal,
-                    head: tail.clone(),
-                    complete: false,
-                },
-                "{label} framing"
-            );
+            assert_eq!(framing.extension_start, 0, "{label} framing");
+            assert_eq!(framing.terminal, terminal);
+            assert_eq!(framing.head, tail);
+            assert!(!framing.complete);
         } else {
             let label = format!("seed {SEED:#x} cursor {k} tail incomplete page");
             let partial = records.get(index..).expect("tail records");
@@ -268,16 +256,10 @@ fn generated_pages_frame_one_contiguous_extension_from_the_exact_cursor() {
     let result = result_literal(&root, &wires, 6, &tail.hash, true);
     let framing =
         rotation::validate_page_framing(&result, &cursor, &records, &acknowledged).expect(&label);
-    assert_eq!(
-        framing,
-        PageFraming {
-            extension_start: 2,
-            terminal: tail.clone(),
-            head: tail.clone(),
-            complete: true,
-        },
-        "{label} framing"
-    );
+    assert_eq!(framing.extension_start, 2, "{label} framing");
+    assert_eq!(framing.terminal, tail);
+    assert_eq!(framing.head, tail);
+    assert!(framing.complete);
 }
 
 struct FramingCase {
@@ -326,22 +308,12 @@ fn every_framing_mutation_is_rejected_with_its_exact_code() {
     )
     .expect(&label);
     let expected_tail = records.get(3).expect("tail record").hash.clone();
-    assert_eq!(
-        framing,
-        PageFraming {
-            extension_start: 2,
-            terminal: ResultCursor {
-                ordinal: 4,
-                hash: expected_tail.clone(),
-            },
-            head: ResultCursor {
-                ordinal: 4,
-                hash: expected_tail,
-            },
-            complete: true,
-        },
-        "{label} framing"
-    );
+    assert_eq!(framing.extension_start, 2, "{label} framing");
+    assert_eq!(framing.terminal.ordinal, 4);
+    assert_eq!(framing.terminal.hash, expected_tail);
+    assert_eq!(framing.head.ordinal, 4);
+    assert_eq!(framing.head.hash, expected_tail);
+    assert!(framing.complete);
 
     let mut case = base_case(&root, &records);
     case.result.records.swap(0, 1);

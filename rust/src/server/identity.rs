@@ -18,6 +18,7 @@
 /// - AVAILABILITY: ordinary MCP POST and GET traffic is forwarded to the
 ///   wrapped handler with this identity as a typed request extension; native
 ///   `jack.*` calls never reach the wrapped handler.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedIdentity {
     kid: String,

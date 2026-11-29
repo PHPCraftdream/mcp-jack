@@ -18,6 +18,7 @@ const ANNOTATION_KEY: &str = "x-mcp-header";
 
 /// One `x-mcp-header` annotation found by the structural traversal of an
 /// `inputSchema` (spec 04 `C5`).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Annotation {
     /// Member names from the schema root to the schema node that carries the
@@ -38,6 +39,7 @@ pub struct Annotation {
 }
 
 /// The closed reason list of spec 04 `C5`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnotationError {
     /// The annotation value is not a JSON string.

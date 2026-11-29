@@ -75,20 +75,19 @@ fn call_req<'a>(
     arguments: Option<&'a str>,
     caller: Option<&'a RegistryEntry>,
 ) -> NativeCall<'a> {
-    NativeCall {
+    NativeCall::new(
         tool,
-        arguments: arguments.map(|text| {
+        arguments.map(|text| {
             serde_json::value::RawValue::from_string(text.to_owned())
                 .expect("arguments are valid JSON")
         }),
         caller,
-        kid: "kid-x",
-        ts: NOW,
-        now: NOW,
-        aud: AUD,
-        state: Arc::new(MemoryState::new()) as Arc<dyn StateStore>,
-        target: String::new(),
-    }
+        "kid-x",
+        NOW,
+        NOW,
+        AUD,
+        Arc::new(MemoryState::new()) as Arc<dyn StateStore>,
+    )
 }
 
 fn assert_refusal(err: JackError, status: u16, code: &str, message: &str) {

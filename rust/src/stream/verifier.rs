@@ -28,6 +28,7 @@ use super::{StreamCode, StreamFailure, DEFAULT_FRAME_MAX_BYTES, DEFAULT_STREAM_I
 const DEFAULT_WINDOW_SECONDS: i64 = 30;
 
 /// Which consumer the verified data values are delivered to (6.1, 6.2).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StreamConsumer {
     /// The MCP layer: one verified data value per message (6.1).
@@ -141,6 +142,7 @@ fn system_now_seconds() -> i64 {
 
 /// The outcome of one `push`: the messages delivered before any failure, and the terminal
 /// failure that ended the stream, if one occurred.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StreamStep {
     pub messages: Vec<String>,

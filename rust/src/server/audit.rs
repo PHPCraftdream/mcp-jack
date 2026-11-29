@@ -14,6 +14,7 @@ pub const AUDIT_FAILURE: &str = "failure";
 /// caller kid and name, tool, target, outcome and failure code. Field order
 /// is the Go struct order, hence serde's JSON emission order; empty optional
 /// fields are omitted (Go `omitempty`).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AuditEvent {
     /// Unix seconds of the event.

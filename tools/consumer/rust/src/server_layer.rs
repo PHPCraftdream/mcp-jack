@@ -68,11 +68,7 @@ where
                             TransportError::Client("response body read failed".to_string())
                         })?
                         .to_bytes();
-                    Ok(HttpResponse {
-                        status,
-                        headers,
-                        body: body.to_vec(),
-                    })
+                    Ok(HttpResponse::new(status, headers, body.to_vec()))
                 }
                 Err(e) => match e {},
             }

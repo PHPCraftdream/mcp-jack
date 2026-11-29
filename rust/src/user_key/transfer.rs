@@ -269,6 +269,7 @@ impl fmt::Display for IssuedUserKey {
 
 /// Successful credential import: a software signer and validated server
 /// connection data. No profile or pin is modified.
+#[non_exhaustive]
 pub struct ImportedCredential {
     pub signer: ClientSigningKey,
     pub connection: ConnectionData,

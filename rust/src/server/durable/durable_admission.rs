@@ -386,6 +386,7 @@ pub(crate) fn reserve_durable(
 
 /// Read-only view of the store metadata used by the vector runner
 /// assertions; not an admission receipt.
+#[non_exhaustive]
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct NonceStoreInfo {

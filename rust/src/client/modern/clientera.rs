@@ -3,6 +3,7 @@
 //! server once and follows the verdict (`C9`).
 
 /// The era a [`crate::client::Client`] builds its requests in.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ClientEra {
     /// 0.1.x request shapes: no `_meta`, no mirror headers.

@@ -87,6 +87,7 @@ impl std::error::Error for UnauthenticatedResponseError {}
 
 /// The era a [`ReplyError`] classifies, from its JSON-RPC code (spec 04
 /// section 6, `C9`).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyEra {
     /// `-32020`, `-32021` or `-32022`: a modern-era refusal.
@@ -124,6 +125,7 @@ impl ReplyEra {
 /// status, the numeric `error.code`, `error.message` and `error.data`, plus
 /// the era classification of the code. Additive alongside [`HttpError`], which
 /// keeps parsing Jack's legacy `{"error":{"code":"<string>"}}` envelope.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplyError {
     /// HTTP status as received and verified.
@@ -193,6 +195,7 @@ fn integer_code(code: &serde_json::Value) -> Option<i64> {
 /// reconstructs the typed [`ReplyError`] view of it. Jack's legacy
 /// `{"error":{"code":"<string>"}}` envelope keeps producing
 /// [`ClientError::Http`] with the string code, exactly as before.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientError {
     Http(HttpError),

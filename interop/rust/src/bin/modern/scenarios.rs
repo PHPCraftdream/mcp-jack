@@ -201,6 +201,7 @@ fn auto(ctx: &Ctx) -> Result<(), Halt> {
         EraAction::RetryWithSupported => retry_flow(ctx, &detection),
         // The detection's era must not carry an abort into an operation.
         EraAction::Abort => abort(&detection),
+        _ => Err(Halt::ClientError("unsupported era action".to_owned())),
     }
 }
 
@@ -229,6 +230,7 @@ fn retry_flow(ctx: &Ctx, detection: &EraDetection) -> Result<(), Halt> {
         // A second `-32022` is the end: there is never a second retry.
         EraAction::RetryWithSupported => Err(Halt::Rejected(NO_OVERLAP)),
         EraAction::Abort => abort(&again),
+        _ => Err(Halt::ClientError("unsupported era action".to_owned())),
     }
 }
 

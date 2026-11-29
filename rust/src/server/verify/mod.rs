@@ -101,6 +101,7 @@ fn audited_tool(name: &str) -> bool {
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// What a protocol-native tool handler receives (Go: NativeCall).
+#[non_exhaustive]
 pub struct NativeCall<'a> {
     /// Tool name, one of the `TOOL_*` constants.
     pub tool: &'a str,
@@ -125,13 +126,51 @@ pub struct NativeCall<'a> {
     pub target: String,
 }
 
+impl<'a> NativeCall<'a> {
+    /// Creates a protocol-native call; `target` starts empty for the handler to set.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        tool: &'a str,
+        arguments: Option<Box<RawValue>>,
+        caller: Option<&'a RegistryEntry>,
+        kid: &'a str,
+        ts: i64,
+        now: i64,
+        aud: &'a str,
+        state: Arc<dyn StateStore>,
+    ) -> Self {
+        Self {
+            tool,
+            arguments,
+            caller,
+            kid,
+            ts,
+            now,
+            aud,
+            state,
+            target: String::new(),
+        }
+    }
+}
+
 /// Successful outcome of a native tool (Go: NativeResult). Null means "no
 /// structured content".
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct NativeResult {
     /// Becomes the `structuredContent` of the MCP CallToolResult.
     pub structured: serde_json::Value,
 }
+
+impl NativeResult {
+    /// Wraps the structured content returned by a native tool.
+    pub fn new(structured: serde_json::Value) -> Self {
+        Self { structured }
+    }
+}
+
+#[cfg(test)]
+mod constructor_tests;
 
 /// Implements the jack.* tools (spec 03). Returns a JackError for every
 /// protocol rejection; the verifier records the audit event and the HTTP
@@ -693,17 +732,16 @@ impl Verifier {
                         "operation is not permitted",
                     );
                 };
-                let mut call = NativeCall {
-                    tool: &tool,
+                let mut call = NativeCall::new(
+                    &tool,
                     arguments,
-                    caller: caller.as_ref(),
-                    kid: &kid,
+                    caller.as_ref(),
+                    &kid,
                     ts,
                     now,
-                    aud: &aud,
-                    state: Arc::clone(&self.cfg.state),
-                    target: String::new(),
-                };
+                    &aud,
+                    Arc::clone(&self.cfg.state),
+                );
                 let out = handler.call(&mut call);
 
                 // Audit only the tools spec 03 section 8 lists; the event is
@@ -764,6 +802,7 @@ pub struct Request {
 }
 
 /// Outcome of `Verifier::verify` (Go: Result).
+#[non_exhaustive]
 #[derive(Debug, Default)]
 pub struct VerifyResult {
     /// True when the request is authenticated and authorized.

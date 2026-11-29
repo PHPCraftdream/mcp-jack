@@ -33,9 +33,7 @@ fn admin_key(id: &str, name: &str) -> RegistryEntry {
 
 /// Native with a deterministic random source; invite codes repeat.
 fn deterministic_native() -> Native {
-    Native::new(NativeOptions {
-        random_bytes: Some(Arc::new(|n| Ok(vec![0xA5; n]))),
-    })
+    Native::new(NativeOptions::default().with_random_bytes(|n| Ok(vec![0xA5; n])))
 }
 
 fn raw_args(json: &str) -> Option<Box<RawValue>> {
@@ -53,17 +51,7 @@ fn make_call<'a>(
     kid: &'a str,
     state: Arc<dyn StateStore>,
 ) -> NativeCall<'a> {
-    NativeCall {
-        tool,
-        arguments,
-        caller,
-        kid,
-        ts: NOW,
-        now: NOW,
-        aud: AUD,
-        state,
-        target: String::new(),
-    }
+    NativeCall::new(tool, arguments, caller, kid, NOW, NOW, AUD, state)
 }
 
 fn seed(entries: &[RegistryEntry], invites: &[InviteRecord], state: &dyn StateStore) {
@@ -83,3 +71,5 @@ fn seed(entries: &[RegistryEntry], invites: &[InviteRecord], state: &dyn StateSt
 mod arguments_and_audit;
 
 mod lifecycle_and_admin;
+
+mod options;

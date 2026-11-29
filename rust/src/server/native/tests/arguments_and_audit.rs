@@ -255,9 +255,7 @@ fn enroll_audit_target_follows_name_validation() {
         state.as_ref(),
         NOW,
         600,
-        NativeOptions {
-            random_bytes: Some(Arc::new(|n| Ok(vec![0xA5; n]))),
-        },
+        NativeOptions::default().with_random_bytes(|n| Ok(vec![0xA5; n])),
     )
     .unwrap();
     let mut call = make_call(
@@ -322,9 +320,7 @@ fn failed_tool_calls_mutate_nothing() {
         state.as_ref(),
         NOW,
         600,
-        NativeOptions {
-            random_bytes: Some(Arc::new(|n| Ok(vec![0xA5; n]))),
-        },
+        NativeOptions::default().with_random_bytes(|n| Ok(vec![0xA5; n])),
     )
     .unwrap();
     let before: crate::server::state::StateView = state.view();
@@ -459,9 +455,7 @@ fn failed_tool_calls_mutate_nothing() {
         state.as_ref(),
         NOW,
         0,
-        NativeOptions {
-            random_bytes: Some(Arc::new(|n| Ok(vec![0xA5; n]))),
-        },
+        NativeOptions::default().with_random_bytes(|n| Ok(vec![0xA5; n])),
     )
     .expect_err("zero bootstrap TTL must be rejected");
     assert_eq!(err.http_status, 0);

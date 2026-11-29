@@ -100,11 +100,7 @@ impl Transport for LoopbackTransport {
         if !result.accepted {
             // Unsigned rejection; the client maps 401-without-header to
             // Unauthenticated and never parses the body.
-            return Ok(HttpResponse {
-                status: result.http_status,
-                headers: vec![],
-                body: vec![],
-            });
+            return Ok(HttpResponse::new(result.http_status, vec![], vec![]));
         }
         // Exercise the verifier's immutable registry snapshot on an ordinary
         // MCP request; authorization beyond Jack's admin-only native tools is
@@ -131,14 +127,14 @@ impl Transport for LoopbackTransport {
             ts: NOW,
             sig: encode_b64url(&sig),
         });
-        Ok(HttpResponse {
-            status: 200,
-            headers: vec![
+        Ok(HttpResponse::new(
+            200,
+            vec![
                 ("Content-Type".to_string(), "application/json".to_string()),
                 ("Jack-Auth".to_string(), header),
             ],
-            body: body.to_vec(),
-        })
+            body.to_vec(),
+        ))
     }
 }
 

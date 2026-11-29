@@ -68,6 +68,30 @@ let receiver = ReceiverBuilder::new()
 
 Use `ReceiverBuilder::default()` and `JackConfigBuilder::default()` for their default configurations. `SenderBuilder` defaults its optional limits/policy configuration while taking all required dependencies in `new`.
 
+## Rust API evolution and output construction
+
+Selected public structs are `#[non_exhaustive]` so the SDK can add fields without breaking exhaustive downstream patterns. Use the documented constructors and default/setter methods rather than struct literals. For example:
+
+```rust,ignore
+use mcp_jack::client::transport::HttpResponse;
+use mcp_jack::server::durable_store::DurableStoreOptions;
+use mcp_jack::server::native::NativeOptions;
+use mcp_jack::server::stream::StreamOptions;
+use mcp_jack::server::verify::NativeResult;
+
+let response = HttpResponse::new(200, headers, body);
+let result = NativeResult::new(serde_json::Value::Null);
+let native_options = NativeOptions::default().with_random_bytes(random_bytes);
+let durable_options = DurableStoreOptions::new("deployment-a", 30);
+let stream_options = StreamOptions::default()
+    .with_frame_max_bytes(2 * 1024 * 1024)
+    .with_max_concurrent_streams(8)
+    .with_max_stream_duration_ms(3_600_000)
+    .with_heartbeat_ms(Some(5_000));
+```
+
+`NativeCall::new(tool, arguments, caller, kid, ts, now, aud, state)` constructs calls supplied to `NativeTools`; its `target` is initially empty and the handler sets it. `EchoVerdict` and `KeySnapshot` remain consumer-constructible values. Enum matches on selected SDK-controlled evolving results need a wildcard arm; see the per-item decisions in [the Rust API freeze record](../docs/design/rust-api-freeze.md).
+
 ## Modern profile (MCP 2026-07-28)
 
 Spec 04 selects a per-request era (`legacy` = `2025-11-25`/`2025-06-18`, `modern` = `2026-07-28` and later) and adds request-metadata mirror headers around the unchanged `mcp-jack/v1` request and response signatures.

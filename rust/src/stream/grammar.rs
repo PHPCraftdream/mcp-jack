@@ -190,6 +190,7 @@ impl FrameKind {
 
 /// One verified-grammar frame (spec 05 sections 2.6-2.13). `data` is the
 /// joined data value of 2.10.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JackFrame {
     pub kind: FrameKind,
@@ -299,6 +300,7 @@ pub fn serialize_frame(kind: FrameKind, data: &str, seq: u64, ts: i64, sig: &str
 }
 
 /// Parsed `Jack-Accept` request header (spec 05 section 1.1).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct JackAccept {
     pub s1: bool,

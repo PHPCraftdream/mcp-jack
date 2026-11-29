@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Admission refusal with the exact candidate HTTP status and code
 /// (spec sections 2 and 5); deliberately generic, no backend detail.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DurableAdmissionError {
     pub status: u16,
@@ -41,10 +42,21 @@ pub(crate) fn unavailable() -> DurableAdmissionError {
 }
 
 /// Deployment identity plus the immutable window W for one store generation.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct DurableStoreOptions {
     pub deployment_id: String,
     pub window: i64,
+}
+
+impl DurableStoreOptions {
+    /// Configures the deployment identity and immutable nonce window.
+    pub fn new(deployment_id: impl Into<String>, window: i64) -> Self {
+        Self {
+            deployment_id: deployment_id.into(),
+            window,
+        }
+    }
 }
 
 pub(crate) fn normalized_options(options: &DurableStoreOptions) -> Result<(), DurableStoreError> {

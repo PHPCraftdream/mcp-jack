@@ -62,6 +62,7 @@ pub struct RouteInput<'a> {
 
 /// The outcome of one route decision (spec 06 R5.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RouteVerdict {
     /// True when one route verified the pair (spec 06 R5.2).
     pub verified: bool,

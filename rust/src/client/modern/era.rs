@@ -27,6 +27,7 @@ pub struct VerifiedResponse<'a> {
 
 /// The action a `C9` detection prescribes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EraAction {
     /// The response proves the modern era; the operation proceeds.
     StayModern,
@@ -53,6 +54,7 @@ impl EraAction {
 
 /// The closed reason vocabulary of a `C9` detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EraReason {
     /// The response signature did not verify, so it carries no era signal.
     Unverified,
@@ -85,6 +87,7 @@ impl EraReason {
 }
 
 /// One `C9` outcome: era `None` means "no signal, the operation fails".
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EraDetection {
     /// The era the response proves, or `None` when it proves none.

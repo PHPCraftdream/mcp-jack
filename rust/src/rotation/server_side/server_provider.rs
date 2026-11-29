@@ -69,6 +69,7 @@ impl ResponseSigner for PinnedRotationSigner {
 }
 
 /// Only after exact durable ACK; this is not HTTP delivery.
+#[non_exhaustive]
 pub struct RotationPublication {
     pub record: Record,
     pub revision: u64,
