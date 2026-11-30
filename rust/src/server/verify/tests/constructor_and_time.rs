@@ -171,7 +171,7 @@ fn rollback_uses_effective_time_for_native_calls_and_audit() {
     assert_eq!(audit.events(), vec![event]);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn durable_builder_keeps_window_validation() {
     let (_sandbox, store) = durable_test_store();

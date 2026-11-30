@@ -174,8 +174,9 @@ fn move_row_to_tombstone(
     Ok(())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
+    //! Shared recovery tests on Linux and Windows.
     use super::{inspect_recovery, reconcile_unknown};
     use crate::encoding::{decode_b64url_fixed, encode_b64url};
     use crate::server::durable_format::{
@@ -184,6 +185,7 @@ mod tests {
     };
     use crate::server::durable_store::{DurableNonceStore, DurableStoreOptions};
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::DirBuilderExt;
     use std::path::PathBuf;
 
@@ -222,7 +224,10 @@ mod tests {
                 "jack-rust-durable-recovery-{}",
                 encode_b64url(&random)
             ));
+            #[cfg(unix)]
             fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            #[cfg(windows)]
+            fs::create_dir(&path).unwrap();
             Self(path)
         }
 

@@ -290,13 +290,35 @@ fn run_store_direct(case: &VectorCase, plan: Plan) {
 /// — the filesystem equivalent of a crash between the two transactions.
 fn fault_final_persist(dir: &Path) -> Box<dyn FnMut() + Send> {
     let dir = dir.to_path_buf();
+    persist_fault(dir)
+}
+
+/// Linux makes the directory read-only so the persist fails; Windows has no such permission
+/// model here, so the owner marker is removed and the owner's pre-rename revalidation fails.
+#[cfg(unix)]
+fn persist_fault(dir: PathBuf) -> Box<dyn FnMut() + Send> {
     Box::new(move || fs::set_permissions(&dir, read_only_dir()).expect("fault: read-only dir"))
+}
+
+#[cfg(windows)]
+fn persist_fault(dir: PathBuf) -> Box<dyn FnMut() + Send> {
+    Box::new(move || {
+        fs::remove_file(dir.join("nonce-store.owner")).expect("fault: remove owner marker")
+    })
+}
+
+/// Undoes the Linux read-only fault so close and recovery can run; nothing to restore on Windows.
+fn restore_after_fault(dir: &Path) {
+    #[cfg(unix)]
+    fs::set_permissions(dir, read_write_dir()).expect("restore directory permissions");
+    #[cfg(windows)]
+    let _ = dir;
 }
 
 /// Fails the persist of the intent transaction (sample ordinal 1).
 fn fault_intent_persist(dir: &Path) -> Box<dyn FnMut() + Send> {
     let dir = dir.to_path_buf();
-    Box::new(move || fs::set_permissions(&dir, read_only_dir()).expect("fault: read-only dir"))
+    persist_fault(dir)
 }
 
 /// Shared terminal flow of the unknown-outcome vectors: fenced refusal,
@@ -310,9 +332,8 @@ fn run_unknown_final(case: &VectorCase, plan: Plan) {
         .clock
         .arm_fault(3, fault_final_persist(&harness.sandbox.0));
     let result = drive_event(&harness, event, "/mcp");
-    // The fault left the directory read-only; restore it so close and recovery can run.
-    fs::set_permissions(&harness.sandbox.0, read_write_dir())
-        .expect("restore directory permissions");
+    // The Linux fault left the directory read-only; restore it so close and recovery can run.
+    restore_after_fault(&harness.sandbox.0);
     assert_status(&case.id, &result, 503, "durability_unavailable");
     assert!(
         !result.accepted,
@@ -393,9 +414,8 @@ fn run_unknown_intent(case: &VectorCase, plan: Plan) {
         .clock
         .arm_fault(2, fault_intent_persist(&harness.sandbox.0));
     let result = drive_event(&harness, event, "/mcp");
-    // The fault left the directory read-only; restore it so close and recovery can run.
-    fs::set_permissions(&harness.sandbox.0, read_write_dir())
-        .expect("restore directory permissions");
+    // The Linux fault left the directory read-only; restore it so close and recovery can run.
+    restore_after_fault(&harness.sandbox.0);
     assert_status(&case.id, &result, 503, "durability_unavailable");
     assert!(
         !result.accepted,

@@ -1,4 +1,4 @@
-//! Client-side rotation controller and its refresh state (Linux only).
+//! Client-side rotation controller and its refresh state (Linux and Windows).
 
 use super::*;
 

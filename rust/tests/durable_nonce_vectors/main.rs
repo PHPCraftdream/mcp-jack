@@ -5,11 +5,12 @@
 //! cases that cannot be expressed are listed in EXCLUSIONS and cases driven
 //! with a documented deviation in DEVIATIONS, with the Go reasons verbatim.
 //! All clocks are injected; no real time is read.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -341,7 +342,10 @@ impl Sandbox {
             "jack-rust-nonce-vectors-{}",
             encode_b64url(&random)
         ));
+        #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        #[cfg(windows)]
+        fs::create_dir(&path).unwrap();
         Self(path)
     }
 
@@ -353,6 +357,7 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         // Restore write permission so cleanup cannot fail on a faulted dir.
+        #[cfg(unix)]
         let _ = fs::set_permissions(&self.0, read_write_dir());
         let _ = fs::remove_dir_all(&self.0);
     }

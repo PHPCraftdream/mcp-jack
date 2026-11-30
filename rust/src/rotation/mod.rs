@@ -1,42 +1,42 @@
 //! Candidate rotation primitives; static credentials and runtime trust are not changed.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod server_side;
 mod snapshot;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod trust_client;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod trust_store;
 mod wire;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use server_side::{server_provider, server_store, server_store_format};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use snapshot::trust_json_wire;
 use snapshot::{server_key, server_state, server_state_json, trust, trust_json};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use trust_client::controller;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 use trust_client::refresh_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 use trust_store::store_tests;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use trust_store::{private_file, store, store_format};
 use wire::{chain, json_object, page, record, result, sign};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use controller::{RotationController, RotationRefreshResult, RotationResponse};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use server_provider::{
     PinnedRotationSigner, RotationPublication, RotationServerKey, RotationServerProvider,
 };
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use server_store::{RotationServerStore, ServingLease};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use server_store_format::RotationServerStoreOptions;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use store::RotationTrustStore;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use store_format::RotationStoreOptions;
 
 pub use chain::{assignment_valid, selected_ordinal, verify_chain, Checkpoint, MAX_RETAINED_KEYS};

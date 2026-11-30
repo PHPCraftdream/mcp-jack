@@ -2,9 +2,12 @@
 //! final transactions, monotone clock high-water, bounded purge (Go:
 //! durable/store.go, admit.go, transaction.go, private_linux.go).
 //!
-//! Every transaction is one atomic whole-file snapshot replacement (temp file,
-//! fsync, rename, directory fsync). An uncertain persist fences the store and
-//! reports `durability_unavailable`; nothing is retried or repaired.
+//! Every transaction is a whole-file snapshot replacement: create-new temp file, sync file,
+//! same-directory rename, and directory sync on Linux. On Windows, the file is written and sync_all'd
+//! before same-directory rename, and a test verifies new bytes after successful return. Directory
+//! sync is skipped; crash/power-loss persistence of the directory-entry replacement is not
+//! established here. An uncertain persist fences the store and reports `durability_unavailable`;
+//! nothing is retried or repaired.
 
 use super::durable_format::{
     counter_to_usize, decode_state, encode_state, expiry_key, intent_id, validate_record,
@@ -13,14 +16,11 @@ use super::durable_format::{
     MAX_TOMBSTONES,
 };
 use crate::encoding::{body_hash, decode_b64url_fixed, encode_b64url};
-use rustix::fs::{self, AtFlags, Mode, OFlags};
+use crate::private_file_layer::{self, FileKind, Parent, ReadError};
 use sha2::{Digest, Sha256};
-use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -135,7 +135,7 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], DurableStoreError> {
 /// store (owner-marker lease pattern of the rotation private-file store).
 /// Drop does NOT remove the marker: a crash leaves the store fail-closed.
 pub(crate) struct OwnerFile {
-    parent: File,
+    parent: Parent,
     parent_path: PathBuf,
     name: OsString,
     marker_name: OsString,
@@ -144,69 +144,6 @@ pub(crate) struct OwnerFile {
 
 fn unavailable_store() -> DurableStoreError {
     DurableStoreError::Unavailable
-}
-
-/// Only explicitly listed local filesystems are accepted; this is not
-/// power-loss certification (same gate as the rotation private-file store).
-fn directory(path: &Path) -> Result<File, DurableStoreError> {
-    let uid = rustix::process::geteuid().as_raw();
-    if uid != rustix::process::getuid().as_raw()
-        || !path.is_absolute()
-        || path.as_os_str().as_bytes().len() > 4096
-    {
-        return Err(unavailable_store());
-    }
-    let mut normalized = PathBuf::from("/");
-    let mut current = File::from(
-        fs::open(
-            "/",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| unavailable_store())?,
-    );
-    let validate = |file: &File, leaf: bool| -> Result<(), DurableStoreError> {
-        let metadata = file.metadata().map_err(|_| unavailable_store())?;
-        let mode = metadata.mode();
-        if !metadata.is_dir()
-            || (metadata.uid() != uid && metadata.uid() != 0)
-            || (mode & 0o022 != 0 && !(metadata.uid() == 0 && mode & 0o1000 != 0))
-            || (leaf && (metadata.uid() != uid || mode & 0o7777 != 0o700))
-        {
-            return Err(unavailable_store());
-        }
-        Ok(())
-    };
-    validate(&current, false)?;
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(name) => {
-                current = File::from(
-                    fs::openat(
-                        &current,
-                        name,
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    )
-                    .map_err(|_| unavailable_store())?,
-                );
-                normalized.push(name);
-            }
-            _ => return Err(unavailable_store()),
-        }
-    }
-    if normalized.as_os_str().as_bytes() != path.as_os_str().as_bytes() {
-        return Err(unavailable_store());
-    }
-    validate(&current, true)?;
-    let kind = fs::fstatfs(&current)
-        .map_err(|_| unavailable_store())?
-        .f_type;
-    if ![0xef53, 0x58465342, 0x9123683e].contains(&(i128::from(kind) & 0xffff_ffff)) {
-        return Err(unavailable_store());
-    }
-    Ok(current)
 }
 
 impl OwnerFile {
@@ -220,10 +157,11 @@ impl OwnerFile {
             .to_os_string();
         let mut canonical = parent_path.clone();
         canonical.push(&name);
-        if canonical.as_os_str().as_bytes() != path.as_os_str().as_bytes() {
+        if !private_file_layer::normalized_path(path) || canonical.as_os_str() != path.as_os_str() {
             return Err(unavailable_store());
         }
-        let parent = directory(&parent_path)?;
+        let parent = private_file_layer::directory(&parent_path, FileKind::Durable)
+            .map_err(|_| unavailable_store())?;
         let mut marker_name = name.clone();
         marker_name.push(".owner");
         let marker = format!(
@@ -231,19 +169,13 @@ impl OwnerFile {
             encode_b64url(&random_bytes::<32>()?)
         )
         .into_bytes();
-        let file = fs::openat(
-            &parent,
-            marker_name.as_os_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .map_err(|_| unavailable_store())?;
+        let mut file = private_file_layer::create_new(&parent, marker_name.as_os_str())
+            .map_err(|_| unavailable_store())?;
         let written = (|| {
-            let mut file = File::from(file);
             file.write_all(&marker).map_err(|_| unavailable_store())?;
             file.sync_all().map_err(|_| unavailable_store())
         })();
-        if written.is_err() || parent.sync_all().is_err() {
+        if written.is_err() || private_file_layer::sync_parent(&parent).is_err() {
             return Err(unavailable_store());
         }
         Ok(Self {
@@ -257,13 +189,12 @@ impl OwnerFile {
 
     /// Revalidates the parent identity and that our marker still exists.
     fn ensure(&self) -> Result<(), DurableStoreError> {
-        let current = directory(&self.parent_path)?;
-        let left = current.metadata().map_err(|_| unavailable_store())?;
-        let right = self.parent.metadata().map_err(|_| unavailable_store())?;
-        if left.dev() != right.dev()
-            || left.ino() != right.ino()
-            || read_at(&self.parent, self.marker_name.as_os_str(), 128)? != self.marker
+        if !private_file_layer::same_parent(&self.parent, &self.parent_path, FileKind::Durable)
+            .map_err(|_| unavailable_store())?
         {
+            return Err(unavailable_store());
+        }
+        if read_at(&self.parent, &self.marker_name, 128)? != self.marker {
             return Err(unavailable_store());
         }
         Ok(())
@@ -273,8 +204,8 @@ impl OwnerFile {
     /// so reopening stays fenced.
     pub(crate) fn release(&self) -> Result<(), DurableStoreError> {
         self.ensure()?;
-        if fs::unlinkat(&self.parent, self.marker_name.as_os_str(), AtFlags::empty()).is_err()
-            || self.parent.sync_all().is_err()
+        if private_file_layer::remove(&self.parent, &self.marker_name).is_err()
+            || private_file_layer::sync_parent(&self.parent).is_err()
         {
             return Err(unavailable_store());
         }
@@ -282,38 +213,24 @@ impl OwnerFile {
     }
 }
 
-fn read_at(parent: &File, name: &OsStr, maximum: usize) -> Result<Vec<u8>, DurableStoreError> {
-    let mut file = File::from(
-        fs::openat(
-            parent,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| unavailable_store())?,
-    );
-    let metadata = file.metadata().map_err(|_| unavailable_store())?;
-    if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.nlink() != 1
-        || metadata.len() < 32
-        || metadata.len() > u64::try_from(maximum).map_err(|_| unavailable_store())?
-    {
-        return Err(DurableStoreError::InvalidStore);
-    }
-    let length = usize::try_from(metadata.len()).map_err(|_| unavailable_store())?;
-    let mut bytes = vec![0; length];
-    file.read_exact(&mut bytes)
-        .map_err(|_| unavailable_store())?;
-    let mut extra = [0];
-    if file.read(&mut extra).map_err(|_| unavailable_store())? != 0 {
-        return Err(unavailable_store());
-    }
-    Ok(bytes)
+fn read_at(
+    parent: &Parent,
+    name: &std::ffi::OsStr,
+    maximum: usize,
+) -> Result<Vec<u8>, DurableStoreError> {
+    private_file_layer::read_file(parent, name, maximum, 32, FileKind::Durable, false).map_err(
+        |error| match error {
+            ReadError::Io => unavailable_store(),
+            ReadError::Invalid => DurableStoreError::InvalidStore,
+        },
+    )
 }
 
-/// Atomic snapshot replacement: temp file, fsync, rename, directory fsync.
+/// Snapshot replacement creates a new temp file, syncs it, renames it in the same directory, and
+/// syncs the directory on Linux. On Windows, file contents are written and sync_all'd before the
+/// same-directory rename; a test verifies new bytes after successful return. Directory sync is
+/// skipped, and crash/power-loss persistence of the directory-entry replacement is not established
+/// here.
 pub(crate) fn write_state_bytes(owner: &OwnerFile, bytes: &[u8]) -> Result<(), DurableStoreError> {
     write_snapshot(owner, bytes)
 }
@@ -323,35 +240,36 @@ pub(crate) fn read_state_bytes(owner: &OwnerFile) -> Result<Vec<u8>, DurableStor
     read_at(&owner.parent, owner.name.as_os_str(), MAX_FILE_BYTES)
 }
 
-/// Atomic snapshot replacement: temp file, fsync, rename, directory fsync.
+/// Snapshot replacement creates a new temp file, syncs it, renames it in the same directory, and
+/// syncs the directory on Linux. On Windows, file contents are written and sync_all'd before the
+/// same-directory rename; a test verifies new bytes after successful return. Directory sync is
+/// skipped, and crash/power-loss persistence of the directory-entry replacement is not established
+/// here.
 fn write_snapshot(owner: &OwnerFile, bytes: &[u8]) -> Result<(), DurableStoreError> {
     let temporary = OsString::from(format!(
         ".mcp-jack-nonce-{}.tmp",
         encode_b64url(&random_bytes::<16>()?)
     ));
-    let file = fs::openat(
-        &owner.parent,
-        temporary.as_os_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )
-    .map_err(|_| unavailable_store())?;
+    let mut file = private_file_layer::create_new(&owner.parent, temporary.as_os_str())
+        .map_err(|_| unavailable_store())?;
     let result = (|| {
-        let mut file = File::from(file);
         file.write_all(bytes).map_err(|_| unavailable_store())?;
         file.sync_all().map_err(|_| unavailable_store())?;
         owner.ensure()?;
-        fs::renameat(
-            &owner.parent,
-            temporary.as_os_str(),
-            &owner.parent,
-            owner.name.as_os_str(),
-        )
-        .map_err(|_| unavailable_store())?;
-        owner.parent.sync_all().map_err(|_| unavailable_store())
+        private_file_layer::replace(&owner.parent, temporary.as_os_str(), owner.name.as_os_str())
+            .map_err(|_| unavailable_store())?;
+        #[cfg(windows)]
+        {
+            // Windows writes and syncs the temp file before same-directory rename; a test verifies
+            // new bytes after successful return. Directory sync is skipped, and crash/power-loss
+            // persistence of the directory-entry replacement is not established here.
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        private_file_layer::sync_parent(&owner.parent).map_err(|_| unavailable_store())
     })();
     if result.is_err() {
-        let _ = fs::unlinkat(&owner.parent, temporary.as_os_str(), AtFlags::empty());
+        let _ = private_file_layer::remove(&owner.parent, temporary.as_os_str());
     }
     result
 }
@@ -744,14 +662,9 @@ impl<C: FnMut() -> i64> DurableNonceStore<C> {
                 return Err(DurableStoreError::Unavailable);
             }
             // Claim the data file create-only before the first snapshot write.
-            let claim = fs::openat(
-                &owner.parent,
-                owner.name.as_os_str(),
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(|_| unavailable_store())?;
-            drop(File::from(claim));
+            let claim = private_file_layer::create_new(&owner.parent, owner.name.as_os_str())
+                .map_err(|_| unavailable_store())?;
+            drop(claim);
             let mut state = DurableState::fresh(
                 options.deployment_id.clone(),
                 store_id,
@@ -764,7 +677,7 @@ impl<C: FnMut() -> i64> DurableNonceStore<C> {
             // Dirty epoch confirmed first; only then is the store marked clean.
             state.metadata.dirty = false;
             write_snapshot(&owner, &encode_state(&state)?)?;
-            owner.parent.sync_all().map_err(|_| unavailable_store())
+            private_file_layer::sync_parent(&owner.parent).map_err(|_| unavailable_store())
         })();
         if result.is_err() {
             // Keep every store artifact for recovery; never reset the store.

@@ -1,4 +1,4 @@
-//! Server-side rotation provider and ring store (Linux only).
+//! Server-side rotation provider and ring store (Linux and Windows).
 
 use super::*;
 

@@ -1,5 +1,4 @@
-//! Durable nonce store: format, admission, recovery and the store itself.
-//! Linux only; the parent declares this group under that cfg.
+//! Durable nonce store: format, admission, recovery and the store itself (Linux and Windows).
 
 use super::*;
 

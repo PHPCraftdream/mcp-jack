@@ -1,0 +1,236 @@
+//! Private file primitives shared by durable stores. The Windows backend uses create-new and
+//! File::sync_all before std::fs::rename, skips parent sync, and only best-effort validates the
+//! parent and target symlink state; this is not ACL/privacy enforcement.
+
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
+
+pub(crate) use platform::Parent;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileKind {
+    Durable,
+    Rotation,
+}
+
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    Io,
+    Invalid,
+}
+
+#[derive(Debug)]
+pub(crate) enum FileCheckError {
+    Io,
+    Invalid,
+}
+
+pub(crate) fn directory(path: &Path, kind: FileKind) -> io::Result<Parent> {
+    platform::directory(path, kind)
+}
+
+pub(crate) fn same_parent(parent: &Parent, path: &Path, kind: FileKind) -> io::Result<bool> {
+    platform::same_parent(parent, path, kind)
+}
+
+pub(crate) fn normalized_path(path: &Path) -> bool {
+    platform::normalized_path(path)
+}
+
+pub(crate) fn create_new(parent: &Parent, name: &OsStr) -> io::Result<File> {
+    platform::create_new(parent, name)
+}
+
+pub(crate) fn read_file(
+    parent: &Parent,
+    name: &OsStr,
+    maximum: usize,
+    minimum: usize,
+    kind: FileKind,
+    nonblocking: bool,
+) -> Result<Vec<u8>, ReadError> {
+    platform::read_file(parent, name, maximum, minimum, kind, nonblocking)
+}
+
+pub(crate) fn file_size(
+    file: &File,
+    maximum: usize,
+    minimum: usize,
+    kind: FileKind,
+) -> Result<usize, FileCheckError> {
+    platform::file_size(file, maximum, minimum, kind)
+}
+
+pub(crate) fn remove(parent: &Parent, name: &OsStr) -> io::Result<()> {
+    platform::remove(parent, name)
+}
+
+pub(crate) fn replace(parent: &Parent, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    platform::replace(parent, from, to)
+}
+
+pub(crate) fn sync_parent(parent: &Parent) -> io::Result<()> {
+    platform::sync_parent(parent)
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct Sandbox(PathBuf);
+
+    impl Sandbox {
+        fn new() -> Self {
+            let mut token = [0; 16];
+            getrandom::fill(&mut token).unwrap();
+            let path = std::env::temp_dir().join(format!(
+                "jack-rust-file-layer-{}",
+                crate::encoding::encode_b64url(&token)
+            ));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            }
+            #[cfg(not(unix))]
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn exclusive_create_and_existing_destination_replace() {
+        let sandbox = Sandbox::new();
+        let parent_a = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let parent_b = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let data = std::ffi::OsStr::new("store");
+        let mut original = create_new(&parent_a, data).unwrap();
+        use std::io::Write;
+        original.write_all(b"original").unwrap();
+        original.sync_all().unwrap();
+        drop(original);
+        assert!(
+            create_new(&parent_b, data).is_err(),
+            "create_new must not overwrite"
+        );
+        assert_eq!(fs::read(sandbox.0.join(data)).unwrap(), b"original");
+
+        let temporary = std::ffi::OsStr::new(".store.tmp");
+        let mut replacement = create_new(&parent_b, temporary).unwrap();
+        replacement.write_all(b"replacement").unwrap();
+        replacement.sync_all().unwrap();
+        replace(&parent_b, temporary, data).unwrap();
+        assert_eq!(fs::read(sandbox.0.join(data)).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn owner_marker_fences_a_second_owner() {
+        let sandbox = Sandbox::new();
+        let parent = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let marker = std::ffi::OsStr::new("store.owner");
+        let mut owner = create_new(&parent, marker).unwrap();
+        use std::io::Write;
+        owner.write_all(b"owner-marker").unwrap();
+        owner.sync_all().unwrap();
+        assert_eq!(fs::read(sandbox.0.join(marker)).unwrap(), b"owner-marker");
+        assert!(create_new(&parent, marker).is_err());
+        assert_eq!(fs::read(sandbox.0.join(marker)).unwrap(), b"owner-marker");
+        drop(owner);
+    }
+
+    #[test]
+    fn rejects_relative_and_non_normalized_paths() {
+        assert!(!normalized_path(Path::new("relative/store")));
+        assert!(!normalized_path(&std::env::temp_dir().join("..")));
+        assert!(normalized_path(
+            &std::env::temp_dir().join("jack-file-layer-normalized")
+        ));
+        #[cfg(windows)]
+        {
+            assert!(!normalized_path(Path::new(r"C:\parent\.\child")));
+            assert!(!normalized_path(Path::new(r"C:\\parent\child")));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn two_parent_handles_share_existing_store_and_preserve_original_bytes() {
+        let sandbox = Sandbox::new();
+        let parent_a = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let parent_b = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let data = std::ffi::OsStr::new("store");
+        let original = b"pre-existing durable state";
+        fs::write(sandbox.0.join(data), original).unwrap();
+        assert!(create_new(&parent_a, data).is_err());
+        assert!(create_new(&parent_b, data).is_err());
+        assert_eq!(fs::read(sandbox.0.join(data)).unwrap(), original);
+
+        let temp = std::ffi::OsStr::new("store.tmp");
+        let mut replacement = create_new(&parent_b, temp).unwrap();
+        use std::io::Write;
+        replacement.write_all(b"new state").unwrap();
+        replacement.sync_all().unwrap();
+        replace(&parent_b, temp, data).unwrap();
+        assert_eq!(fs::read(sandbox.0.join(data)).unwrap(), b"new state");
+        assert!(same_parent(&parent_a, &sandbox.0, FileKind::Durable).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rotation_directory_allows_symlink_ancestors_but_rejects_final_symlink() {
+        use std::os::windows::fs::symlink_dir;
+
+        let sandbox = Sandbox::new();
+        let real = sandbox.0.join("real");
+        let child = real.join("child");
+        fs::create_dir(&real).unwrap();
+        fs::create_dir(&child).unwrap();
+        let link = sandbox.0.join("link");
+        symlink_dir(&real, &link).unwrap();
+
+        assert!(directory(&link.join("child"), FileKind::Rotation).is_ok());
+        assert!(directory(&link, FileKind::Rotation).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_refuses_a_final_component_symlink() {
+        use std::io::Write;
+        use std::os::windows::fs::symlink_file;
+
+        let sandbox = Sandbox::new();
+        let parent = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let destination = sandbox.0.join("destination");
+        let target = sandbox.0.join("target");
+        fs::write(&target, b"target-bytes").unwrap();
+        symlink_file(&target, &destination).unwrap();
+        let temporary = std::ffi::OsStr::new("temporary");
+        let mut file = create_new(&parent, temporary).unwrap();
+        file.write_all(b"replacement").unwrap();
+        file.sync_all().unwrap();
+
+        assert!(replace(&parent, temporary, std::ffi::OsStr::new("destination")).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"target-bytes");
+        assert!(fs::symlink_metadata(&destination)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+}

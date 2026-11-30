@@ -3,9 +3,10 @@
 //! signed `jack.server.key` page POST per call against REAL local HTTP/1.1
 //! servers on 127.0.0.1 ephemeral ports. Linux-only (the rotation store) and
 //! gated on `client-http` (the real transport).
-#![cfg(all(target_os = "linux", feature = "client-http"))]
+#![cfg(all(any(target_os = "linux", windows), feature = "client-http"))]
 
 use std::net::SocketAddr;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -125,10 +126,13 @@ impl Sandbox {
             "jack-rust-rotation-http-{}",
             encode_b64url(&random)
         ));
+        #[cfg(unix)]
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
             .expect("private sandbox");
+        #[cfg(windows)]
+        std::fs::create_dir(&path).expect("sandbox");
         Self(path)
     }
 

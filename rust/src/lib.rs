@@ -11,6 +11,8 @@ pub mod ed25519;
 pub mod encoding;
 pub mod error;
 pub mod modern;
+#[cfg(any(target_os = "linux", windows))]
+mod private_file_layer;
 pub mod rotation;
 pub mod server;
 pub mod signing;

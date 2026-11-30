@@ -185,22 +185,23 @@ impl NativeTools for TimeRecordingNative {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 struct DurableTestSandbox(std::path::PathBuf);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl Drop for DurableTestSandbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn durable_test_store() -> (
     DurableTestSandbox,
     Arc<crate::server::durable_admission::SharedDurableNonceStore>,
 ) {
     use crate::server::durable_store::{DurableNonceStore, DurableStoreOptions};
+    #[cfg(unix)]
     use std::os::unix::fs::DirBuilderExt;
 
     let mut random = [0u8; 16];
@@ -209,10 +210,13 @@ fn durable_test_store() -> (
         "jack-rust-verify-window-{}",
         encode_b64url(&random)
     ));
+    #[cfg(unix)]
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&directory)
         .expect("create private test directory");
+    #[cfg(windows)]
+    std::fs::create_dir(&directory).expect("create test directory");
     let path = directory.join("nonce-store");
     let options = DurableStoreOptions::new("verify-window-test", 30);
     let init_clock: Box<dyn FnMut() -> i64 + Send> = Box::new(|| 100);

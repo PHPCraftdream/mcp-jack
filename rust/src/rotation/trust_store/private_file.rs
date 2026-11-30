@@ -1,12 +1,10 @@
 use super::{invalid, RotationError, MAX_TRUST_SNAPSHOT_BYTES};
 use crate::encoding::encode_b64url;
-use rustix::fs::{self, AtFlags, Mode, OFlags};
-use std::ffi::OsString;
+use crate::private_file_layer::{self, FileCheckError, FileKind, Parent, ReadError};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 fn unavailable() -> RotationError {
     invalid("rotation_state_unavailable")
@@ -24,102 +22,23 @@ fn random<const N: usize>() -> Result<String, RotationError> {
     Ok(encode_b64url(&bytes))
 }
 
-fn directory(path: &Path) -> Result<File, RotationError> {
-    let uid = rustix::process::geteuid().as_raw();
-    if uid != rustix::process::getuid().as_raw()
-        || !path.is_absolute()
-        || path.as_os_str().as_bytes().len() > 4096
-    {
-        return Err(unavailable());
-    }
-    let mut normalized = PathBuf::from("/");
-    let mut current = File::from(
-        fs::open(
-            "/",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| unavailable())?,
-    );
-    let validate = |file: &File, parent: bool| -> Result<(), RotationError> {
-        let metadata = file.metadata().map_err(|_| unavailable())?;
-        let mode = metadata.mode();
-        if !metadata.is_dir()
-            || (metadata.uid() != uid && metadata.uid() != 0)
-            || (mode & 0o022 != 0 && !(metadata.uid() == 0 && mode & 0o1000 != 0))
-            || (parent && (metadata.uid() != uid || mode & 0o7777 != 0o700))
-        {
-            return Err(unavailable());
-        }
-        Ok(())
-    };
-    validate(&current, false)?;
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(name) => {
-                current = File::from(
-                    fs::openat(
-                        &current,
-                        name,
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    )
-                    .map_err(|_| unavailable())?,
-                );
-                validate(&current, false)?;
-                normalized.push(name);
-            }
-            _ => return Err(unavailable()),
-        }
-    }
-    if normalized.as_os_str().as_bytes() != path.as_os_str().as_bytes() {
-        return Err(unavailable());
-    }
-    validate(&current, true)?;
-    let kind = fs::fstatfs(&current).map_err(|_| unavailable())?.f_type;
-    if ![0xef53, 0x58465342, 0x9123683e].contains(&(i128::from(kind) & 0xffff_ffff)) {
-        return Err(unavailable());
-    }
-    Ok(current)
+fn directory(path: &Path) -> Result<Parent, RotationError> {
+    private_file_layer::directory(path, FileKind::Rotation).map_err(|_| unavailable())
 }
 
 fn size(file: &File, maximum: usize) -> Result<usize, RotationError> {
-    let metadata = file.metadata().map_err(|_| unavailable())?;
-    if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.nlink() != 1
-        || metadata.len() == 0
-        || metadata.len() > u64::try_from(maximum).map_err(|_| unavailable())?
-    {
-        return Err(unavailable());
-    }
-    usize::try_from(metadata.len()).map_err(|_| unavailable())
+    private_file_layer::file_size(file, maximum, 1, FileKind::Rotation)
+        .map_err(|error| match error {
+            FileCheckError::Io | FileCheckError::Invalid => unavailable(),
+        })
 }
 
-fn read_at(
-    parent: &File,
-    name: &std::ffi::OsStr,
-    maximum: usize,
-) -> Result<Vec<u8>, RotationError> {
-    let mut file = File::from(
-        fs::openat(
-            parent,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| unavailable())?,
-    );
-    let length = size(&file, maximum)?;
-    let mut bytes = vec![0; length];
-    file.read_exact(&mut bytes).map_err(|_| unavailable())?;
-    let mut extra = [0];
-    if file.read(&mut extra).map_err(|_| unavailable())? != 0 || size(&file, maximum)? != length {
-        return Err(unavailable());
-    }
-    Ok(bytes)
+fn read_at(parent: &Parent, name: &OsStr, maximum: usize) -> Result<Vec<u8>, RotationError> {
+    private_file_layer::read_file(parent, name, maximum, 1, FileKind::Rotation, true).map_err(
+        |error| match error {
+            ReadError::Io | ReadError::Invalid => unavailable(),
+        },
+    )
 }
 
 fn write_file(mut file: File, bytes: &[u8]) -> Result<(), RotationError> {
@@ -132,7 +51,7 @@ fn write_file(mut file: File, bytes: &[u8]) -> Result<(), RotationError> {
 
 /// Internal lifetime owner; Drop does not remove the marker and does not confirm clean state.
 pub(in crate::rotation) struct FileOwner {
-    parent: File,
+    parent: Parent,
     parent_path: PathBuf,
     name: OsString,
     marker_name: OsString,
@@ -147,22 +66,17 @@ impl FileOwner {
         let name = path.file_name().ok_or_else(unavailable)?.to_os_string();
         let mut canonical = parent_path.clone();
         canonical.push(&name);
-        if canonical.as_os_str().as_bytes() != path.as_os_str().as_bytes() {
+        if !private_file_layer::normalized_path(path) || canonical.as_os_str() != path.as_os_str() {
             return Err(unavailable());
         }
         let parent = directory(&parent_path)?;
         let mut marker_name = name.clone();
         marker_name.push(".owner");
         let marker = format!("mcp-jack/rotation-owner/v1\n{}\n", random::<32>()?).into_bytes();
-        let file = fs::openat(
-            &parent,
-            marker_name.as_os_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .map_err(|_| unavailable())?;
-        write_file(File::from(file), &marker)?;
-        parent.sync_all().map_err(|_| unknown())?;
+        let file = private_file_layer::create_new(&parent, marker_name.as_os_str())
+            .map_err(|_| unavailable())?;
+        write_file(file, &marker)?;
+        private_file_layer::sync_parent(&parent).map_err(|_| unknown())?;
         Ok(Self {
             parent,
             parent_path,
@@ -180,20 +94,15 @@ impl FileOwner {
     ) -> Result<Self, RotationError> {
         Self::bounded(bytes)?;
         let mut owner = Self::acquire(path)?;
-        let file = match fs::openat(
-            &owner.parent,
-            owner.name.as_os_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        ) {
+        let file = match private_file_layer::create_new(&owner.parent, owner.name.as_os_str()) {
             Ok(file) => file,
             Err(_) => {
                 let _ = owner.close();
                 return Err(unavailable());
             }
         };
-        if write_file(File::from(file), bytes)
-            .and_then(|()| owner.parent.sync_all().map_err(|_| unknown()))
+        if write_file(file, bytes)
+            .and_then(|()| private_file_layer::sync_parent(&owner.parent).map_err(|_| unknown()))
             .is_err()
         {
             owner.fence();
@@ -223,11 +132,8 @@ impl FileOwner {
             return Err(unavailable());
         }
         let result = (|| {
-            let current = directory(&self.parent_path)?;
-            let left = current.metadata().map_err(|_| unavailable())?;
-            let right = self.parent.metadata().map_err(|_| unavailable())?;
-            if left.dev() != right.dev()
-                || left.ino() != right.ino()
+            if !private_file_layer::same_parent(&self.parent, &self.parent_path, FileKind::Rotation)
+                .map_err(|_| unavailable())?
                 || read_at(&self.parent, &self.marker_name, 128)? != self.marker
             {
                 return Err(unavailable());
@@ -258,28 +164,27 @@ impl FileOwner {
             return Err(invalid("rotation_state_changed"));
         }
         let temporary = OsString::from(format!(".mcp-jack-{}.tmp", random::<16>()?));
-        let result = (|| {
-            let file = fs::openat(
-                &self.parent,
-                temporary.as_os_str(),
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(|_| unknown())?;
-            write_file(File::from(file), desired)?;
+        let result: Result<(), RotationError> = (|| {
+            let file = private_file_layer::create_new(&self.parent, temporary.as_os_str())
+                .map_err(|_| unknown())?;
+            write_file(file, desired)?;
             self.ensure()?;
-            #[cfg(test)]
+            #[cfg(all(test, any(target_os = "linux", windows)))]
             super::store_tests::crash_boundary("before-rename");
-            fs::renameat(
-                &self.parent,
-                temporary.as_os_str(),
-                &self.parent,
-                self.name.as_os_str(),
-            )
-            .map_err(|_| unknown())?;
-            #[cfg(test)]
+            private_file_layer::replace(&self.parent, temporary.as_os_str(), self.name.as_os_str())
+                .map_err(|_| unknown())?;
+            #[cfg(all(test, any(target_os = "linux", windows)))]
             super::store_tests::crash_boundary("after-rename");
-            self.parent.sync_all().map_err(|_| unknown())
+            #[cfg(windows)]
+            {
+                // On Windows the file is written and sync_all'd before same-directory rename.
+                // The test verifies new bytes after successful return; directory sync is skipped,
+                // and crash/power-loss persistence of the directory-entry replacement is not
+                // established here.
+                Ok(())
+            }
+            #[cfg(not(windows))]
+            private_file_layer::sync_parent(&self.parent).map_err(|_| unknown())
         })();
         if result.is_err() {
             self.fenced = true;
@@ -297,8 +202,8 @@ impl FileOwner {
             return Ok(());
         }
         self.ensure()?;
-        if fs::unlinkat(&self.parent, self.marker_name.as_os_str(), AtFlags::empty()).is_err()
-            || self.parent.sync_all().is_err()
+        if private_file_layer::remove(&self.parent, &self.marker_name).is_err()
+            || private_file_layer::sync_parent(&self.parent).is_err()
         {
             self.fenced = true;
             return Err(unknown());
