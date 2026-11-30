@@ -346,7 +346,7 @@ func setupCapacityFixture(t *testing.T, count int) fixture {
 	copy(checkpoint.PublicKey[:], keys[0].PublicKey())
 	now := &atomic.Int64{}
 	now.Store(1000)
-	directory := t.TempDir()
+	directory := privateDirectory(t)
 	options := durable.ServerOptions{TrustOptions: durable.TrustOptions{Binding: rotation.Binding{Endpoint: "https://public.invalid/mcp", Audience: "provider-test"}, Window: 30, Checkpoint: checkpoint, Now: now.Load}, AnchorReference: "anchor"}
 	path := filepath.Join(directory, "server.db")
 	if err := durable.InitializeServerUnused(path, options); err != nil {

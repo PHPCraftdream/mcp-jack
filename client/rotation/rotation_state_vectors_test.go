@@ -52,6 +52,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -326,7 +327,7 @@ func newVectorStore(t *testing.T, fc clientCase, harness *vectorHarness) *vector
 	if harness.byID[vectorSeedAnchorCase].ID == "" {
 		t.Fatalf("seed case %s missing from fixture", vectorSeedAnchorCase)
 	}
-	directory := t.TempDir()
+	directory := privateDirectory(t)
 	var anchorPublic [32]byte
 	decoded, err := jack.DecodeBase64URLFixed(fc.Input.Snapshot.Anchor.PublicKey, 32)
 	if err != nil {
@@ -748,4 +749,22 @@ func TestCandidateRotationStateVectors(t *testing.T) {
 		}
 	}
 	t.Logf("VECTOR-SUMMARY corpus=rotation-state sdk=go component=client pass=%d excluded=%d deviation=%d", summaryPass, summaryExcluded, summaryDeviation)
+}
+
+// privateDirectory returns a fresh temporary directory. The Linux private-file profile needs a
+// resolved path with mode 0700; Windows enforces no privacy and takes the directory as is.
+func privateDirectory(t *testing.T) string {
+	t.Helper()
+	directory := t.TempDir()
+	if runtime.GOOS != "linux" {
+		return directory
+	}
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(resolved, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }
