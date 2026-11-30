@@ -1,6 +1,6 @@
 # Windows SDK audit
 
-Status: audit result and work plan, 2026-11-29. Owner decision: the repository ships SDKs, not binaries, and every part of the client and the server in Go, Rust and TypeScript must work on Windows. The `jack` CLI, its bridge and its gateway are out of this scope and keep failing closed on Windows. Second owner decision: the SDK does not enforce file privacy on Windows; whoever runs the server runs it under a dedicated user, in a directory only that user can use. `windows-storage-contract.md` (owner-only DACLs, by-handle checks) and `windows-stdio-contract.md` (bridge stdio) are superseded by that decision and kept as background only; native Windows behavior stays UNVERIFIED until native tests pass.
+Status: audit result, work plan and outcome (section 6), 2026-11-29 to 2026-11-30. Owner decision: the repository ships SDKs, not binaries, and every part of the client and the server in Go, Rust and TypeScript must work on Windows. The `jack` CLI, its bridge and its gateway are out of this scope and keep failing closed on Windows. Second owner decision: the SDK does not enforce file privacy on Windows; whoever runs the server runs it under a dedicated user, in a directory only that user can use. `windows-storage-contract.md` (owner-only DACLs, by-handle checks) and `windows-stdio-contract.md` (bridge stdio) are superseded by that decision and kept as background only; native Windows behavior stays UNVERIFIED until native tests pass.
 
 ## 1. Method
 
@@ -49,3 +49,41 @@ Windows gets the same correctness as Linux, not the same privacy enforcement. Th
 2. No new dependency in any language. The questions about `windows-sys`, hand-written FFI, `icacls` and a native addon are closed.
 3. Hardening can be added later as a separate layer without changing store formats, if a consumer asks for it.
 4. Durability differs from Linux where Windows has no directory flush; each language states what its replace guarantees.
+
+## 6. Outcome
+
+The plan was carried out (2026-11-30). Sections 2 and 3 describe the state before the work; this section describes the state after it.
+
+| Run on the Windows host | Before | After |
+| --- | --- | --- |
+| `go test ./...` | 58 of 59 packages ok, one load-sensitive failure | all packages ok |
+| `npm test` | 620 pass, 111 skipped | 745 pass, 4 skipped |
+| `cargo test --locked --all-features` | 972 pass | 1119 pass |
+
+The `windows-latest` jobs of the Go, Rust and TypeScript CI matrices run the same tests; every pull request that carried the work merged only with all checks green.
+
+| Part | Go | Rust | TypeScript |
+| --- | --- | --- | --- |
+| Durable nonce store (restart replay protection) | works | works | works |
+| Rotation, server side (provider, store, `jack.server.key` tool) | works | works | works |
+| Rotation, client side (trust store, controller, HTTP) | works | works | works |
+| Shared vectors for these parts | run on Windows | run on Windows | run on Windows |
+
+What stays Linux-only on purpose: the tests of the privacy rules (owner, mode bits, ancestors, `O_NOFOLLOW`, filesystem allow-list) and the Linux fault injection (read-only directories, FIFO fixtures). The `jack` CLI, bridge and gateway still fail closed on Windows.
+
+The 4 TypeScript skips, as read from the skip conditions: three tests of the unsupported-platform refusal (they run only where the platform stays unsupported, such as macOS) and the test of the final-component symlink refusal, which skips when the host cannot create a symlink (Developer Mode or the symlink privilege is missing). The Go symlink tests skip for the same reason. The two Rust symlink tests on Windows create the link without a skip, so on a host without that privilege they fail instead of skipping; this is a known gap, tracked as a follow-up.
+
+Behavior that differs from Linux and is documented in `docs/operations.md`:
+
+1. The SDK does not check or set who can read or write the store directory; the operator runs the server under a dedicated user and protects the directory.
+2. There is no directory flush on Windows, so the directory entry of the last rename may not survive a power loss; the file contents are flushed before the rename in all three languages.
+3. Rust cannot verify the identity of the directory object on stable Rust, so a replaced parent directory is caught by the owner marker only.
+4. Refusal of a symbolic-link final component is best effort: it applies where the platform reports one.
+5. In Go, replacing a file while another handle to it is open failed with access denied on the host, so the Windows layer uses `MoveFileEx` with replace, and the production stores write in place through bbolt instead of replacing the file.
+
+UNVERIFIED (no passing test or read documentation backs it):
+
+1. Durability after a power loss on Windows: no test can cut power; only the weaker guarantee above is claimed.
+2. Behavior on network shares and on filesystems other than NTFS.
+3. Behavior with an antivirus or backup agent holding a handle open during a replace.
+4. Refusal of junctions and other reparse points: the tests cover only symbolic links that the platform reports, and only where the host can create them.
