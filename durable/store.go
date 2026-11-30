@@ -1,6 +1,7 @@
 // Package durable contains transactional nonce and rotation stores with a
-// single lifetime owner. The file stores support Linux and Windows and fail
-// closed on other platforms.
+// single lifetime owner. Linux applies strict privacy checks; Windows does not
+// sync directories; other Go targets leave privacy to the operator and use
+// best-effort directory sync.
 //
 // Linux: current-UID owner, 0700 directory, 0600 files, ext4/XFS/Btrfs only,
 // O_NOFOLLOW, directory sync. Windows: no privacy or ACL checks (the operator

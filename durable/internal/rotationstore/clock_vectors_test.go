@@ -1,5 +1,3 @@
-//go:build linux || windows
-
 package rotationstore
 
 // Candidate rotation-state-vector conformance driver for the clock event

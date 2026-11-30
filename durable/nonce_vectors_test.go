@@ -1,5 +1,3 @@
-//go:build linux || windows
-
 package durable
 
 // Candidate nonce-vector conformance driver. It loads

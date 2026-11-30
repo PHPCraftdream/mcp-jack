@@ -1,5 +1,3 @@
-//go:build linux || windows
-
 package rotationserver
 
 // Test-only accessors (the export_test.go pattern).

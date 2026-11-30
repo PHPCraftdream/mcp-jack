@@ -1,6 +1,6 @@
 // Package rotationserver binds the durable server ring store to the explicit
-// ResponseKeys profile. The file-backed store supports Linux and Windows and
-// fails closed on other platforms; platform guarantees: docs/operations.md.
+// ResponseKeys profile. The portable file-backed store leaves privacy to the
+// operator; platform guarantees: docs/operations.md.
 package rotationserver
 
 import (

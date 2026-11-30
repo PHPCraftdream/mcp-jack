@@ -1,5 +1,3 @@
-//go:build linux || windows
-
 package rotationclient
 
 // Candidate rotation state-vector conformance driver. It loads
@@ -751,8 +749,8 @@ func TestCandidateRotationStateVectors(t *testing.T) {
 	t.Logf("VECTOR-SUMMARY corpus=rotation-state sdk=go component=client pass=%d excluded=%d deviation=%d", summaryPass, summaryExcluded, summaryDeviation)
 }
 
-// privateDirectory returns a fresh temporary directory. The Linux private-file profile needs a
-// resolved path with mode 0700; Windows enforces no privacy and takes the directory as is.
+// privateDirectory returns a fresh temporary directory. Linux enforces its
+// private-file profile; other targets use the temporary directory directly.
 func privateDirectory(t *testing.T) string {
 	t.Helper()
 	directory := t.TempDir()

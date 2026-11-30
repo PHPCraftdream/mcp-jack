@@ -7,6 +7,7 @@
 // The SDK is in subpackages: server, client, and spec conformance fixtures.
 // The root package contains only module documentation.
 //
-// The durable nonce and rotation file stores support Linux and Windows; their
-// file backend fails closed on macOS and other unsupported platforms.
+// The durable nonce and rotation file stores are available on Linux, Windows,
+// and other Go targets. Linux enforces its strict privacy profile; Windows and
+// other targets leave privacy to the operator.
 package jack
