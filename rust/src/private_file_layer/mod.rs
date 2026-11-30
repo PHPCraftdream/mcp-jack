@@ -312,14 +312,15 @@ mod tests {
             let target = sandbox.0.join("target");
             fs::write(&target, b"target-bytes").unwrap();
             if let Err(error) = symlink(&target, &destination) {
-                eprintln!(
-                    "SKIP: this host cannot create a symlink for final-component checks: {error}"
-                );
-                assert!(
-                    !cfg!(target_os = "macos"),
-                    "macOS CI requires symlink creation for this test: {error}"
-                );
-                return;
+                #[cfg(target_os = "macos")]
+                panic!("macOS CI requires symlink creation for this test: {error}");
+                #[cfg(not(target_os = "macos"))]
+                {
+                    eprintln!(
+                        "SKIP: this host cannot create a symlink for final-component checks: {error}"
+                    );
+                    return;
+                }
             }
 
             let temporary = std::ffi::OsStr::new("temporary");
