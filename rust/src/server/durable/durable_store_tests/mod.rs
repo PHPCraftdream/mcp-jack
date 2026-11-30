@@ -1,6 +1,6 @@
-//! Linux-gated tests for the durable nonce store: strict loading, intent and
-//! final transactions, the high-water latch, tombstones, capacity limits,
-//! bounded purge work, recovery inspect/reconcile, and owner exclusivity.
+//! Shared durable nonce admission behavior tests (Linux and Windows).
+//! They cover strict loading, intent and final transactions, the high-water latch, tombstones,
+//! capacity limits, bounded purge work, recovery inspect/reconcile, and owner exclusivity.
 //! All clocks are injected; no real time is read.
 
 use crate::encoding::{decode_b64url, encode_b64url};
@@ -13,6 +13,7 @@ use crate::server::durable_recovery::{inspect_recovery, reconcile_unknown};
 use crate::server::durable_store::{DurableAdmission, DurableNonceStore, DurableStoreOptions};
 use std::cell::RefCell;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -77,7 +78,10 @@ impl Sandbox {
             "jack-rust-durable-nonce-{}",
             encode_b64url(&random)
         ));
+        #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        #[cfg(windows)]
+        fs::create_dir(&path).unwrap();
         Self(path)
     }
 

@@ -9,9 +9,10 @@
 //! forwarded application answers are signed while consumed replays are not,
 //! and that a late final gate discards a computed signature instead of
 //! emitting it (Go: writeAuthorized refuse path).
-#![cfg(all(target_os = "linux", feature = "http"))]
+#![cfg(all(any(target_os = "linux", windows), feature = "http"))]
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -82,7 +83,9 @@ impl TempDirGuard {
                 UNIQUE.fetch_add(1, Ordering::SeqCst)
             ));
         fs::create_dir_all(&dir).expect("create temp dir");
-        // The rotation store requires EXACTLY 0700 on the parent directory.
+        // POSIX privacy mode is tested by Linux's private-file profile; Windows
+        // store behavior is covered by the shared Windows store tests.
+        #[cfg(unix)]
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
             .expect("restrict temp dir to owner-only");
         TempDirGuard(dir)

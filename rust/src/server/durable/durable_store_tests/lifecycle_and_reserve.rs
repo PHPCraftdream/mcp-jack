@@ -13,13 +13,19 @@ fn owner_exclusivity_clean_close_and_reopen() {
     assert!(!path.with_file_name("nonce-store.owner").exists());
     DurableNonceStore::initialize_unused(&path, &options(), clock(&[100])).unwrap();
     // Existing store data is not replaced (Go: durable/store.go:109-123; spec §2).
+    let initialized_bytes = sandbox.bytes();
     assert!(matches!(
         DurableNonceStore::initialize_unused(&path, &options(), clock(&[100])),
         Err(DurableStoreError::Unavailable)
     ));
+    assert_eq!(
+        sandbox.bytes(),
+        initialized_bytes,
+        "existing bytes preserved"
+    );
     assert_eq!(owner_generation(&sandbox), 1);
     let store = DurableNonceStore::open(&path, &options(), clock(&[100])).unwrap();
-    // The held lifetime-owner marker refuses a second owner (Go: durable/store.go:167-170; spec §2).
+    // A second independently constructed store instance is fenced by the first lease.
     assert!(matches!(
         DurableNonceStore::open(&path, &options(), clock(&[100])),
         Err(DurableStoreError::Unavailable)
@@ -32,6 +38,36 @@ fn owner_exclusivity_clean_close_and_reopen() {
     let reopened = DurableNonceStore::open(&path, &options(), clock(&[100])).unwrap();
     assert_eq!(owner_generation(&sandbox), 3);
     reopened.close().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn owner_is_fenced_after_parent_directory_is_replaced() {
+    let sandbox = Sandbox::new();
+    let parent = sandbox.0.join("parent");
+    fs::create_dir(&parent).unwrap();
+    let path = parent.join("nonce-store");
+    DurableNonceStore::initialize_unused(&path, &options(), clock(&[100])).unwrap();
+    let store = DurableNonceStore::open(&path, &options(), clock(&[100])).unwrap();
+
+    // Directory-object identity is UNVERIFIED: the std volume/file identity
+    // getters are behind unstable `windows_by_handle`. The safe std backend
+    // uses the owner marker to fence replacement directories, not identity proof.
+    let moved = sandbox.0.join("parent-moved");
+    fs::rename(&parent, &moved).unwrap();
+    fs::create_dir(&parent).unwrap();
+    let error = store
+        .reserve(&admission(&b64(1, 32), &b64(2, 16), 100))
+        .unwrap_err();
+    assert_eq!(error.status, 503);
+    assert_eq!(error.code, "durability_unavailable");
+
+    fs::remove_dir(&parent).unwrap();
+    fs::rename(&moved, &parent).unwrap();
+    assert!(matches!(
+        store.close(),
+        Err(DurableStoreError::RecoveryRequired)
+    ));
 }
 
 #[test]

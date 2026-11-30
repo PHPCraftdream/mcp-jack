@@ -25,7 +25,7 @@ impl Drop for ServingLease {
     }
 }
 
-/// Private Linux server ring store: exclusive owner, an independent monotone ClockGuard, exact
+/// Cross-platform private server ring store: exclusive owner, an independent monotone ClockGuard, exact
 /// whole-ring CAS of one fixed-P publication. Callback and synchronous I/O must complete in bounded time.
 /// Does not select a signer, does not authorize responses, and does not recover dirty/unknown state; Drop
 /// keeps the dirty epoch/marker, only explicit close confirms a clean state.

@@ -751,14 +751,17 @@ fn server_key_pages_serve_generated_rings_exactly_and_refuse_wrong_cursors() {
     assert!(second_page.complete, "seed {SEED:#x} second page complete");
 }
 
-// Store tests are Linux-only: RotationServerStore is available only there.
-// All imports are inside the module so the windows build sees no unused use.
-#[cfg(target_os = "linux")]
+// Store behavior tests run on Linux and Windows; only Linux requires the private-file
+// mode profile, while the Windows fixture has no Unix mode requirement.
+#[cfg(any(target_os = "linux", windows))]
 mod linux_store {
     use super::{anchor, corpus, SplitMix64, SEED};
     use mcp_jack::rotation::{OwnedBinding, RotationServerStore, RotationServerStoreOptions};
     use std::fs;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::DirBuilderExt;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
 
     struct Sandbox(PathBuf);
@@ -769,16 +772,15 @@ mod linux_store {
         }
     }
 
-    // The store file must have mode 0600 and live in a 0700 directory:
-    // private_file::directory checks both before reading.
+    // Linux private-file fixtures use the 0600-file/0700-directory mode profile;
+    // Windows fixtures have no Unix mode requirement.
     fn write_file(path: &Path, bytes: &[u8]) {
         use std::io::Write;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .expect("sandbox file");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(target_os = "linux")]
+        options.mode(0o600);
+        let mut file = options.open(path).expect("sandbox file");
         file.write_all(bytes).expect("sandbox write");
     }
 
@@ -800,10 +802,13 @@ mod linux_store {
             std::process::id(),
             line!()
         ));
+        #[cfg(unix)]
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
             .expect("sandbox dir");
+        #[cfg(windows)]
+        fs::create_dir(&dir).expect("sandbox dir");
         let sandbox = Sandbox(dir);
 
         let path = sandbox.0.join("ring");

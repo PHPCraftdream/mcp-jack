@@ -1,11 +1,12 @@
 //! Strict version-1 on-disk format for the durable authenticated nonce store
 //! (Go: durable/metadata.go, record.go, layout.go).
 //!
-//! On-disk design: one whole-file snapshot, atomically replaced per
-//! transaction with a temp file + fsync + rename + directory fsync, exactly
-//! like the rotation stores. Every load enforces the exact version-1 schema
-//! and every reject rule of spec section 3; nothing is truncated, repaired,
-//! or evicted.
+//! On-disk design: on Linux, one whole-file snapshot is atomically replaced per transaction with
+//! a temp file, synced, renamed, and directory-synced. On Windows, the file is written and sync_all'd
+//! before same-directory rename, and a test verifies new bytes after successful return. Directory
+//! sync is skipped; crash/power-loss persistence of the directory-entry replacement is not established
+//! here. Every load enforces the exact version-1 schema and every reject rule of spec section 3;
+//! nothing is truncated, repaired, or evicted.
 
 use crate::encoding::{decode_b64url_fixed, encode_b64url};
 use sha2::{Digest, Sha256};
@@ -738,7 +739,7 @@ pub(crate) fn decode_state(bytes: &[u8]) -> Result<DurableState, DurableStoreErr
     Ok(state)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use super::*;
     use crate::encoding::{decode_b64url, encode_b64url};

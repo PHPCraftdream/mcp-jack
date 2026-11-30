@@ -381,8 +381,10 @@ fn vector_trust_callback_unknown_fences() {
     seed_ord1(&sandbox.file(), &options, &vectors, 173_769);
     let clock = SharedClock::at(173_800);
     let mut store = open_trust(&sandbox.file(), &options, &clock);
-    fs::set_permissions(&sandbox.0, fs::Permissions::from_mode(0o500))
-        .expect("chmod sandbox read-only");
+    let original_marker = fs::read(sandbox.0.join("trust.owner")).expect("read owner marker");
+    // A foreign marker makes the pre-rename owner revalidation fail on all platforms.
+    fs::write(sandbox.0.join("trust.owner"), b"foreign owner marker")
+        .expect("replace owner marker");
     // The unknown CAS outcome can surface from the CAS itself (accept_refresh)
     // or from the fenced advance inside RotationController::new; both are the
     // same rotation_state_unknown the fixture expects.
@@ -403,9 +405,8 @@ fn vector_trust_callback_unknown_fences() {
         "{}: fixture expects the unknown outcome",
         case.id
     );
-    // Restore the sandbox before any close/reopen attempt.
-    fs::set_permissions(&sandbox.0, fs::Permissions::from_mode(0o700))
-        .expect("restore sandbox permissions");
+    // Restore the actual owner marker after the injected foreign-marker failure.
+    fs::write(sandbox.0.join("trust.owner"), original_marker).expect("restore owner marker");
     assert_eq!(case.expect.fenced, Some(true), "{}: model fences", case.id);
     drop(store);
     // fenced:true => a reopen is refused (the bundle stays dirty on disk).

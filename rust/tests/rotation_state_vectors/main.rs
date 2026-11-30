@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 //! Conformance runner for spec/fixtures/candidate/rotation-state-vectors.json
 //! (format "mcp-jack-candidate-rotation-state-v1", docs/cross-language-conformance.md G2).
@@ -22,7 +22,10 @@ use serde::Deserialize;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::rc::Rc;
@@ -327,10 +330,13 @@ impl Sandbox {
             process::id(),
             encode_b64url(&random)
         ));
+        #[cfg(unix)]
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
             .expect("sandbox dir");
+        #[cfg(windows)]
+        fs::create_dir(&path).expect("sandbox dir");
         Self(path)
     }
 
@@ -341,8 +347,8 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        // A deviation test may have left the directory read-only.
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        // The test's injected unknown outcome may replace the owner marker, not
+        // alter directory permissions, so ordinary cleanup remains possible.
         let _ = fs::remove_dir_all(&self.0);
     }
 }

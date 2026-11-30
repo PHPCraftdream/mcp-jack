@@ -9,7 +9,7 @@ use super::{
 use crate::encoding::{body_hash, encode_b64url};
 use std::path::Path;
 
-/// Private Linux profile; callback and synchronous I/O must complete in bounded time.
+/// Private cross-platform rotation trust store; callback and synchronous I/O must complete in bounded time.
 /// Drop keeps the dirty epoch/marker; only explicit close confirms a clean state.
 pub struct RotationTrustStore<C: FnMut() -> Result<u64, RotationError>> {
     file: FileOwner,

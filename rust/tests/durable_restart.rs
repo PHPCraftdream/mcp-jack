@@ -2,9 +2,10 @@
 //! reopen after a simulated crash between the intent and the final
 //! transaction, replay refusal after restart, and fail-closed clock step-back
 //! after a purge. All clocks are injected; no real time is read.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -40,7 +41,10 @@ impl Sandbox {
             "jack-rust-nonce-restart-{}",
             encode_b64url(&random)
         ));
+        #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        #[cfg(windows)]
+        fs::create_dir(&path).unwrap();
         Self(path)
     }
 
@@ -51,11 +55,13 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = fs::set_permissions(&self.0, dir_permissions(0o700));
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(unix)]
 fn dir_permissions(mode: u32) -> fs::Permissions {
     use std::os::unix::fs::PermissionsExt;
     fs::Permissions::from_mode(mode)
@@ -212,11 +218,16 @@ fn crash_between_intent_and_final_never_reopens() {
     let clock = ScriptedClock::new(&[100, 100, 100, 100, 100, 100]);
     // Fault the final transaction persist at the fourth sample (open, verify
     // entry, store entry, intent, FINAL): the intent transaction is committed,
-    // the final one never reaches the disk.
-    clock.arm_fault(
-        4,
-        Box::new(move || fs::set_permissions(&dir, dir_permissions(0o500)).unwrap()),
-    );
+    // the final one never reaches the disk. Linux makes the directory read-only
+    // so the replace fails; Windows has no such permission model here, so the
+    // owner marker is removed and the owner's pre-rename revalidation fails.
+    #[cfg(unix)]
+    let fault: Box<dyn FnMut() + Send> =
+        Box::new(move || fs::set_permissions(&dir, dir_permissions(0o500)).unwrap());
+    #[cfg(windows)]
+    let fault: Box<dyn FnMut() + Send> =
+        Box::new(move || fs::remove_file(dir.join("nonce-store.owner")).unwrap());
+    clock.arm_fault(4, fault);
     DurableNonceStore::initialize_unused(&path, &options(), ScriptedClock::new(&[100]).boxed())
         .unwrap();
     let store = Arc::new(DurableNonceStore::open(&path, &options(), clock.boxed()).unwrap());
@@ -226,6 +237,7 @@ fn crash_between_intent_and_final_never_reopens() {
     assert_eq!(result.http_status, 503);
     assert_eq!(result.code, "durability_unavailable");
     assert!(!result.accepted && !result.nonce_recorded, "never dispatch");
+    #[cfg(unix)]
     let _ = fs::set_permissions(&sandbox.0, dir_permissions(0o700));
     assert!(
         matches!(store.close(), Err(DurableStoreError::RecoveryRequired)),
