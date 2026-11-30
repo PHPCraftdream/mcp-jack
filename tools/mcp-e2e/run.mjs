@@ -15,7 +15,7 @@
 //
 //   node tools/mcp-e2e/run.mjs [--clients go,ts,rust] [--servers go,ts,rust] [--list] [--keep]
 //       [--allow-skip-ts-server]
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LANGS, PINS, TOLERANCES, USAGE, tracked, fail } from './lib/config.mjs';
@@ -66,6 +66,32 @@ function printSummary(records, allowSkipTsServer) {
   for (const r of records) {
     if (!r.tamper) continue;
     process.stdout.write(`TAMPER ${r.name}: ${r.result}\n`);
+  }
+}
+
+// Per-cell table for the CI run page, so a skipped pair is visible without opening the log.
+// Best effort: a write failure never changes the exit code.
+function writeStepSummary(records, allowSkipTsServer) {
+  const target = process.env.GITHUB_STEP_SUMMARY;
+  if (!target) return;
+  const count = (result) => records.filter((r) => r.result === result).length;
+  const cell = (text) => String(text).replace(/\s+/g, ' ').replace(/\|/g, '/').slice(0, 200);
+  const lines = [
+    '### Official MCP SDK end-to-end cells',
+    '',
+    `executed ${count('PASS') + count('FAIL')} of ${records.length}: passed ${count('PASS')}, failed ${count('FAIL')}, skipped ${count('SKIP')}${count('SKIP') > 0 && allowSkipTsServer ? ' (named skip via --allow-skip-ts-server)' : ''}`,
+    '',
+    '| Cell | Result | Note |',
+    '| --- | --- | --- |',
+  ];
+  for (const r of records) {
+    const note = r.result === 'SKIP' ? (r.details.find((line) => line.startsWith('INFO SKIP'))?.slice('INFO '.length) ?? '') : '';
+    lines.push(`| ${cell(r.name)} | ${r.result} | ${cell(note)} |`);
+  }
+  try {
+    appendFileSync(target, `${lines.join('\n')}\n`);
+  } catch (e) {
+    process.stderr.write(`tools/mcp-e2e/run.mjs: step summary not written: ${(e && e.message) ? e.message : String(e)}\n`);
   }
 }
 
@@ -120,6 +146,7 @@ async function main() {
   }
 
   printSummary(records, cli.allowSkipTsServer);
+  writeStepSummary(records, cli.allowSkipTsServer);
   const failed = records.filter((r) => r.result === 'FAIL').length;
   for (const child of tracked) {
     try {

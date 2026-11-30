@@ -71,6 +71,12 @@ cell is listed by name (`SKIP <client>-client x ts-server`) in the summary.
 Nothing else may be skipped — artifact unavailability or any failure on a
 non-TS-server cell FAILS with or without the flag.
 
+When `GITHUB_STEP_SUMMARY` is set (GitHub Actions), the driver also appends a
+per-cell table (cell, PASS/SKIP/FAIL, skip reason) and the count of executed
+cells to the run summary page, so skipped pairs are visible without opening the
+log. A failed write only prints a warning to stderr; it never changes the exit
+code.
+
 ## What is asserted per cell
 
 - Hop captures between bridge and gateway (capture proxy): method, status, media type, body.
