@@ -169,11 +169,11 @@ impl FileOwner {
                 .map_err(|_| unknown())?;
             write_file(file, desired)?;
             self.ensure()?;
-            #[cfg(all(test, any(target_os = "linux", windows)))]
+            #[cfg(test)]
             super::store_tests::crash_boundary("before-rename");
             private_file_layer::replace(&self.parent, temporary.as_os_str(), self.name.as_os_str())
                 .map_err(|_| unknown())?;
-            #[cfg(all(test, any(target_os = "linux", windows)))]
+            #[cfg(test)]
             super::store_tests::crash_boundary("after-rename");
             #[cfg(windows)]
             {

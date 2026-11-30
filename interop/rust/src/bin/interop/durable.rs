@@ -1,5 +1,5 @@
-//! Durable nonce store helpers for interop-server (linux-only; the durable
-//! modules of the SDK are `#[cfg(target_os = "linux")]`). All functions are
+//! Durable nonce store helpers for interop-server. Durable storage is portable; the SDK
+//! applies Linux privacy checks and the portable file profile elsewhere. All functions are
 //! synchronous: store open/initialize is plain file I/O, no await needed.
 
 use std::path::{Path, PathBuf};

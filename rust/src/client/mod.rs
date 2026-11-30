@@ -20,7 +20,7 @@ pub use network::http_transport;
 pub use network::url;
 pub use request_signing::{auth, signer};
 pub use rotation::rotation_auth;
-#[cfg(all(any(target_os = "linux", windows), feature = "client-http"))]
+#[cfg(feature = "client-http")]
 pub use rotation::rotation_http;
 
 pub use auth::{random_nonce, sign_request, SignedRequest, NONCE_SIZE};
@@ -36,7 +36,7 @@ pub use modern::{
 };
 pub use profile::{load_profile, save_profile, Profile};
 pub use rotation_auth::{verify_rotation_carrier, RotationCarrier, RotationResponseKey};
-#[cfg(all(any(target_os = "linux", windows), feature = "client-http"))]
+#[cfg(feature = "client-http")]
 pub use rotation_http::RotationHttpClient;
 pub use rpc::{Client, RpcClientBuilder};
 pub use signer::{InMemorySigner, Signer};

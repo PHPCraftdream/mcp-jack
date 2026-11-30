@@ -739,7 +739,7 @@ pub(crate) fn decode_state(bytes: &[u8]) -> Result<DurableState, DurableStoreErr
     Ok(state)
 }
 
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::encoding::{decode_b64url, encode_b64url};

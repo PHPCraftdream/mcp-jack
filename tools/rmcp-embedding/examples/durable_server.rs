@@ -18,31 +18,23 @@
 //! Before exposing `serve` to a network, put a connection and request-rate limit in front of it
 //! (for example tower's `ConcurrencyLimitLayer` and `RateLimitLayer`): `JackLayer` verifies every
 //! signature, which costs CPU, and does not limit unauthenticated traffic.
-#[cfg(any(target_os = "linux", windows))]
 use hyper::{body::Incoming, server::conn::http1};
-#[cfg(any(target_os = "linux", windows))]
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
-#[cfg(any(target_os = "linux", windows))]
 use rmcp_embedding::{
     durable_server::{build_durable_service, initialize, issue_first_admin_invite},
     Counts,
 };
-#[cfg(any(target_os = "linux", windows))]
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-#[cfg(any(target_os = "linux", windows))]
 use tower::ServiceExt;
 
-#[cfg(any(target_os = "linux", windows))]
 type BoxError = Box<dyn std::error::Error>;
 
-#[cfg(any(target_os = "linux", windows))]
 const USAGE: &str = "usage:\n  durable_server init   <data-dir> <audience>\n  durable_server invite <data-dir>\n  durable_server serve  <data-dir> <audience> [bind-address]";
 
-#[cfg(any(target_os = "linux", windows))]
 fn unix_time_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -51,7 +43,6 @@ fn unix_time_now() -> i64 {
 }
 
 /// `host[:port]` of the audience URL: the Host header clients send.
-#[cfg(any(target_os = "linux", windows))]
 fn authority_of(audience: &str) -> Result<String, BoxError> {
     let rest = audience
         .split_once("://")
@@ -64,13 +55,11 @@ fn authority_of(audience: &str) -> Result<String, BoxError> {
     Ok(authority.to_owned())
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn print_invite(code: &str) {
     println!("first administrator invite (shown once, valid 10 minutes): {code}");
 }
 
 /// Resolves on Ctrl-C, and on SIGTERM where the platform has it.
-#[cfg(any(target_os = "linux", windows))]
 async fn stop_signal() -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -84,7 +73,6 @@ async fn stop_signal() -> std::io::Result<()> {
     tokio::signal::ctrl_c().await
 }
 
-#[cfg(any(target_os = "linux", windows))]
 async fn serve(dir: PathBuf, audience: String, bind: String) -> Result<(), BoxError> {
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     let (service, handle) = build_durable_service(
@@ -131,7 +119,6 @@ async fn serve(dir: PathBuf, audience: String, bind: String) -> Result<(), BoxEr
     outcome
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -175,7 +162,6 @@ async fn main() -> Result<(), BoxError> {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn create_data_dir(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -187,9 +173,4 @@ fn create_data_dir(path: &std::path::Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     std::fs::create_dir_all(path)
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-fn main() {
-    eprintln!("the durable nonce store is available on Linux and Windows only");
 }

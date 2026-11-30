@@ -1,12 +1,10 @@
-//! Linux-gated candidate durable-nonce vector runner (spec/fixtures/
+//! Candidate durable-nonce vector runner (spec/fixtures/
 //! candidate/nonce-vectors.json). Mirrors the Go runner
 //! durable/nonce_vectors_linux_test.go: every drivable admission case runs
 //! through the real file-backed store plus the real verifier durable path;
 //! cases that cannot be expressed are listed in EXCLUSIONS and cases driven
 //! with a documented deviation in DEVIATIONS, with the Go reasons verbatim.
 //! All clocks are injected; no real time is read.
-#![cfg(any(target_os = "linux", windows))]
-
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
@@ -344,7 +342,7 @@ impl Sandbox {
         ));
         #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        #[cfg(windows)]
+        #[cfg(not(unix))]
         fs::create_dir(&path).unwrap();
         Self(path)
     }

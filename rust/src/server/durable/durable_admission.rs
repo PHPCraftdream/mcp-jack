@@ -1,6 +1,5 @@
 //! Verifier-side durable admission seam (Go: server/admission.go) plus the
-//! documented candidate vector-runner support surface. Linux-gated together
-//! with the durable store (see mod.rs).
+//! documented candidate vector-runner support surface. Durable stores are portable.
 //!
 //! Order of operations (spec section 2): the admission is reserved only after
 //! signature verification and before any authorization, state change, or

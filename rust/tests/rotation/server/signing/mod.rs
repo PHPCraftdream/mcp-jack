@@ -1,15 +1,12 @@
 //! HTTP-layer integration tests for the rotating response-signing profile and
-//! its final gate (Go: server/rotation/native_linux_test.go and
-//! server/rotation/http_linux_test.go, ported against
-//! `JackLayer::rotating`). Every request enters the pipeline through tower,
-//! the verifier clock is pinned at 1000, and the durable rotation store owns
-//! the separate shared `AtomicU64` clock the provider samples. The suite pins
-//! where each candidate `jack.server.key` call stops (403/400/409/503/200),
-//! that signed pages carry exactly one committed snapshot record, that
-//! forwarded application answers are signed while consumed replays are not,
-//! and that a late final gate discards a computed signature instead of
-//! emitting it (Go: writeAuthorized refuse path).
-#![cfg(all(any(target_os = "linux", windows), feature = "http"))]
+//! its final gate, exercised through `JackLayer::rotating`. Every request enters the pipeline
+//! through tower; the verifier clock is pinned at 1000 and the durable rotation store owns the
+//! separate shared `AtomicU64` clock the provider samples. POSIX privacy preparation is retained
+//! for Linux's private-file profile. The suite pins where each candidate `jack.server.key` call
+//! stops (403/400/409/503/200), that signed pages carry one committed snapshot record, forwarded
+//! application answers are signed while consumed replays are not, and a late final gate discards
+//! a computed signature instead of emitting it (Go: writeAuthorized refuse path).
+#![cfg(feature = "http")]
 
 use std::fs;
 #[cfg(unix)]

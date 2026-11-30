@@ -13,6 +13,9 @@ mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
+#[cfg(not(any(target_os = "linux", windows)))]
+#[path = "portable.rs"]
+mod platform;
 
 pub(crate) use platform::Parent;
 
@@ -82,7 +85,7 @@ pub(crate) fn sync_parent(parent: &Parent) -> io::Result<()> {
     platform::sync_parent(parent)
 }
 
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
@@ -143,14 +146,15 @@ mod tests {
     #[test]
     fn owner_marker_fences_a_second_owner() {
         let sandbox = Sandbox::new();
-        let parent = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let parent_a = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let parent_b = directory(&sandbox.0, FileKind::Durable).unwrap();
         let marker = std::ffi::OsStr::new("store.owner");
-        let mut owner = create_new(&parent, marker).unwrap();
+        let mut owner = create_new(&parent_a, marker).unwrap();
         use std::io::Write;
         owner.write_all(b"owner-marker").unwrap();
         owner.sync_all().unwrap();
         assert_eq!(fs::read(sandbox.0.join(marker)).unwrap(), b"owner-marker");
-        assert!(create_new(&parent, marker).is_err());
+        assert!(create_new(&parent_b, marker).is_err());
         assert_eq!(fs::read(sandbox.0.join(marker)).unwrap(), b"owner-marker");
         drop(owner);
     }
@@ -255,5 +259,96 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    #[test]
+    fn portable_replace_and_owner_marker_contract() {
+        let sandbox = Sandbox::new();
+        let parent = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let data = std::ffi::OsStr::new("store");
+        let mut original = create_new(&parent, data).unwrap();
+        use std::io::Write;
+        original.write_all(b"original").unwrap();
+        original.sync_all().unwrap();
+        drop(original);
+        assert!(create_new(&parent, data).is_err());
+
+        let temporary = std::ffi::OsStr::new(".store.tmp");
+        let mut replacement = create_new(&parent, temporary).unwrap();
+        replacement.write_all(b"replacement").unwrap();
+        replacement.sync_all().unwrap();
+        replace(&parent, temporary, data).unwrap();
+        assert_eq!(fs::read(sandbox.0.join(data)).unwrap(), b"replacement");
+
+        let marker = std::ffi::OsStr::new("store.owner");
+        let owner_a = create_new(&parent, marker).unwrap();
+        assert!(create_new(&parent, marker).is_err());
+        drop(owner_a);
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    #[test]
+    fn portable_paths_are_absolute_and_clean() {
+        assert!(!normalized_path(Path::new("relative/store")));
+        assert!(!normalized_path(&std::env::temp_dir().join("..")));
+        assert!(normalized_path(
+            &std::env::temp_dir().join("jack-file-layer-normalized")
+        ));
+        let sandbox = Sandbox::new();
+        assert!(directory(&sandbox.0, FileKind::Durable).is_ok());
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    #[test]
+    fn portable_refuses_reported_final_symlinks() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let sandbox = Sandbox::new();
+            let parent = directory(&sandbox.0, FileKind::Durable).unwrap();
+            let destination = sandbox.0.join("destination");
+            let target = sandbox.0.join("target");
+            fs::write(&target, b"target-bytes").unwrap();
+            if let Err(error) = symlink(&target, &destination) {
+                #[cfg(target_os = "macos")]
+                panic!("macOS CI requires symlink creation for this test: {error}");
+                #[cfg(not(target_os = "macos"))]
+                {
+                    eprintln!(
+                        "SKIP: this host cannot create a symlink for final-component checks: {error}"
+                    );
+                    return;
+                }
+            }
+
+            let temporary = std::ffi::OsStr::new("temporary");
+            let mut file = create_new(&parent, temporary).unwrap();
+            use std::io::Write;
+            file.write_all(b"replacement").unwrap();
+            file.sync_all().unwrap();
+            assert!(replace(&parent, temporary, std::ffi::OsStr::new("destination")).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"target-bytes");
+            assert!(matches!(
+                read_file(
+                    &parent,
+                    std::ffi::OsStr::new("destination"),
+                    100,
+                    1,
+                    FileKind::Durable,
+                    false
+                ),
+                Err(ReadError::Invalid)
+            ));
+            assert!(remove(&parent, std::ffi::OsStr::new("destination")).is_err());
+            assert!(fs::symlink_metadata(&destination)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+        }
+
+        #[cfg(not(unix))]
+        eprintln!("SKIP: portable final-component symlink checks require a Unix target");
     }
 }

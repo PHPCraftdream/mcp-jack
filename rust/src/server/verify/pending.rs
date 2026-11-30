@@ -102,7 +102,6 @@ impl Drop for PendingRequest {
         // admission lease here, exactly as `drop(res.admission)` does in the
         // one-shot path: the committed reservation is never held past the
         // request, and no native tool runs.
-        #[cfg(any(target_os = "linux", windows))]
         if let Some(state) = self.state.as_mut() {
             state.res.admission.finish();
         }

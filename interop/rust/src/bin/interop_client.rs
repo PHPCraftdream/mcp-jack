@@ -235,14 +235,8 @@ fn main() {
     }
     let flags = parse_flags();
     if !flags.mode.is_empty() {
-        // The rotation profile is linux-gated: private-file rotation stores.
-        #[cfg(target_os = "linux")]
         if flags.mode == "rotation-client" {
             interop::rotation_client::run();
-        }
-        #[cfg(not(target_os = "linux"))]
-        if flags.mode == "rotation-client" {
-            fatal("rotation-client mode requires linux (private-file rotation stores)");
         }
         fatal(format!("unknown --mode {}", flags.mode));
     }

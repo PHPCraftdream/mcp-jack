@@ -1,9 +1,7 @@
-//! Linux-gated restart and crash tests for the durable nonce admission seam:
+//! Durable restart and crash tests for the durable nonce admission seam:
 //! reopen after a simulated crash between the intent and the final
 //! transaction, replay refusal after restart, and fail-closed clock step-back
 //! after a purge. All clocks are injected; no real time is read.
-#![cfg(any(target_os = "linux", windows))]
-
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
@@ -43,7 +41,7 @@ impl Sandbox {
         ));
         #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        #[cfg(windows)]
+        #[cfg(not(unix))]
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -218,13 +216,14 @@ fn crash_between_intent_and_final_never_reopens() {
     let clock = ScriptedClock::new(&[100, 100, 100, 100, 100, 100]);
     // Fault the final transaction persist at the fourth sample (open, verify
     // entry, store entry, intent, FINAL): the intent transaction is committed,
-    // the final one never reaches the disk. Linux makes the directory read-only
-    // so the replace fails; Windows has no such permission model here, so the
-    // owner marker is removed and the owner's pre-rename revalidation fails.
+    // the final one never reaches the disk. On Unix, making the directory
+    // read-only makes replace fail; elsewhere, removing the owner marker makes
+    // the owner's pre-rename revalidation fail.
     #[cfg(unix)]
     let fault: Box<dyn FnMut() + Send> =
         Box::new(move || fs::set_permissions(&dir, dir_permissions(0o500)).unwrap());
-    #[cfg(windows)]
+    // Non-Unix fallback tests owner fencing, not filesystem persist failure.
+    #[cfg(not(unix))]
     let fault: Box<dyn FnMut() + Send> =
         Box::new(move || fs::remove_file(dir.join("nonce-store.owner")).unwrap());
     clock.arm_fault(4, fault);

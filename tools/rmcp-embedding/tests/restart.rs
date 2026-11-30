@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", windows))]
 //! Restart behaviour of the durable server: users, invites and replay protection survive a stop
 //! and a start on the same data directory; an in-memory server forgets a replay.
 use hyper::{body::Incoming, server::conn::http1};

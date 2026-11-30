@@ -1,4 +1,4 @@
-//! Client trust store: private-file ownership and the store itself (Linux and Windows).
+//! Client trust store: private-file ownership and the store itself.
 
 use super::*;
 

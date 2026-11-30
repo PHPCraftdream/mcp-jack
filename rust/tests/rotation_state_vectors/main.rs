@@ -1,5 +1,3 @@
-#![cfg(any(target_os = "linux", windows))]
-
 //! Conformance runner for spec/fixtures/candidate/rotation-state-vectors.json
 //! (format "mcp-jack-candidate-rotation-state-v1", docs/cross-language-conformance.md G2).
 //!
@@ -335,7 +333,7 @@ impl Sandbox {
             .mode(0o700)
             .create(&path)
             .expect("sandbox dir");
-        #[cfg(windows)]
+        #[cfg(not(unix))]
         fs::create_dir(&path).expect("sandbox dir");
         Self(path)
     }

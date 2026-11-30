@@ -185,17 +185,14 @@ impl NativeTools for TimeRecordingNative {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 struct DurableTestSandbox(std::path::PathBuf);
 
-#[cfg(any(target_os = "linux", windows))]
 impl Drop for DurableTestSandbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn durable_test_store() -> (
     DurableTestSandbox,
     Arc<crate::server::durable_admission::SharedDurableNonceStore>,
@@ -215,7 +212,7 @@ fn durable_test_store() -> (
         .mode(0o700)
         .create(&directory)
         .expect("create private test directory");
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     std::fs::create_dir(&directory).expect("create test directory");
     let path = directory.join("nonce-store");
     let options = DurableStoreOptions::new("verify-window-test", 30);

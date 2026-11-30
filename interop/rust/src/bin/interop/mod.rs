@@ -4,13 +4,10 @@
 pub mod net;
 pub mod scenarios;
 
-// Rotation-matrix modes (private-file rotation stores are linux-only). Each
-// bin crate compiles this whole shared module tree, so the other mode is dead
-// code in it — hence allow(dead_code).
-#[cfg(target_os = "linux")]
+// Rotation-matrix modes. Each bin crate compiles this whole shared module tree,
+// so the other mode is dead code in it — hence allow(dead_code).
 #[allow(dead_code)]
 pub mod rotation_client;
-#[cfg(target_os = "linux")]
 #[allow(dead_code)]
 pub mod rotation_server;
 

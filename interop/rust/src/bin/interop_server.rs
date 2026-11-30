@@ -19,8 +19,7 @@ mod mcp;
 #[path = "modern/mod.rs"]
 mod modern;
 
-// Durable nonce store helpers are linux-only, mirroring the SDK modules.
-#[cfg(target_os = "linux")]
+// Durable nonce-store helpers use the portable SDK durable store.
 #[path = "interop/durable.rs"]
 mod durable;
 
@@ -53,11 +52,9 @@ struct Flags {
     bootstrap_ttl: Option<String>,
     verify_only: bool,
     /// Optional durable nonce store directory; serve-mode admission goes
-    /// through the SDK durable store when set (linux only).
+    /// through the SDK durable store when set (portable).
     durable_dir: Option<String>,
-    /// Optional durable store window in seconds (default "30"); consumed
-    /// only on linux, hence the non-linux dead-code allowance.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Optional durable store window in seconds (default "30").
     durable_window: Option<String>,
     /// Explicit out-of-band durable store initialization.
     durable_init: bool,
@@ -260,13 +257,8 @@ fn main() {
     // its own tokio runtime and must not run inside block_on.
     let probe = parse_flags();
     if !probe.mode.is_empty() {
-        #[cfg(target_os = "linux")]
         if probe.mode == "rotation-server" {
             interop::rotation_server::run();
-        }
-        #[cfg(not(target_os = "linux"))]
-        if probe.mode == "rotation-server" {
-            fail("rotation-server mode requires linux (private-file rotation stores)");
         }
         fail(format!("unknown --mode {}", probe.mode));
     }
@@ -312,7 +304,6 @@ async fn run() -> Result<(), String> {
     // Order of operations mirrors Go main().
     let flags = parse_flags();
     // Durable initialization happens before any other file access and exits.
-    #[cfg(target_os = "linux")]
     if flags.durable_init {
         let Some(dir) = &flags.durable_dir else {
             fail("--durable-init requires --durable-dir");
@@ -321,10 +312,6 @@ async fn run() -> Result<(), String> {
             fail("--durable-init cannot be combined with --verify-only");
         }
         durable::init_and_print(dir, flags.durable_window.as_deref(), &flags.aud);
-    }
-    #[cfg(not(target_os = "linux"))]
-    if flags.durable_init || flags.durable_dir.is_some() {
-        fail("--durable-dir requires linux (durable nonce stores)");
     }
     let seed = match hex_decode_32(&flags.seed_hex) {
         Ok(seed) => seed,
@@ -365,16 +352,11 @@ async fn run() -> Result<(), String> {
     let clock: Clock = Arc::new(unix_now);
     // Durable store open is synchronous file I/O and happens before the
     // listener so a RecoveryRequired refusal stays a clean startup failure.
-    #[cfg(target_os = "linux")]
     let durable = flags
         .durable_dir
         .as_deref()
         .map(|dir| durable::setup(dir, flags.durable_window.as_deref(), &flags.aud));
-    #[cfg(target_os = "linux")]
     let window_seconds = durable.as_ref().map_or(0, |s| s.window);
-    #[cfg(not(target_os = "linux"))]
-    let window_seconds = 0_i64;
-    #[cfg(target_os = "linux")]
     let verifier = build_verifier(
         &flags.aud,
         state,
@@ -382,8 +364,6 @@ async fn run() -> Result<(), String> {
         window_seconds,
         durable.as_ref().map(|s| Arc::clone(&s.store)),
     );
-    #[cfg(not(target_os = "linux"))]
-    let verifier = build_verifier(&flags.aud, state, Arc::clone(&clock), window_seconds);
     let layer = HandlerBuilder::new(Arc::new(verifier), server_key)
         // 0 means the SDK default 1 MiB body limit.
         .max_body_bytes(0)
@@ -516,7 +496,6 @@ async fn run() -> Result<(), String> {
         // the store close (and process exit) indefinitely.
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), handle).await;
     }
-    #[cfg(target_os = "linux")]
     if let Some(setup) = &durable {
         // A close error is logged but the process still exits 0.
         if let Err(e) = setup.store.close() {
@@ -533,7 +512,7 @@ fn build_verifier(
     state: FileState,
     now: Clock,
     window_seconds: i64,
-    #[cfg(target_os = "linux")] durable: Option<
+    durable: Option<
         Arc<mcp_jack::server::durable_admission::SharedDurableNonceStore>,
     >,
 ) -> Verifier {
@@ -544,7 +523,6 @@ fn build_verifier(
         .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
         .window_seconds(window_seconds)
         .now(now);
-    #[cfg(target_os = "linux")]
     let builder = match durable {
         Some(store) => builder.durable_nonces(store),
         None => builder,

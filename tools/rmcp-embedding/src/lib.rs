@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 //! Minimal same-process rmcp + mcp-jack legacy HTTP embedding fixture.
-#[cfg(any(target_os = "linux", windows))]
 pub mod durable_server;
 
 /// A cloneable tower service from hyper requests to buffered, signed responses.

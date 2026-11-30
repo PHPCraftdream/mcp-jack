@@ -751,10 +751,8 @@ fn server_key_pages_serve_generated_rings_exactly_and_refuse_wrong_cursors() {
     assert!(second_page.complete, "seed {SEED:#x} second page complete");
 }
 
-// Store behavior tests run on Linux and Windows; only Linux requires the private-file
-// mode profile, while the Windows fixture has no Unix mode requirement.
-#[cfg(any(target_os = "linux", windows))]
-mod linux_store {
+// Portable store behavior tests; Linux-specific mode and identity enforcement remains gated.
+mod portable_store {
     use super::{anchor, corpus, SplitMix64, SEED};
     use mcp_jack::rotation::{OwnedBinding, RotationServerStore, RotationServerStoreOptions};
     use std::fs;
@@ -773,7 +771,7 @@ mod linux_store {
     }
 
     // Linux private-file fixtures use the 0600-file/0700-directory mode profile;
-    // Windows fixtures have no Unix mode requirement.
+    // non-Unix fixtures have no Unix mode requirement.
     fn write_file(path: &Path, bytes: &[u8]) {
         use std::io::Write;
         let mut options = fs::OpenOptions::new();
@@ -807,7 +805,7 @@ mod linux_store {
             .mode(0o700)
             .create(&dir)
             .expect("sandbox dir");
-        #[cfg(windows)]
+        #[cfg(not(unix))]
         fs::create_dir(&dir).expect("sandbox dir");
         let sandbox = Sandbox(dir);
 

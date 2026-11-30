@@ -293,25 +293,25 @@ fn fault_final_persist(dir: &Path) -> Box<dyn FnMut() + Send> {
     persist_fault(dir)
 }
 
-/// Linux makes the directory read-only so the persist fails; Windows has no such permission
-/// model here, so the owner marker is removed and the owner's pre-rename revalidation fails.
+/// Unix uses a read-only directory fault so the persist fails.
 #[cfg(unix)]
 fn persist_fault(dir: PathBuf) -> Box<dyn FnMut() + Send> {
     Box::new(move || fs::set_permissions(&dir, read_only_dir()).expect("fault: read-only dir"))
 }
 
-#[cfg(windows)]
+// Non-Unix fallback removes the owner marker to test owner fencing, not filesystem persist failure.
+#[cfg(not(unix))]
 fn persist_fault(dir: PathBuf) -> Box<dyn FnMut() + Send> {
     Box::new(move || {
         fs::remove_file(dir.join("nonce-store.owner")).expect("fault: remove owner marker")
     })
 }
 
-/// Undoes the Linux read-only fault so close and recovery can run; nothing to restore on Windows.
+/// Undoes the Unix read-only fault so close and recovery can run; nothing to restore elsewhere.
 fn restore_after_fault(dir: &Path) {
     #[cfg(unix)]
     fs::set_permissions(dir, read_write_dir()).expect("restore directory permissions");
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     let _ = dir;
 }
 
@@ -332,7 +332,7 @@ fn run_unknown_final(case: &VectorCase, plan: Plan) {
         .clock
         .arm_fault(3, fault_final_persist(&harness.sandbox.0));
     let result = drive_event(&harness, event, "/mcp");
-    // The Linux fault left the directory read-only; restore it so close and recovery can run.
+    // The Unix fault left the directory read-only; restore it so close and recovery can run.
     restore_after_fault(&harness.sandbox.0);
     assert_status(&case.id, &result, 503, "durability_unavailable");
     assert!(
@@ -414,7 +414,7 @@ fn run_unknown_intent(case: &VectorCase, plan: Plan) {
         .clock
         .arm_fault(2, fault_intent_persist(&harness.sandbox.0));
     let result = drive_event(&harness, event, "/mcp");
-    // The Linux fault left the directory read-only; restore it so close and recovery can run.
+    // The Unix fault left the directory read-only; restore it so close and recovery can run.
     restore_after_fault(&harness.sandbox.0);
     assert_status(&case.id, &result, 503, "durability_unavailable");
     assert!(
