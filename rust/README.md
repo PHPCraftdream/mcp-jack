@@ -418,12 +418,12 @@ is the operator's responsibility, the filesystem type is not restricted, and
 final-component symlink refusal is best effort (where `lstat` reports one). The
 owner marker is an exclusive create, as on Windows. File data is flushed with
 `F_FULLFSYNC` on macOS; there is no fallback, so a filesystem that rejects it
-(for example an SMB mount) fails closed instead of opening. Directory flush
-after replacement is best effort where the directory can be opened and flushed.
+(for example an SMB mount) fails closed instead of opening. On Unix the parent directory is opened and synced after a replacement, and a
+failure there fails the operation (the store fails closed); other targets skip
+the directory flush.
 **Portable UNVERIFIED:** portable-profile directory flush behavior is UNVERIFIED
-on macOS, FreeBSD and every other target; the flush is best effort where
-possible, and the macOS CI jobs exercise it without making its behavior verified
-or guaranteed. The
+on macOS, FreeBSD and every other target; the CI jobs exercise it without
+making its power-loss behavior verified or guaranteed. The
 `bbolt` `F_SETLK` lock scope on Solaris/illumos/AIX is separately UNVERIFIED;
 FreeBSD runs the Go and Rust tests in CI; TypeScript and every other Unix
 (OpenBSD, NetBSD, illumos, AIX, ...) are not run there.

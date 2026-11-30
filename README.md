@@ -141,7 +141,7 @@ The server can rotate its response-signing key without re-pinning clients. One `
 | 3 | Legacy gateway profile refuses upstream event-stream answers with signed 501; modern-capable profiles support signed streams only with `Jack-Accept: s1` (see [operations](docs/operations.md)). |
 | 4 | Legacy CLI profile: bounded Streamable HTTP 2025-11-25 entered through stdio, one JSON-RPC object per POST, no sessions, no GET stream. |
 | 5 | Signatures do not cover arbitrary headers and provide no confidentiality; TLS is the transport's job. |
-| 6 | On Windows the CLI stores fail closed by design; the SDKs are tested on Windows and macOS in CI, and their durable nonce and rotation stores run there and on every other platform via the portable profile, without privacy checks outside Linux (the operator protects the store directory). |
+| 6 | On Windows the CLI stores fail closed by design; the SDKs are tested on Windows and macOS in CI, and their durable nonce and rotation stores run on Linux (strict profile), on Windows (Windows profile) and on every other platform (portable profile), with no privacy checks outside Linux (the operator protects the store directory). |
 | 7 | Audit delivery is best effort. |
 | 8 | Rust and TypeScript are covered by deterministic property/mutation tests and a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign). |
 | 9 | The release has had no human or third-party audit. It has had an internal pre-review ([docs/security-review-package.md](docs/security-review-package.md)) and an independent AI review that read the source without running it ([docs/independent-review.md](docs/independent-review.md)). |
