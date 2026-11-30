@@ -8,15 +8,25 @@ How to put `JackLayer` in front of an `rmcp` `StreamableHttpService` in one proc
 
 ## A server that survives a restart (Linux and Windows)
 
-`build_service` keeps users and nonces in memory, so a restart forgets both. `src/durable_server.rs` (`build_durable_service`) wires the pieces a real server needs and `examples/durable_server.rs` runs them:
+`build_service` keeps users and nonces in memory, so a restart forgets both. `src/durable_server.rs` wires the pieces a real server needs and `examples/durable_server.rs` runs them as three commands kept apart on purpose:
 
-- `server.seed`: 32 random bytes made out of band (`openssl rand -out <dir>/server.seed 32`), read with `std::fs::read` and `ServerSigningKey::from_seed`. The SDK has no key generator for a file; clients pin the public key.
-- `state.json`: `FileState`, the user and invite registry. When it holds no user and no unexpired invite, `bootstrap_admin` issues the first administrator's invite. The code exists nowhere else: the example prints it once. If it is lost, restart after it expires (10 minutes) to get a new one.
-- `nonces.db`: the durable nonce store (`SharedDurableNonceStore`), `initialize_unused` on the first start and `open` after, given to the verifier with `with_durable_nonces`. A replayed request is refused after a restart.
-- Graceful stop calls `DurableHandle::close`. A process killed without it leaves the nonce store dirty and the next start fails with `RecoveryRequired`; recovery is an operator step (`docs/operations.md`, "Durable nonce store across SDKs").
-- The audience is the deployment identity and the store is bound to it: keep it identical across restarts, whatever port is bound.
+- `durable_server init <dir> <audience>`, once for a new deployment: creates the nonce store (`initialize_unused`), then issues the first administrator's invite with `bootstrap_admin`. It refuses a directory that already holds state. The invite code exists nowhere else and is printed once to the terminal that ran the command; do not capture that output in a service log.
+- `durable_server invite <dir>`: issues a new first invite when the earlier one was lost or expired and nobody is enrolled yet; refuses otherwise.
+- `durable_server serve <dir> <audience> [bind]`, every start: never creates state and never prints a code. It refuses an incomplete directory (a missing `state.json` or `nonces.db`), so a lost file is reported instead of being mistaken for a first deployment, which would drop replay history or reopen administrator enrollment. It appends native tool events (enroll, rotate, `jack.admin.*`) to `audit.jsonl`: no bodies, codes or keys.
+
+Files in `<dir>`:
+
+- `server.seed`: exactly 32 random bytes made out of band (`openssl rand -out <dir>/server.seed 32`, mode 0600 on Unix; the example refuses anything else). The SDK has no key generator for a file; clients pin the public key.
+- `state.json`: `FileState`, the user and invite registry.
+- `nonces.db`: the durable nonce store (`SharedDurableNonceStore`), given to the verifier with `with_durable_nonces`. A replayed request is refused after a restart.
+
+Operating notes:
+
+- The audience is the deployment identity and the store is bound to it: pass it explicitly (for example `https://jack.example.org/mcp`), independent of the address that is bound, and keep it identical across restarts. The Host header allowed by the rmcp service is the audience's authority.
+- Ctrl-C or SIGTERM stops `serve` cleanly: `DurableHandle::close` refuses new admissions, waits for running ones and writes the clean marker. A process killed without it leaves the nonce store dirty; the next start then fails (`RecoveryRequired`, or `Unavailable` while the owner marker is still present) until an operator recovers it (`docs/operations.md`, "Durable nonce store across SDKs").
 - Protecting the data directory is the operator's job. Linux: private 0700 directory owned by the server user. Windows: the SDK checks nothing; run under a dedicated user and restrict the directory.
 - Before exposing it to a network, put a connection and request-rate limit in front of the service (tower `ConcurrencyLimitLayer` and `RateLimitLayer`). `JackLayer` verifies every signature, which costs CPU, and does not limit unauthenticated traffic.
 
-`tests/restart.rs` stops and restarts the server on one directory: the enrolled user is still known, no second bootstrap invite is issued, and the captured signed request is refused with `replayed_nonce`. A control test shows the in-memory server accepting the same replay after a restart.
+`tests/restart.rs`: `init`, serve, enroll with the invite, stop, serve again on the same directory: the enrolled user is still known, no second first-administrator invite can be issued, and the captured signed request is refused with `replayed_nonce`. Further tests: serving refuses a directory missing `nonces.db` or `state.json` and creates nothing; `init` refuses existing state and a seed that is not 32 bytes; a first invite is re-issued only after it expired. A control test shows the in-memory server accepting the same replay after a restart. The signal-driven stop of the example is not covered by a test.
+
 - Isolated crate with its own `Cargo.lock`; CI job `mcp-rmcp-embedding` runs `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`.
