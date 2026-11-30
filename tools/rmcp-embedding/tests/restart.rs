@@ -10,7 +10,7 @@ use mcp_jack::client::{
 use mcp_jack::user_key::ServerSigningKey;
 use rmcp_embedding::{
     build_service,
-    durable_server::{build_durable_service, DurableHandle},
+    durable_server::{build_durable_service, initialize, issue_first_admin_invite, DurableHandle},
     Counts,
 };
 use std::{
@@ -59,6 +59,15 @@ impl DataDir {
         #[cfg(not(unix))]
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("server.seed"), SERVER_SEED).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                path.join("server.seed"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
         Self(path)
     }
 }
@@ -218,12 +227,10 @@ async fn users_and_replay_protection_survive_a_restart() {
         .run_until(async {
             let dir = DataDir::new();
 
-            // First start: an empty registry yields the first administrator's invite.
+            // New deployment: init creates the nonce store and issues the first invite; serving
+            // starts only afterwards.
+            let code = initialize(&dir.0, AUDIENCE, &now()).expect("init");
             let (addr_a, handle_a, accept_a) = start_durable(&dir.0).await;
-            let code = handle_a
-                .first_invite
-                .clone()
-                .expect("the first start issues the bootstrap invite");
             let alice = Arc::new(InMemorySigner::from_seed(&[0x11; 32]).unwrap());
             let requests = recorder();
             let before = client(addr_a, &alice, handle_a.server_key, &requests);
@@ -245,8 +252,8 @@ async fn users_and_replay_protection_survive_a_restart() {
             handle_a.close().expect("graceful close");
             let (addr_b, handle_b, accept_b) = start_durable(&dir.0).await;
             assert!(
-                handle_b.first_invite.is_none(),
-                "a registry with users issues no new bootstrap invite"
+                issue_first_admin_invite(&dir.0, NOW).is_err(),
+                "no second first-administrator invite once a user is enrolled"
             );
             assert_eq!(handle_b.server_key, handle_a.server_key);
 
@@ -266,6 +273,71 @@ async fn users_and_replay_protection_survive_a_restart() {
             handle_b.close().expect("graceful close");
         })
         .await;
+}
+
+fn now() -> mcp_jack::server::verify::Clock {
+    Arc::new(|| NOW)
+}
+
+/// Serving never creates state: a lost file is reported, not mistaken for a first deployment.
+#[tokio::test]
+async fn serving_refuses_an_incomplete_directory_and_creates_nothing() {
+    for lost in ["nonces.db", "state.json"] {
+        let dir = DataDir::new();
+        initialize(&dir.0, AUDIENCE, &now()).expect("init");
+        std::fs::remove_file(dir.0.join(lost)).unwrap();
+        let error = build_durable_service(
+            &dir.0,
+            "127.0.0.1:1".into(),
+            AUDIENCE.to_owned(),
+            Counts::default(),
+            Arc::new(Mutex::new("note".into())),
+            now(),
+        )
+        .err()
+        .expect("an incomplete directory must be refused");
+        assert!(error.to_string().contains(lost), "{error}");
+        assert!(
+            !dir.0.join(lost).exists(),
+            "serving must not recreate {lost}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn init_refuses_existing_state_and_a_bad_seed() {
+    let dir = DataDir::new();
+    initialize(&dir.0, AUDIENCE, &now()).expect("first init");
+    assert!(
+        initialize(&dir.0, AUDIENCE, &now()).is_err(),
+        "second init over state"
+    );
+
+    let short = DataDir::new();
+    std::fs::write(short.0.join("server.seed"), [0u8; 31]).unwrap();
+    assert!(
+        initialize(&short.0, AUDIENCE, &now()).is_err(),
+        "31-byte seed"
+    );
+    assert!(
+        !short.0.join("nonces.db").exists(),
+        "a bad seed creates no state"
+    );
+}
+
+/// A lost first invite is re-issued only after it expired and only while nobody is enrolled.
+#[tokio::test]
+async fn first_invite_is_reissued_only_after_it_expired() {
+    let dir = DataDir::new();
+    initialize(&dir.0, AUDIENCE, &now()).expect("init");
+    assert!(
+        issue_first_admin_invite(&dir.0, NOW).is_err(),
+        "unexpired invite exists"
+    );
+    assert!(
+        issue_first_admin_invite(&dir.0, NOW + 601).is_ok(),
+        "expired invite"
+    );
 }
 
 /// The control: with the in-memory nonce store the same replay is accepted after a restart.
