@@ -134,10 +134,11 @@ your job, as on Windows. Paths are absolute and clean; final-component symlink
 refusal is best effort. File data is flushed via libuv; on Apple/macOS targets
 it tries `F_FULLFSYNC`, then `F_BARRIERFSYNC`, then `fsync`, while other Unix
 targets use plain `fsync`. Directory flush after replacement
-is best effort where the directory can be opened and flushed. Portable-profile
-directory flush behavior is UNVERIFIED on macOS, FreeBSD and every other target:
-the flush is best effort where possible, and the macOS CI jobs exercise it
-without making its behavior verified or guaranteed. FreeBSD runs the Go and
+tolerates only the error codes listed in [the operations notes](../docs/operations.md)
+(for example a directory `fsync` the file system does not support); any other
+error fails the replacement. Portable-profile directory flush behavior is
+UNVERIFIED on macOS, FreeBSD and every other target: the CI jobs exercise it
+without making its power-loss behavior verified or guaranteed. FreeBSD runs the Go and
 Rust tests in CI; TypeScript is not run on FreeBSD, and no other Unix is tested
 there.
 
@@ -262,12 +263,13 @@ privacy is the operator's responsibility and there is no directory flush, so a
 rename after file fsync is not a power-loss durability guarantee; final-component
 symlink refusal is best effort. On the portable profile (macOS and every other
 target), directory privacy is likewise the operator's responsibility, directory
-flush and symlink refusal are best effort, and file flushing follows the
+flush tolerates only the error codes the operations notes list, symlink refusal
+is best effort, and file flushing follows the
 platform-aware chain described above: on Apple/macOS targets the libuv chain
 (`F_FULLFSYNC`, `F_BARRIERFSYNC`, `fsync`), on other portable Unix plain
 `fsync`; the portable-profile directory flush is UNVERIFIED on macOS, FreeBSD
-and every other target (best effort where possible; the macOS CI jobs exercise
-it without making its behavior verified or guaranteed). See [the Windows operations notes](../docs/operations.md),
+and every other target (the CI jobs exercise it without making its power-loss
+behavior verified or guaranteed). See [the Windows operations notes](../docs/operations.md),
 [audit section 6](../docs/design/windows-sdk-audit.md#6-outcome), including
 its UNVERIFIED items, and [the portable file profile design](../docs/design/portable-file-profile.md).
 
