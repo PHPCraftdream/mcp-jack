@@ -14,7 +14,6 @@ import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 const RotationController = rotation.RotationController;
 type RotationResponse = rotation.RotationResponse;
 
-const storeSupported = STORE_PLATFORM !== "unsupported";
 const childTimeout = STORE_PLATFORM === "win32" ? 30_000 : 10_000;
 const denied = (code: string) => (error: unknown): boolean => error instanceof JackError && error.httpStatus === 0 && error.code === code;
 
@@ -61,7 +60,7 @@ function installNext(environment: ReturnType<typeof setup>): void {
   store.compareAndSwap(current.snapshot, desired, current.clock);
 }
 
-test("controller: exact owned signed body without parsing, with inclusive freshness and no trust mutation", { skip: !storeSupported }, (context) => {
+test("controller: exact owned signed body without parsing, with inclusive freshness and no trust mutation", (context) => {
   const environment = setup(context);
   const { controller, key, requestSignature, store, clock } = environment;
   const input = response(key, requestSignature, 1000);
@@ -85,7 +84,7 @@ test("controller: exact owned signed body without parsing, with inclusive freshn
   assert.equal(store.snapshot().clock.highWater, 1030);
 });
 
-test("controller: unknown key precedes body/clock; bad signature never advances durable H", { skip: !storeSupported }, (context) => {
+test("controller: unknown key precedes body/clock; bad signature never advances durable H", (context) => {
   const { controller, next, key, requestSignature, store, clock } = setup(context);
   const unknown = response(next, requestSignature, 0);
   let bodyReads = 0;
@@ -109,7 +108,7 @@ test("controller: unknown key precedes body/clock; bad signature never advances 
   assert.equal(clock.calls, beforeSize);
 });
 
-test("controller: final freshness/rollback refuse without undoing committed clock", { skip: !storeSupported }, (context) => {
+test("controller: final freshness/rollback refuse without undoing committed clock", (context) => {
   for (const final of [1031, 999]) {
     const { controller, key, requestSignature, store, clock } = setup(context);
     const sequence = [1000, 1000, final];
@@ -128,7 +127,7 @@ test("controller: final freshness/rollback refuse without undoing committed cloc
   }
 });
 
-test("controller: exact known cutoff is final authority, and static pin does not adopt NEXT", { skip: !storeSupported }, (context) => {
+test("controller: exact known cutoff is final authority, and static pin does not adopt NEXT", (context) => {
   const environment = setup(context);
   installNext(environment);
   const { controller, key, next, requestSignature, clock, store } = environment;
@@ -148,7 +147,7 @@ test("controller: exact known cutoff is final authority, and static pin does not
   assert.throws(() => controller.verifyResponse(lower), denied("rotation_key_interval"));
 });
 
-test("controller: state change before authority is rejected once; input buffers are owned before callbacks", { skip: !storeSupported }, (context) => {
+test("controller: state change before authority is rejected once; input buffers are owned before callbacks", (context) => {
   const environment = setup(context);
   const { controller, key, requestSignature, clock, store } = environment;
   const racing = response(key, requestSignature, 1000);
@@ -167,7 +166,7 @@ test("controller: state change before authority is rejected once; input buffers 
   assert.throws(() => controller.verifyResponse(response(key, requestSignature, 1000)), denied("rotation_state_unavailable"));
 });
 
-test("controller: real loopback HTTP binds actual request signature to exact response bytes", { skip: !storeSupported }, async (context) => {
+test("controller: real loopback HTTP binds actual request signature to exact response bytes", async (context) => {
   const key = signer("anchor");
   const body = Buffer.from("HTTP public response, not a native key page");
   let requests = 0;
@@ -195,7 +194,7 @@ test("controller: real loopback HTTP binds actual request signature to exact res
   assert.equal(requests, 1, "no hidden refresh/fetch/retry");
 });
 
-test("controller: foreign callback/input errors are sanitized and clock failure fences", { skip: !storeSupported }, (context) => {
+test("controller: foreign callback/input errors are sanitized and clock failure fences", (context) => {
   const { controller, key, requestSignature, clock, store } = setup(context);
   const input = response(key, requestSignature, 1000);
   const throwing = response(key, requestSignature, 1000);
@@ -243,7 +242,7 @@ function firstRecord(environment: ReturnType<typeof setup>, publishedAt = 1000):
   return rotation.createRotationRecord(environment.binding, environment.checkpoint, environment.key, environment.next, publishedAt);
 }
 
-test("refresh controller: explicit overlapping pages ACK terminal only; duplicate is no-op and clean reopen retains state", { skip: !storeSupported }, (context) => {
+test("refresh controller: explicit overlapping pages ACK terminal only; duplicate is no-op and clean reopen retains state", (context) => {
   const environment = setup(context);
   const { controller, store, clock, binding, next } = environment;
   const empty = controller.acceptRefresh(signedPage(environment, []), "refresh", store.snapshot().snapshot.head);
@@ -281,7 +280,7 @@ test("refresh controller: explicit overlapping pages ACK terminal only; duplicat
   reopened.close();
 });
 
-test("refresh controller: unknown/current/ID/status/cursor/future-proof/reuse refusals do not ACK", { skip: !storeSupported }, (context) => {
+test("refresh controller: unknown/current/ID/status/cursor/future-proof/reuse refusals do not ACK", (context) => {
   const environment = setup(context);
   const { controller, store, clock } = environment;
   const first = firstRecord(environment);
@@ -321,7 +320,7 @@ test("refresh controller: unknown/current/ID/status/cursor/future-proof/reuse re
   }
 });
 
-test("refresh controller: strict first bridge expiry; late final cutoff never rolls back confirmed ACK", { skip: !storeSupported }, (context) => {
+test("refresh controller: strict first bridge expiry; late final cutoff never rolls back confirmed ACK", (context) => {
   for (const lateAck of [false, true]) {
     const environment = setup(context);
     const first = firstRecord(environment);
@@ -343,7 +342,7 @@ test("refresh controller: strict first bridge expiry; late final cutoff never ro
   }
 });
 
-test("refresh controller: real pre/post-rename unknown CAS keeps one-attempt gate, never returns ACK or retries", { skip: !storeSupported }, (context) => {
+test("refresh controller: real pre/post-rename unknown CAS keeps one-attempt gate, never returns ACK or retries", (context) => {
   const moduleURL = new URL("../../../src/index.js", import.meta.url).href;
   const sdkURL = new URL("../../../src/index.js", import.meta.url).href;
   for (const outcome of ["before", "after"]) {
@@ -397,7 +396,7 @@ test("refresh controller: real pre/post-rename unknown CAS keeps one-attempt gat
   }
 });
 
-test("refresh controller: late final failure after commit reports BOTH the committed outcome and the error", { skip: !storeSupported }, (context) => {
+test("refresh controller: late final failure after commit reports BOTH the committed outcome and the error", (context) => {
   const environment = setup(context);
   const first = firstRecord(environment);
   const { controller, store, clock } = environment;

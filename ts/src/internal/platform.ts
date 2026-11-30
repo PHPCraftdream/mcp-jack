@@ -1,24 +1,22 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute, normalize } from "node:path";
 
-export type StorePlatform = "linux" | "win32" | "unsupported";
+export type StorePlatform = "linux" | "win32" | "portable";
 
-/** Supported host profiles for local stores; all other hosts fail closed. */
-export const STORE_PLATFORM: StorePlatform = process.platform === "linux"
-  ? "linux"
-  : process.platform === "win32" ? "win32" : "unsupported";
-
-/** Return the supported file profile for a path, rejecting noncanonical Windows paths. */
-export function storePlatformForPath(path: string): StorePlatform {
-  if (STORE_PLATFORM === "unsupported" || (STORE_PLATFORM === "win32" && (!isAbsolute(path) || normalize(path) !== path))) {
-    return "unsupported";
-  }
-  return STORE_PLATFORM;
+export function storePlatformForHost(platform: string): StorePlatform {
+  if (platform === "linux") return "linux";
+  if (platform === "win32") return "win32";
+  return "portable";
 }
 
-/** Best-effort final-component symlink refusal on Windows; other lstat failures are ignored. */
-export function refuseWindowsSymlink(path: string): void {
-  if (STORE_PLATFORM !== "win32") return;
+export const STORE_PLATFORM: StorePlatform = storePlatformForHost(process.platform);
+
+export function storePathValid(path: string): boolean {
+  return STORE_PLATFORM === "linux" || (isAbsolute(path) && normalize(path) === path);
+}
+
+export function refuseStoreSymlink(path: string): void {
+  if (STORE_PLATFORM === "linux") return;
   let symlink = false;
   try { symlink = lstatSync(path).isSymbolicLink(); } catch { return; }
   if (symlink) throw new Error("store: symbolic link");

@@ -11,7 +11,6 @@ const { RotationServerStore, RotationTrustStore } = rotation;
 type Store = rotation.RotationServerStore;
 type Snapshot = rotation.RotationServerSnapshot;
 
-const storeSupported = STORE_PLATFORM !== "unsupported";
 const ANCHOR_REFERENCE = "opaque-provider/anchor";
 const unavailable = denies("rotation_state_unavailable");
 const changed = denies("rotation_state_changed");
@@ -41,7 +40,7 @@ function extension(previous: Snapshot, record: rotation.RotationRecord, clock: r
       revision: trust.revision + 1, clock } };
 }
 
-test("server store: dirty-before-clock, exclusive owner, two fixed-P publications and clean reopen", { skip: !storeSupported }, (context) => {
+test("server store: dirty-before-clock, exclusive owner, two fixed-P publications and clean reopen", (context) => {
   const dir = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "ring");
@@ -102,7 +101,7 @@ test("server store: dirty-before-clock, exclusive owner, two fixed-P publication
   reopened.close();
 });
 
-test("server store: publication refusals leave the committed ring and guard untouched", { skip: !storeSupported }, (context) => {
+test("server store: publication refusals leave the committed ring and guard untouched", (context) => {
   const dir = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "ring");
@@ -134,7 +133,7 @@ test("server store: publication refusals leave the committed ring and guard unto
   store.close();
 });
 
-test("server store: rollback or invalid time latches unsafe without lowering H and blocks clean close", { skip: !storeSupported }, (context) => {
+test("server store: rollback or invalid time latches unsafe without lowering H and blocks clean close", (context) => {
   const dir = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const invalid of [99, -1, NaN, Infinity, 1.5]) {
@@ -161,7 +160,7 @@ test("server store: rollback or invalid time latches unsafe without lowering H a
   }
 });
 
-test("server store: throwing, reentrant or fencing clock callbacks fence without cleanup", { skip: !storeSupported }, (context) => {
+test("server store: throwing, reentrant or fencing clock callbacks fence without cleanup", (context) => {
   const dir = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const mode of ["throw", "reentrant", "fence"]) {
@@ -189,7 +188,7 @@ test("server store: throwing, reentrant or fencing clock callbacks fence without
   }
 });
 
-test("server store: serving leases hold the dirty epoch and drain before a clean close", { skip: !storeSupported }, (context) => {
+test("server store: serving leases hold the dirty epoch and drain before a clean close", (context) => {
   const dir = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "ring");
@@ -215,7 +214,7 @@ test("server store: serving leases hold the dirty epoch and drain before a clean
   assert.equal(existsSync(`${path}.owner`), true);
 });
 
-test("server store: client and server files, anchors and profiles are never interchangeable", { skip: !storeSupported }, (context) => {
+test("server store: client and server files, anchors and profiles are never interchangeable", (context) => {
   const dir = directory();
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = options(() => 100);

@@ -9,7 +9,6 @@ import { corpus, denies, overlapping, root, serverFrom, trustFrom, validateServe
 import type { Mutable } from "../../support/rotation-server-fixtures.js";
 import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
-const storeSupported = STORE_PLATFORM !== "unsupported";
 const linuxPrivacyProfile = STORE_PLATFORM === "linux";
 
 // Deterministic PRNG: a fixed seed reproduces every refusal.
@@ -359,7 +358,7 @@ test("server-key pages serve generated rings exactly and refuse wrong cursors or
   assert.equal(rest.complete, true, `seed=${SEED} subject=short-ring-rest-complete`);
 });
 
-test("private store files refuse every single-byte corruption", { skip: STORE_PLATFORM === "unsupported" }, (context) => {
+test("private store files refuse every single-byte corruption", (context) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-rotation-property-")));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   if (linuxPrivacyProfile) chmodSync(dir, 0o700);

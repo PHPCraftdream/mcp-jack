@@ -20,7 +20,6 @@ const corpus = fixture("candidate/rotation-vectors.json") as unknown as Corpus;
 const anchor = corpus.keys["anchor"];
 assert.ok(anchor);
 const checkpoint: rotation.RotationCheckpoint = { ordinal: 0, hash: "-", kid: anchor.kid, publicKeyB64u: anchor.public_key, publishedAt: 0 };
-const storeSupported = STORE_PLATFORM !== "unsupported";
 const childTimeout = STORE_PLATFORM === "win32" ? 30_000 : 3_000;
 const moduleURL = new URL("../../../src/rotation/trust-store/store.js", import.meta.url).href;
 const code = (expected: string) => (error: unknown): boolean => error instanceof rotation.RotationError && error.code === expected;
@@ -54,7 +53,7 @@ function extension(previous: rotation.RotationTrustSnapshot, clock: rotation.Rot
   return { ...previous, head: { ordinal: head.ordinal, hash: head.hash }, records: [...wires], keys, revision: previous.revision + 1, clock };
 }
 
-test("trust store: dirty-before-clock, exclusive owner, exact state/clock CAS and clean reopen", { skip: !storeSupported }, (context) => {
+test("trust store: dirty-before-clock, exclusive owner, exact state/clock CAS and clean reopen", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");
@@ -121,7 +120,7 @@ test("trust store: dirty-before-clock, exclusive owner, exact state/clock CAS an
   reopened.close();
 });
 
-test("trust store: rollback/invalid time latch survives catch-up without lowering H", { skip: !storeSupported }, (context) => {
+test("trust store: rollback/invalid time latch survives catch-up without lowering H", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const invalid of [99, -1, NaN, Infinity, 1.5]) {
@@ -148,7 +147,7 @@ test("trust store: rollback/invalid time latch survives catch-up without lowerin
   }
 });
 
-test("trust store: throwing/reentrant clock fences without subsequent write or cleanup", { skip: !storeSupported }, (context) => {
+test("trust store: throwing/reentrant clock fences without subsequent write or cleanup", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const mode of ["throw", "reentrant", "fence"]) {
@@ -176,7 +175,7 @@ test("trust store: throwing/reentrant clock fences without subsequent write or c
   }
 });
 
-test("trust store: initialization failure retains dirty gate; corruption never samples clock", { skip: !storeSupported }, (context) => {
+test("trust store: initialization failure retains dirty gate; corruption never samples clock", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "failed-init");
@@ -196,7 +195,7 @@ test("trust store: initialization failure retains dirty gate; corruption never s
   assert.equal(existsSync(corrupt + ".owner"), false);
 });
 
-test("trust store: actual pre/post-rename clock uncertainty has no retry or clean release", { skip: !storeSupported }, (context) => {
+test("trust store: actual pre/post-rename clock uncertainty has no retry or clean release", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const outcome of ["before", "after"]) {
@@ -236,20 +235,7 @@ test("trust store: actual pre/post-rename clock uncertainty has no retry or clea
   }
 });
 
-test("trust store: unsupported platform refuses before clock or file creation", { skip: STORE_PLATFORM === "win32" ? "Unsupported-platform behavior is exercised only on unsupported hosts" : STORE_PLATFORM !== "unsupported" }, (context) => {
-  const root = directory();
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  const path = join(root, "state");
-  let calls = 0;
-  const config = options(() => { calls++; return 100; });
-  assert.throws(() => RotationTrustStore.initializeUnused(path, config), code("rotation_state_unavailable"));
-  assert.throws(() => RotationTrustStore.open(path, config), code("rotation_state_unavailable"));
-  assert.equal(calls, 0);
-  assert.equal(existsSync(path), false);
-  assert.equal(existsSync(path + ".owner"), false);
-});
-
-test("trust store: actual init/trust-CAS lost outcomes keep restart gate and never retry", { skip: !storeSupported }, (context) => {
+test("trust store: actual init/trust-CAS lost outcomes keep restart gate and never retry", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const phase of ["init", "trust"]) for (const outcome of ["before", "after"]) {
@@ -326,7 +312,7 @@ test("trust store: options getter errors are sanitized before any file or clock 
   assert.equal(existsSync(path + ".owner"), false);
 });
 
-test("trust store: abandoned child dirty epoch independently blocks startup without stale marker", { skip: !storeSupported }, (context) => {
+test("trust store: abandoned child dirty epoch independently blocks startup without stale marker", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");
@@ -354,7 +340,7 @@ test("trust store: abandoned child dirty epoch independently blocks startup with
   assert.equal(existsSync(path + ".owner"), false);
 });
 
-test("trust store: each open/init captures the clock getter once and owns its callback", { skip: !storeSupported }, (context) => {
+test("trust store: each open/init captures the clock getter once and owns its callback", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");
