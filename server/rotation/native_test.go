@@ -542,7 +542,7 @@ type capturedRequest struct {
 
 func integrationDirectory(t *testing.T) string {
 	t.Helper()
-	return t.TempDir()
+	return privateDirectory(t)
 }
 
 func TestNativeRefreshActualHTTPDurableNonceAndClientRestart(t *testing.T) {
