@@ -381,8 +381,14 @@ fn vector_trust_callback_unknown_fences() {
     seed_ord1(&sandbox.file(), &options, &vectors, 173_769);
     let clock = SharedClock::at(173_800);
     let mut store = open_trust(&sandbox.file(), &options, &clock);
+    // Linux makes the sandbox read-only so the persist fails; Windows has no such permission
+    // model here, so a foreign owner marker makes the pre-rename owner revalidation fail.
+    #[cfg(unix)]
+    fs::set_permissions(&sandbox.0, fs::Permissions::from_mode(0o500))
+        .expect("chmod sandbox read-only");
+    #[cfg(windows)]
     let original_marker = fs::read(sandbox.0.join("trust.owner")).expect("read owner marker");
-    // A foreign marker makes the pre-rename owner revalidation fail on all platforms.
+    #[cfg(windows)]
     fs::write(sandbox.0.join("trust.owner"), b"foreign owner marker")
         .expect("replace owner marker");
     // The unknown CAS outcome can surface from the CAS itself (accept_refresh)
@@ -405,7 +411,11 @@ fn vector_trust_callback_unknown_fences() {
         "{}: fixture expects the unknown outcome",
         case.id
     );
-    // Restore the actual owner marker after the injected foreign-marker failure.
+    // Restore the sandbox before any close/reopen attempt.
+    #[cfg(unix)]
+    fs::set_permissions(&sandbox.0, fs::Permissions::from_mode(0o700))
+        .expect("restore sandbox permissions");
+    #[cfg(windows)]
     fs::write(sandbox.0.join("trust.owner"), original_marker).expect("restore owner marker");
     assert_eq!(case.expect.fenced, Some(true), "{}: model fences", case.id);
     drop(store);

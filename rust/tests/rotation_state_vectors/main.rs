@@ -347,8 +347,9 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        // The test's injected unknown outcome may replace the owner marker, not
-        // alter directory permissions, so ordinary cleanup remains possible.
+        // A deviation test may have left the directory read-only.
+        #[cfg(unix)]
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(&self.0);
     }
 }
