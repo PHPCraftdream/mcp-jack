@@ -6,7 +6,7 @@ How to put `JackLayer` in front of an `rmcp` `StreamableHttpService` in one proc
 - `examples/server.rs` serves it on a loopback port; `tests/embedding.rs` drives it with the Rust client over real TCP (signed call, unsigned refusal, non-admin refusal, replay, signed 501 for event streams, 405 for GET).
 - Limits: legacy MCP 2025-11-25, stateless JSON responses, no sessions, no SSE delivery, no cancellation, no modern profile. Keys in `build_service` are TEST ONLY.
 
-## A server that survives a restart (Linux and Windows)
+## A server that survives a restart
 
 `build_service` keeps users and nonces in memory, so a restart forgets both. `src/durable_server.rs` wires the pieces a real server needs and `examples/durable_server.rs` runs them as three commands kept apart on purpose:
 
@@ -24,7 +24,7 @@ Operating notes:
 
 - The audience is the deployment identity and the store is bound to it: pass it explicitly (for example `https://jack.example.org/mcp`), independent of the address that is bound, and keep it identical across restarts. The Host header allowed by the rmcp service is the audience's authority.
 - Ctrl-C or SIGTERM stops `serve` cleanly: `DurableHandle::close` refuses new admissions, waits for running ones and writes the clean marker. A process killed without it leaves the nonce store dirty; the next start then fails (`RecoveryRequired`, or `Unavailable` while the owner marker is still present) until an operator recovers it (`docs/operations.md`, "Durable nonce store across SDKs").
-- Protecting the data directory is the operator's job. Linux: private 0700 directory owned by the server user. Windows: the SDK checks nothing; run under a dedicated user and restrict the directory.
+- Protecting the data directory is the operator's job. Linux: private 0700 directory owned by the server user. Windows: the SDK checks nothing; run under a dedicated user and restrict the directory. Portable profile (macOS and every other target, per `docs/design/portable-file-profile.md`): the SDK checks nothing either; protecting the directory is the operator's responsibility. The example itself has no platform gate.
 - Before exposing it to a network, put a connection and request-rate limit in front of the service (tower `ConcurrencyLimitLayer` and `RateLimitLayer`). `JackLayer` verifies every signature, which costs CPU, and does not limit unauthenticated traffic.
 
 `tests/restart.rs`: `init`, serve, enroll with the invite, stop, serve again on the same directory: the enrolled user is still known, no second first-administrator invite can be issued, and the captured signed request is refused with `replayed_nonce`. Further tests: serving refuses a directory missing `nonces.db` or `state.json` and creates nothing; `init` refuses existing state and a seed that is not 32 bytes; a first invite is re-issued only after it expired. A control test shows the in-memory server accepting the same replay after a restart. The signal-driven stop of the example is not covered by a test.

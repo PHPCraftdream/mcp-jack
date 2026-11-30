@@ -98,7 +98,7 @@ covered by the shared corpus; the others are investigated, not changed.
 | 8 | Fetch adapter without Node | | | WHATWG path normalisation | unchanged |
 | 9 | Header `v2 <obs-text>` | `unsupported_version` | `malformed_auth` | `unsupported_version` | `unsupported_version` in all three (single header value; more than one is `malformed_auth` first) |
 | 10 | Bytes of native responses | HTML-escaped, compact `id` | as is | as is | unchanged; each response is signed over its own bytes, so no verdict differs |
-| 11 | Durable nonce store | yes | no | no | yes in all three SDKs now (optional; Linux and Windows): Go bbolt-backed private file; TypeScript a single JSON sealed document with an `.owner` marker; Rust a private-file store with an `.owner` marker |
+| 11 | Durable nonce store | yes | no | no | yes in all three SDKs now (optional; Linux strict / Windows / portable profile): Go bbolt-backed private file; TypeScript a single JSON sealed document with an `.owner` marker; Rust a private-file store with an `.owner` marker |
 | 12 | `jack.server.key` with a static signer | constructor refuses | allowed | constructor refuses | unchanged |
 | 13 | Store format and exclusion | bbolt and flock | JSON bundle and `.owner` marker | JSON bundle and `.owner` marker, path based checks | unchanged for the Go rotation store; the Rust and TypeScript durable nonce stores (landed after the reviewed commit) use the same private-file plus `.owner` exclusion pattern |
 | 14 | Serving lease released | after the physical write | before the physical write | before the physical write | unchanged; affects the latency of `close()` only |

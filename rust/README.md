@@ -14,7 +14,7 @@ The crate's current minimum supported Rust version is **1.88**. This is required
 
 **Verified caller identity (spec 02 section 3).** The tower layer inserts `mcp_jack::server::identity::VerifiedIdentity` — a `{kid, name, admin}` snapshot taken at verification time — as a typed request extension into every forwarded request (ordinary MCP POST and GET); handlers read it via `req.extensions().get::<VerifiedIdentity>()`. It has no public constructor or setter, and it is `Clone`, so a handler may retain its snapshot. Native `jack.*` calls never reach the wrapped handler and therefore carry no identity. Registry changes affect subsequent requests while an in-flight handler keeps its snapshot.
 
-**Embedding an `rmcp` server.** `tools/rmcp-embedding` (isolated crate, CI job `mcp-rmcp-embedding`) puts `JackLayer` in front of `rmcp` 3.9.0's `StreamableHttpService` in one process over TCP: legacy 2025-11-25, stateless JSON responses, exact allowed hosts and a whole-service deadline. Its tools read `VerifiedIdentity` from the request parts, an admin-only tool refuses other callers, and an event-stream answer is refused with a signed 501. The crate also shows a server whose users, first-administrator invite and replay protection survive a restart (`FileState`, `bootstrap_admin`, the durable nonce store, a server key read from a file; Linux and Windows) with separate `init`, `invite` and `serve` commands, and tests that restart it and refuse an incomplete directory. `JackLayer` does not limit unauthenticated traffic and each signature check costs CPU: put a connection and request-rate limit in front of it. Design and limits: `docs/design/rmcp-embedding.md`.
+**Embedding an `rmcp` server.** `tools/rmcp-embedding` (isolated crate, CI job `mcp-rmcp-embedding`) puts `JackLayer` in front of `rmcp` 3.9.0's `StreamableHttpService` in one process over TCP: legacy 2025-11-25, stateless JSON responses, exact allowed hosts and a whole-service deadline. Its tools read `VerifiedIdentity` from the request parts, an admin-only tool refuses other callers, and an event-stream answer is refused with a signed 501. The crate also shows a server whose users, first-administrator invite and replay protection survive a restart (`FileState`, `bootstrap_admin`, the durable nonce store, a server key read from a file; available on every platform, with the platform profiles below) with separate `init`, `invite` and `serve` commands, and tests that restart it and refuse an incomplete directory. `JackLayer` does not limit unauthenticated traffic and each signature check costs CPU: put a connection and request-rate limit in front of it. Design and limits: `docs/design/rmcp-embedding.md`.
 
 ```rust,ignore
 use bytes::Bytes;
@@ -370,14 +370,16 @@ The stage is a fresh direct child of `tools/consumer/.scratch/`; both drivers ar
 
 The consumer is a standalone edition-2024, rust-version-1.88 crate whose SDK dependency is only the extracted `.crate` — never the checkout (the adapter-driving harness crates named below are optional, feature-gated supporting dependencies). It resolves its dependency graph FRESH on Rust 1.88: no product lockfile is copied in, and the consumer-generated `Cargo.lock` must exist and differ byte-wise from the product `rust/Cargo.lock`, proving independent resolution (Cargo ignores a path-dependency's own lockfile). The feature matrix: the default features build first; `client-http` runs a real signed loopback request over a socket, and an unsigned 401 from the server must surface as `Unauthenticated`; `server-http` drives the real packaged adapter — the consumer builds `JackLayer` with `HandlerBuilder`, wraps an in-process inner service, and drives it through the SDK client, with wrong-pin and tampered-body refusals running through the same adapter. The adapter-only supporting crates `ed25519-dalek`/`getrandom`/`http`/`bytes`/`http-body-util`/`tower`/`futures` are optional harness-only deps behind the consumer's own `server-http` feature; the SDK dependency itself remains only the extracted `.crate`. CI uploads the `.crate` and inventory.json as workflow artifacts for parent inspection. This consumer run validates the packaged artifact on the declared MSRV with a fresh dependency resolution; it does not prove vulnerability-free dependencies or replace the locked product CI graph.
 
-## Candidate client rotation trust store (Linux and Windows)
+## Candidate client rotation trust store (Linux, Windows and portable)
 
-On Linux and Windows, `mcp_jack::rotation` exports `RotationStoreOptions` and
+`mcp_jack::rotation` exports `RotationStoreOptions` and
 `RotationTrustStore<C>`, where `C: FnMut() -> Result<u64, RotationError>` supplies
-Unix seconds. These store/controller/provider exports are gated by
-`#[cfg(any(target_os = "linux", windows))]`; other platforms retain the
-platform-independent rotation codecs, but the file-backed stateful APIs described
-here are unavailable/unsupported and fail closed. The independent out-of-band
+Unix seconds. These store/controller/provider exports are available on all three
+profiles: Linux (strict), Windows, and the portable profile (macOS and every
+other target; see the portable profile paragraph below). The former
+`#[cfg(any(target_os = "linux", windows))]` gates on the store and provider APIs
+are gone; gates on `target_os = "linux"` that guard the Linux-only `rustix` code
+and the Linux privacy tests remain. The independent out-of-band
 binding, window (1..120 seconds), and checkpoint are mandatory. They are not
 adopted from an opened file or network response. Static credentials and existing
 clients are unchanged.
@@ -405,6 +407,25 @@ flush, so the last rename may not survive power loss. Final-component symlink
 refusal is best effort. Rust on stable Rust does not verify directory-object
 identity; a replaced parent directory is caught by the owner-marker check only,
 not by directory-identity verification. See the [Windows paragraph in the operations guide](../docs/operations.md#durable-nonce-store-across-sdks).
+
+**Portable profile (macOS and every other target):** per
+[the portable file profile design](../docs/design/portable-file-profile.md), the
+store runs on every platform that is not Linux or Windows; there is no
+unsupported-platform refusal. The store logic and its formats, recovery rules,
+error codes and fail-closed behavior are identical on every platform; what it
+does not do is check the directory: directory privacy (owner, mode, ancestors)
+is the operator's responsibility, the filesystem type is not restricted, and
+final-component symlink refusal is best effort (where `lstat` reports one). The
+owner marker is an exclusive create, as on Windows. File data is flushed with
+`F_FULLFSYNC` on macOS; there is no fallback, so a filesystem that rejects it
+(for example an SMB mount) fails closed instead of opening. Directory flush
+after replacement is best effort where the directory can be opened and flushed.
+**Portable UNVERIFIED:** portable-profile directory flush behavior is UNVERIFIED
+on macOS, FreeBSD and every other target; the flush is best effort where
+possible, and the macOS CI jobs exercise it without making its behavior verified
+or guaranteed. The
+`bbolt` `F_SETLK` lock scope on Solaris/illumos/AIX is separately UNVERIFIED;
+FreeBSD is compile-only in CI (Go and `x86_64-unknown-freebsd`, never run).
 
 **Windows UNVERIFIED:** the documentation and tests do not establish power-loss
 durability of the last directory-entry replacement; behavior on network shares
@@ -472,14 +493,13 @@ The caller explicitly requests any next page; the explicit HTTP sender is
 `RotationHttpClient` (see the next section). Server-side signing integration is
 documented separately.
 
-### Candidate rotation HTTP refresh client (Linux and Windows; `client-http`)
+### Candidate rotation HTTP refresh client (`client-http`)
 
-On Linux and Windows, with the `client-http` feature,
+With the `client-http` feature,
 `mcp_jack::client::RotationHttpClient` (module
 `mcp_jack::client::rotation_http`) pairs the candidate ordinary-response controller
-with one explicit POST. Its export and module are gated by
-`#[cfg(all(any(target_os = "linux", windows), feature = "client-http"))]`; on
-other platforms this API is absent/unsupported. Each call reads the caller-owned
+with one explicit POST. Its platform gate is gone; it is available on every
+platform profile behind the `client-http` feature. Each call reads the caller-owned
 `RotationTrustStore`, requests exactly one
 `jack.server.key` page after the store's ACKed head cursor, and feeds the raw signed response
 to `RotationController::accept_refresh` with the expected id `"1"`. There is still no automatic
@@ -545,10 +565,11 @@ verified-runtime claim. Server-side integration is described under "Candidate se
 
 ### Candidate server ring state and `jack.server.key` page service
 
-This state/codec logic is platform-independent; on Linux and Windows the
-stateful store and serving provider are available as described in the next two
-sections. The store/provider APIs are gated to those targets; other platforms are
-unsupported and fail closed.
+This state/codec logic is platform-independent; the stateful store and serving
+provider are available on all three profiles (Linux strict, Windows, portable)
+as described in the next two
+sections. The former Linux+Windows-only gates on the store/provider APIs are
+gone; no platform is refused as unsupported.
 
 `validate_server_snapshot`, `validate_server_publication`,
 `encode_server_snapshot` and `decode_server_snapshot` model the protected server
@@ -575,19 +596,19 @@ the ring is `rotation_state_unavailable`. Callers must still perform the
 authoritative clock check and signer-eligibility selection before building a page
 and the final emission guard after it.
 
-### Candidate server ring store (Linux and Windows)
+### Candidate server ring store (Linux, Windows and portable)
 
-On Linux and Windows, `RotationServerStore` keeps the protected
+`RotationServerStore` keeps the protected
 `ServerSnapshot` using the same cross-platform private-file protocol described
 for the client trust store: an exclusive owner marker, bounded same-directory
 temporary-file replacement, flushed file contents, and a checksum seal for
-accidental corruption only. The Linux and Windows privacy/durability profiles
+accidental corruption only. The platform privacy/durability profiles
 differ as described above; no stronger Windows rename or power-loss guarantee is
-implied. A separate file domain ensures a client file and a server file are never
+implied, and the portable profile adds no privacy checks. A separate file domain ensures a client file and a server file are never
 interchangeable. `RotationServerStore` and `RotationServerStoreOptions` are
-exported by `mcp_jack::rotation` under
-`#[cfg(any(target_os = "linux", windows))]`; on other platforms the store API is
-absent/unsupported.
+exported by `mcp_jack::rotation` on every platform; the former
+`#[cfg(any(target_os = "linux", windows))]` gate is gone and there is no
+unsupported-platform refusal.
 `initialize_unused` takes `RotationServerStoreOptions` (independent endpoint/audience,
 window, checkpoint and the opaque `anchor_reference` of the anchor key) and never
 replaces an existing file; `open` acquires the exclusive owner, marks the dirty
@@ -605,13 +626,15 @@ cleans the store. Signer selection and response authorization are provided by th
 
 ### Candidate server rotation provider, `jack.server.key` tool and rotating response signing
 
-On Linux and Windows, `mcp_jack::rotation` exports `RotationServerProvider<C>`,
+On every platform profile (Linux strict, Windows, portable),
+`mcp_jack::rotation` exports `RotationServerProvider<C>`,
 `RotationServerKey`, `PinnedRotationSigner` and `RotationPublication` over the
 `RotationServerStore` of the previous section (the same clock shape
-`C: FnMut() -> Result<u64, RotationError>`). These exports are gated by
-`#[cfg(any(target_os = "linux", windows))]`; `server::durable` and
-`server::server_key` modules are likewise gated in `server/mod.rs`. Other
-platforms do not expose these APIs and are unsupported/fail closed. The provider
+`C: FnMut() -> Result<u64, RotationError>`). Their former
+`#[cfg(any(target_os = "linux", windows))]` gates are gone, and the
+`server::durable` and
+`server::server_key` modules in `server/mod.rs` are no longer platform-gated
+either. The provider
 binds one concrete
 store, shared as `Arc<Mutex<RotationServerStore<C>>>`, to an out-of-band signer
 inventory of caller-owned `{reference, signer}` handles. Construction pins each

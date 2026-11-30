@@ -78,4 +78,4 @@ The matrix pins observable cross-language guarantees: signer selection at the P 
 
 Not covered: single-page refresh only (no pagination); no quarantine/conflict, capacity/compaction, concurrent publishers, or restart/recovery; no bridge-expired refusal; no Windows/macOS runs; no durable-nonce profile; no fuzzing. Per-language deeper coverage stays in the SDK test suites.
 
-All three rotation store backends are Linux private-file stores, so the CI job is ubuntu-only and local non-Linux runs are unsupported by design.
+The three rotation store backends map to three profiles: a Linux strict private-file store, a Windows profile, and a portable profile for macOS and other platforms. Nevertheless, the interop CI job remains ubuntu-only, and local non-Linux matrix runs are unsupported by design.

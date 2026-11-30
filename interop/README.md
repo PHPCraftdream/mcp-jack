@@ -405,7 +405,7 @@ Limits: single-page refresh only (no pagination); no quarantine/conflict coverag
 
 Entry point: `node interop/durable.mjs [--targets <file>] [--servers <l,l,...>] [--clients <l,l,...>] [--list] [--self-test]`. Exit codes match section 3 (0 pass, 1 scenario failure, 2 usage/self-test failure).
 
-Normative source: `spec/candidate/durable-nonces.md`. Each SDK implements it through its durable store: Go `durable/`, Rust `rust/src/server/durable/durable_*.rs`, TypeScript `ts/src/server/durable/*.ts`. The durable stores are Linux-only, so the matrix runs on Linux only (CI job `durable-interop`).
+Normative source: `spec/candidate/durable-nonces.md`. Each SDK implements it through its durable store: Go `durable/`, Rust `rust/src/server/durable/durable_*.rs`, TypeScript `ts/src/server/durable/*.ts`. The durable stores are available via three platform profiles (Linux strict / Windows / portable), but this matrix itself remains Linux-only (CI job `durable-interop`).
 
 Executable flag contract (same names in all three interop servers): `--durable-dir <dir>` admits requests through the language's durable nonce store with store file `<dir>/nonces`; deployment identity comes from `--aud`; store window and verifier window both come from `--durable-window` (default 30, integer 1..120). Absent flags mean unchanged behaviour. `--durable-init` performs the explicit out-of-band store initialization, prints `{"durable_initialized":true}` and exits 0. A dirty store after an unclean stop refuses startup with no ready line.
 
