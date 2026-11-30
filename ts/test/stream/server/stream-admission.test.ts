@@ -33,9 +33,6 @@ const SVC_PUBLIC_KEY = seedSignerByName("svc").publicKey();
 const DEPLOYMENT = "stream-admission-test-deployment";
 const DURABLE_WINDOW = 30;
 
-/** The durable store profile supports Linux privacy checks and Windows ordinary-file semantics. */
-const storeSupported = STORE_PLATFORM !== "unsupported";
-
 test("stream server: the per-identity concurrent stream limit refuses before any byte", { timeout: 30_000 }, async () => {
   const harness = newStreamServer({ streams: { maxConcurrentStreams: 1 } });
   let calls = 0;
@@ -153,7 +150,7 @@ test("stream server: the nonce is reserved before the stream opens and the repla
   assert.ok(!replayBody.includes("jack:"), "the refusal body carries no signed frame");
 });
 
-test("stream server: a durable-store replay is refused while the first handler still runs", { skip: !storeSupported, timeout: 30_000 }, async () => {
+test("stream server: a durable-store replay is refused while the first handler still runs", { timeout: 30_000 }, async () => {
   // A fresh private temp directory for the durable store, as in
   // ts/test/server/durable/admission.test.ts (owner marker, 0700 directory).
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-stream-admission-")));

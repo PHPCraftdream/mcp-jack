@@ -23,7 +23,6 @@ import { rotation } from "../../../src/index.js";
 import { corpus, WINDOW } from "../../support/rotation-server-fixtures.js";
 import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
-const storeSupported = STORE_PLATFORM !== "unsupported";
 const START = 1000;
 const GRACE = rotation.ROTATION_GRACE_SECONDS;
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
@@ -140,7 +139,7 @@ async function assertUnsignedRefusal(response: Response): Promise<void> {
   assert.equal(parsed.error?.message, "response authorization unavailable");
 }
 
-test("rotation handler: forwarded answers are signed with the selected key", { skip: !storeSupported }, async (context) => {
+test("rotation handler: forwarded answers are signed with the selected key", async (context) => {
   const env = wiring(context);
   const body = utf8('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
   const { request, sig } = signedRequest(env.caller, "POST", "/mcp", body);
@@ -160,7 +159,7 @@ test("rotation handler: forwarded answers are signed with the selected key", { s
     "only the selected key's signature verifies");
 });
 
-test("rotation handler: the jack.server.key page is served and signed by the selected key", { skip: !storeSupported }, async (context) => {
+test("rotation handler: the jack.server.key page is served and signed by the selected key", async (context) => {
   const env = wiring(context);
   const anchor = env.signers[0];
   assert.ok(anchor);
@@ -182,7 +181,7 @@ test("rotation handler: the jack.server.key page is served and signed by the sel
   assert.equal(env.audit.events().length, 0);
 });
 
-test("rotation handler: the old key signs until activation and the new key after it", { skip: !storeSupported }, async (context) => {
+test("rotation handler: the old key signs until activation and the new key after it", async (context) => {
   const env = wiring(context);
   env.provider.announce("ref-1", env.kids[1] as string);
   const body = utf8('{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
@@ -216,7 +215,7 @@ test("rotation handler: the old key signs until activation and the new key after
     "the old key stopped signing at activation");
 });
 
-test("rotation handler: the cutoff is strict — at exactly the cutoff the successor signs", { skip: !storeSupported }, async (context) => {
+test("rotation handler: the cutoff is strict — at exactly the cutoff the successor signs", async (context) => {
   const env = wiring(context);
   env.provider.announce("ref-1", env.kids[1] as string);
   env.setStoreNow(START + GRACE);
@@ -234,7 +233,7 @@ test("rotation handler: the cutoff is strict — at exactly the cutoff the succe
     "the retired key is ineligible at its exact cutoff");
 });
 
-test("rotation handler: retirement between selection and completion discards the signature", { skip: !storeSupported }, async (context) => {
+test("rotation handler: retirement between selection and completion discards the signature", async (context) => {
   const samples: number[] = [];
   let fallback = START;
   const env = wiring(context, { storeNow: () => { const next = samples.shift(); return next === undefined ? fallback : next; } });
@@ -248,7 +247,7 @@ test("rotation handler: retirement between selection and completion discards the
   assert.equal(env.nextCalls.count, 1, "the forwarded call happened, only its signature was discarded");
 });
 
-test("rotation handler: closed and fenced stores fail closed with the unsigned refusal", { skip: !storeSupported }, async (context) => {
+test("rotation handler: closed and fenced stores fail closed with the unsigned refusal", async (context) => {
   const closedEnv = wiring(context);
   closedEnv.store.close();
   const first = signedRequest(closedEnv.caller, "GET", "/mcp", new Uint8Array(0));
@@ -260,7 +259,7 @@ test("rotation handler: closed and fenced stores fail closed with the unsigned r
   await assertUnsignedRefusal(await fencedEnv.handle(second.request));
 });
 
-test("rotation handler: a page that does not match the committed ring refuses the response", { skip: !storeSupported }, async (context) => {
+test("rotation handler: a page that does not match the committed ring refuses the response", async (context) => {
   const impostor = new InMemorySigner(signerSeed(2));
   const wrongPage: NativeTools = {
     call: (c: NativeCall) => {

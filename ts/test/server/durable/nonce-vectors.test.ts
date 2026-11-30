@@ -42,7 +42,6 @@ import type { DurableDocument, DurableMetadata, DurableReceipt } from "../../../
 import { JackError } from "../../../src/core/errors.js";
 import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
-const storeSupported = STORE_PLATFORM !== "unsupported";
 const DEPLOYMENT = "candidate-test-deployment";
 const WINDOW = 30;
 const AUD = "https://candidate-vector.test";
@@ -488,7 +487,7 @@ function unavailableCode(error: unknown): boolean {
   return error instanceof JackError && error.code === "durability_unavailable";
 }
 
-test("shared nonce vectors: verdict table drives every case", { skip: !storeSupported }, (context) => {
+test("shared nonce vectors: verdict table drives every case", (context) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-nonce-vectors-")));
   if (STORE_PLATFORM === "linux") chmodSync(root, 0o700);
   context.after(() => rmSync(root, { recursive: true, force: true }));

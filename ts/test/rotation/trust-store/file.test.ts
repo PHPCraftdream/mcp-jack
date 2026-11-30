@@ -1,15 +1,14 @@
 import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { test } from "node:test";
 import { RotationFileOwner } from "../../../src/rotation/trust-store/file.js";
 import { RotationError } from "../../../src/rotation/wire/record.js";
 
-const storeSupported = STORE_PLATFORM !== "unsupported";
 const linuxPrivacyProfile = STORE_PLATFORM === "linux";
 const childTimeout = STORE_PLATFORM === "win32" ? 30_000 : 3_000;
 const moduleURL = new URL("../../../src/rotation/trust-store/file.js", import.meta.url).href;
@@ -21,7 +20,7 @@ function directory(): string {
   return root;
 }
 
-test("private file owner: exclusive unused create, exact CAS, owned reads, clean close", { skip: !storeSupported }, (context) => {
+test("private file owner: exclusive unused create, exact CAS, owned reads, clean close", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");
@@ -48,7 +47,7 @@ test("private file owner: exclusive unused create, exact CAS, owned reads, clean
   reopened.close();
 });
 
-test("private file owner: fenced/abandoned marker never auto-breaks across processes", { skip: !storeSupported }, (context) => {
+test("private file owner: fenced/abandoned marker never auto-breaks across processes", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "state");
@@ -106,7 +105,7 @@ test("private file owner: Linux privacy profile rejects aliases and unsafe files
   assert.equal(fifoProbe.status, 0, fifoProbe.stderr);
 });
 
-test("private file owner: marker replacement is not repaired", { skip: !storeSupported }, (context) => {
+test("private file owner: marker replacement is not repaired", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "owned");
@@ -119,24 +118,32 @@ test("private file owner: marker replacement is not repaired", { skip: !storeSup
   assert.equal(readFileSync(path, "utf8"), "public intact fixture");
 });
 
-test("private file owner: absolute normalized path validation", { skip: !storeSupported }, (context) => {
+test("private file owner: absolute normalized path validation", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
-  const path = join(root, "state");
+  const nested = join(root, "nested");
+  mkdirSync(nested, { mode: 0o700 });
+  const path = join(nested, "state");
   RotationFileOwner.initializeUnused(path, Buffer.from("initial public fixture"));
   const owner = RotationFileOwner.open(path);
   owner.close();
   const relativePath = `mcp-jack-relative-${process.pid}-${randomBytes(8).toString("hex")}`;
   assert.throws(() => RotationFileOwner.initializeUnused(relativePath, Buffer.from("not created")), code("rotation_state_unavailable"));
   assert.throws(() => RotationFileOwner.open(relativePath), code("rotation_state_unavailable"));
+  for (const path of ["relative", "./state"]) {
+    assert.throws(() => RotationFileOwner.initializeUnused(path, Buffer.from("not created")), code("rotation_state_unavailable"));
+    assert.throws(() => RotationFileOwner.open(path), code("rotation_state_unavailable"));
+  }
   assert.equal(existsSync(relativePath), false);
-  const noncanonical = root + (STORE_PLATFORM === "win32" ? "\\.\\noncanonical" : "/./noncanonical");
+  const noncanonical = root + sep + "nested" + sep + ".." + sep + "nested" + sep + "state";
+  assert.equal(existsSync(path), true);
+  assert.equal(existsSync(noncanonical), true);
+  // Linux rejects this spelling through privateDirectory's strict path/privacy validation.
   assert.throws(() => RotationFileOwner.initializeUnused(noncanonical, Buffer.from("not created")), code("rotation_state_unavailable"));
   assert.throws(() => RotationFileOwner.open(noncanonical), code("rotation_state_unavailable"));
-  assert.equal(existsSync(noncanonical), false);
 });
 
-test("private file owner: Windows refuses final-component symlinks when creatable", { skip: STORE_PLATFORM !== "win32" }, (context) => {
+test("private file owner: portable and Windows profiles refuse final-component symlinks when creatable", { skip: STORE_PLATFORM === "linux" }, (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const target = join(root, "target");
@@ -145,8 +152,8 @@ test("private file owner: Windows refuses final-component symlinks when creatabl
   try { symlinkSync(target, symbolic); }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EPERM" || code === "EACCES") {
-      context.skip("Creating Windows symlinks requires Developer Mode or elevated SeCreateSymbolicLinkPrivilege");
+    if (code === "EPERM" || code === "EACCES" || code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "ENOSYS") {
+      context.skip("The host does not permit or support creating symbolic links");
       return;
     }
     throw error;
@@ -156,17 +163,7 @@ test("private file owner: Windows refuses final-component symlinks when creatabl
   assert.equal(existsSync(symbolic + ".owner"), false, "refusal releases the just-acquired owner marker");
 });
 
-test("private file owner unsupported platforms fail closed before file creation", { skip: STORE_PLATFORM === "win32" ? "Unsupported-platform behavior is exercised only on unsupported hosts" : STORE_PLATFORM !== "unsupported" }, (context) => {
-  const root = directory();
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  const path = join(root, "unsupported");
-  assert.throws(() => RotationFileOwner.initializeUnused(path, Buffer.from("not created")), code("rotation_state_unavailable"));
-  assert.throws(() => RotationFileOwner.open(path), code("rotation_state_unavailable"));
-  assert.equal(existsSync(path), false);
-  assert.equal(existsSync(path + ".owner"), false);
-});
-
-test("private file owner: actual pre/post-rename unknown outcomes retain one-attempt restart gate", { skip: !storeSupported }, (context) => {
+test("private file owner: actual pre/post-rename unknown outcomes retain one-attempt restart gate", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const outcome of ["before", "after"]) {
