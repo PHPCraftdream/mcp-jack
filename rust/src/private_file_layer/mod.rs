@@ -193,11 +193,17 @@ mod tests {
     }
 
     // false: the host lacks the symlink privilege (os error 1314), so the test returns early.
+    // JACK_REQUIRE_SYMLINKS=1 (set on the CI Windows runner) turns that skip into a failure,
+    // so a green CI run proves the link was created and the checks ran.
     #[cfg(windows)]
     fn symlink_created(result: std::io::Result<()>) -> bool {
         match result {
             Ok(()) => true,
             Err(error) if error.raw_os_error() == Some(1314) => {
+                assert!(
+                    std::env::var("JACK_REQUIRE_SYMLINKS").as_deref() != Ok("1"),
+                    "the symlink privilege is required here (JACK_REQUIRE_SYMLINKS=1): {error}"
+                );
                 eprintln!("SKIP: creating a symlink needs Developer Mode or the symlink privilege: {error}");
                 false
             }
