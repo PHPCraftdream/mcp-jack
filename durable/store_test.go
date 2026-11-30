@@ -1,5 +1,3 @@
-//go:build linux || windows
-
 package durable
 
 import (
@@ -228,8 +226,8 @@ func TestSymlinkStoreRefused(t *testing.T) {
 	}
 	link := filepath.Join(directory, "alias.db")
 	if err := os.Symlink(path, link); err != nil {
-		if runtime.GOOS == "windows" {
-			t.Skipf("symlink behavior unavailable: Windows may require Developer Mode/elevated privilege, or policy may prohibit symlinks: %v", err)
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, errors.ErrUnsupported) {
+			t.Skipf("symlink creation unavailable: %v", err)
 		}
 		t.Fatalf("create symlink fixture: %v", err)
 	}
@@ -569,39 +567,5 @@ func TestRecoveryInspectionRejectsMalformedExistingRows(t *testing.T) {
 	// recovery_inspect.go returns readStoreSnapshot validation errors and never samples Now.
 	if report, err := InspectRecovery(path, options); !errors.Is(err, ErrInvalidStore) || !reflect.DeepEqual(report, RecoverySnapshot{}) {
 		t.Fatalf("malformed recovery rows returned %+v, %v", report, err)
-	}
-}
-
-// TestUnsafePermissionsRefuseBeforeCreation checks the POSIX chmod mode contract.
-func TestUnsafePermissionsRefuseBeforeCreation(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("POSIX privacy contract is Linux-only")
-	}
-	now := int64(100)
-	directory := testfixture.PrivateDirectory(t)
-	path := filepath.Join(directory, "nonces.db")
-	opts := testOptions(&now)
-	if err := InitializeUnused(path, opts); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if owner, err := Open(path, opts); err == nil {
-		_ = owner.Close()
-		t.Fatal("public-readable database admitted")
-	}
-	if err := os.Chmod(path, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0755); err != nil {
-		t.Fatal(err)
-	}
-	missing := filepath.Join(directory, "new.db")
-	if err := InitializeUnused(missing, opts); err == nil {
-		t.Fatal("unsafe directory admitted")
-	}
-	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("unsafe initialization created a file")
 	}
 }

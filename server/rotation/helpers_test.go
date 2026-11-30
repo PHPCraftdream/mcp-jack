@@ -1,5 +1,3 @@
-//go:build linux || windows
-
 package rotationserver_test
 
 import (
@@ -121,8 +119,8 @@ func (key signingHook) Sign(message []byte) ([]byte, error) {
 	return key.testSigner.Sign(message)
 }
 
-// privateDirectory returns a fresh temporary directory. The Linux private-file profile needs a
-// resolved path with mode 0700; Windows enforces no privacy and takes the directory as is.
+// privateDirectory returns a fresh temporary directory. Linux enforces its
+// private-file profile; other targets use the temporary directory directly.
 func privateDirectory(t *testing.T) string {
 	t.Helper()
 	directory := t.TempDir()
