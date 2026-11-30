@@ -91,14 +91,37 @@ existing file. Normal startup uses only `RotationTrustStore.open(stateFile,
 options)`; missing, incompatible, dirty, unsafe or uncertain state is a refusal,
 not an instruction to initialize, reset or retry.
 
-The concrete profile is synchronous, single-process/cooperating-owner storage on
-private Linux ext4/XFS/Btrfs directories. The immediate parent must belong to the
-current UID with mode 0700; state and owner files use mode 0600. Symlink/hardlink,
-unsafe-owner/mode and unsupported-platform/filesystem cases fail closed. An
-exclusive random owner marker and a dirty logical epoch prevent accidental
-concurrent/restart admission. Stale markers are never broken by PID checks or
-removed automatically. Unknown write outcomes retain the startup gate and
-artifacts; do not delete them to make startup succeed.
+The concrete synchronous rotation file stores are supported on Linux and Windows,
+and their APIs are exported through the `rotation` namespace in
+`src/rotation/index.ts`. `STORE_PLATFORM` and `storePlatformForPath` select
+`linux`, `win32` or `unsupported`; other platforms fail closed, as do Windows
+paths that are not absolute and normalized.
+
+Both platform profiles preserve the same candidate contract: `binding`, `window`
+(1–120 seconds) and `checkpoint` come from an independent out-of-band source and
+stay immutable; initialization is explicit for a provably unused profile; bounded
+state, strict recovery rules, a single owner, and fail-closed handling of dirty,
+unsafe or uncertain outcomes remain in force. An exclusive owner marker and a
+dirty logical epoch prevent concurrent/restart admission. Stale markers are never
+broken by PID checks or removed automatically. Unknown write outcomes retain the
+startup gate and artifacts; do not delete them to make startup succeed.
+
+On Linux, the immediate parent must belong to the current UID with mode 0700;
+state and owner files must be regular, current-UID files with mode 0600 and one
+hard link. Ancestors are checked for ownership and unsafe write permissions; only
+ext4, XFS and Btrfs are accepted. Opens use `O_NOFOLLOW`, and updates flush the
+containing directory. Unsafe owner/mode, link, symlink and unsupported-filesystem
+cases fail closed.
+
+On Windows, the SDK does not check directory privacy, ACLs, owners or ancestors:
+run it under a dedicated user and protect the store directory yourself. Files are
+flushed before same-directory rename, but there is no directory flush, so rename
+after file fsync does not guarantee directory-entry persistence after power loss.
+Final-component symlink refusal is best effort. See the Windows paragraph in [the
+operations guide](../docs/operations.md); Windows behavior marked **UNVERIFIED**
+in [audit section 6](../docs/design/windows-sdk-audit.md#6-outcome) includes
+power-loss survival, network/non-NTFS filesystems, replacement while an external
+handle is open, and junction/reparse-point refusal.
 
 The protected bundle contains separate logical whole-snapshot and authoritative
 ClockGuard records. `snapshot()` is a committed read, not a fresh clock sample,
@@ -180,10 +203,12 @@ body delivery. Transport/deadline helpers are not namespace exports.
 
 ### Candidate server ring state and `jack.server.key` page service
 
-The server side of the candidate protocol is built bottom-up. The state and page
-functions below are pure; `rotation.RotationServerStore` adds the concrete private
-Linux store. Signer selection and response authorization exist on the provider; the HTTP and
-native wiring below is additive to the unchanged current-v1 adapters.
+The server side of the candidate protocol is built bottom-up. The state and page functions below are
+platform-independent; `rotation.RotationServerStore` is a file store supported
+on Linux and Windows. On other platforms, `STORE_PLATFORM` is `unsupported` and
+the store fails closed; see the platform notes above. Signer selection and
+response authorization exist on the provider; the HTTP and native wiring below
+is additive to the unchanged current-v1 adapters.
 
 `rotation.validateRotationServerSnapshot`, `validateRotationServerPublication`,
 `encodeRotationServerSnapshot` and `decodeRotationServerSnapshot` model the
@@ -208,26 +233,36 @@ page reaches the head. A cursor outside the retained ring or with a wrong hash i
 check and signer-eligibility selection before building a page and the final
 emission guard after it.
 
-`rotation.RotationServerStore` keeps one protected server ring in the same private
-file profile as the client trust store (exclusive owner marker, atomic
-temp-fsync-rename, directory fsync, checksum seal for accidental corruption only),
-under a separate file domain, so a client file and a server file can never be
-opened as each other. `initializeUnused(path, options)` takes the independent
-endpoint/audience/window/checkpoint plus the opaque `anchorReference` of the anchor
-key and never replaces an existing file; `open` acquires the exclusive owner, sets
-the dirty serving epoch before the first clock sample and refuses dirty, fenced or
-unsafe state without clearing it. The server ClockGuard is separate from the nonce
-store and the client trust: `advanceAndCheck` and `checkSnapshotClock` are the only
-operations that move the monotone high-water mark, a rollback or invalid sample
-latches `unsafe` and a later catch-up never clears it. `compareAndSwap(expected,
-desired, clock)` writes exactly one validated fixed-P publication when the stored
-ring and guard still equal the captured values; it never rewrites the ClockGuard,
-and an uncertain outcome fences the owner and reports `rotation_state_unknown`
-without retry. `acquireServingLease()` holds the dirty epoch until its idempotent
-release; `close()` refuses new operations at once but only completes after every
-lease is released, because synchronous code cannot wait. A fenced or crashed owner
-keeps its marker and dirty state until an explicit supported recovery exists; none
-is provided here. A self-consistent backup rollback is not detected.
+`rotation.RotationServerStore` keeps one bounded, validated server ring under the
+same platform-aware file profile as the client trust store, with an exclusive
+owner marker and checksum seal for accidental corruption only; a separate file
+domain prevents opening a client file as a server file or vice versa. The
+immutable out-of-band binding, window and checkpoint and the fail-closed
+dirty/unsafe/unknown startup rules are shared across Linux and Windows. Linux
+uses the directory and file protections described above. On Windows, directory
+privacy is the operator's responsibility and there is no directory flush, so a
+rename after file fsync is not a power-loss durability guarantee; final-component
+symlink refusal is best effort. See [the Windows operations notes](../docs/operations.md)
+and [audit section 6](../docs/design/windows-sdk-audit.md#6-outcome), including
+its UNVERIFIED items.
+
+`rotation.RotationServerStore.initializeUnused(path, options)` takes the
+independent endpoint/audience/window/checkpoint plus the opaque `anchorReference`
+of the anchor key and never replaces an existing file; `open` acquires the
+exclusive owner, sets the dirty serving epoch before the first clock sample and
+refuses dirty, fenced or unsafe state without clearing it. The server ClockGuard
+is separate from the nonce store and the client trust: `advanceAndCheck` and
+`checkSnapshotClock` are the only operations that move the monotone high-water
+mark, a rollback or invalid sample latches `unsafe` and a later catch-up never
+clears it. `compareAndSwap(expected, desired, clock)` writes exactly one
+validated fixed-P publication when the stored ring and guard still equal the
+captured values; it never rewrites the ClockGuard, and an uncertain outcome
+fences the owner and reports `rotation_state_unknown` without retry.
+`acquireServingLease()` holds the dirty epoch until its idempotent release;
+`close()` refuses new operations at once but only completes after every lease is
+released, because synchronous code cannot wait. A fenced or crashed owner keeps
+its marker and dirty state until an explicit supported recovery exists; none is
+provided here. A self-consistent backup rollback is not detected.
 
 `rotation.RotationServerProvider(store, keys)` binds a `RotationServerStore` to the
 out-of-band signer inventory: each `{reference, signer}` handle is pinned (public

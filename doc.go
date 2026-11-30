@@ -4,6 +4,9 @@
 // protocol-native user management, and a verified caller identity handed to
 // the wrapped MCP handler.
 //
-// The SDK lives in subpackages (server, client, and the spec conformance
-// fixtures); this package only holds the module documentation.
+// The SDK is in subpackages: server, client, and spec conformance fixtures.
+// The root package contains only module documentation.
+//
+// The durable nonce and rotation file stores support Linux and Windows; their
+// file backend fails closed on macOS and other unsupported platforms.
 package jack

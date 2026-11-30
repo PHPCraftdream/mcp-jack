@@ -370,24 +370,48 @@ The stage is a fresh direct child of `tools/consumer/.scratch/`; both drivers ar
 
 The consumer is a standalone edition-2024, rust-version-1.88 crate whose SDK dependency is only the extracted `.crate` — never the checkout (the adapter-driving harness crates named below are optional, feature-gated supporting dependencies). It resolves its dependency graph FRESH on Rust 1.88: no product lockfile is copied in, and the consumer-generated `Cargo.lock` must exist and differ byte-wise from the product `rust/Cargo.lock`, proving independent resolution (Cargo ignores a path-dependency's own lockfile). The feature matrix: the default features build first; `client-http` runs a real signed loopback request over a socket, and an unsigned 401 from the server must surface as `Unauthenticated`; `server-http` drives the real packaged adapter — the consumer builds `JackLayer` with `HandlerBuilder`, wraps an in-process inner service, and drives it through the SDK client, with wrong-pin and tampered-body refusals running through the same adapter. The adapter-only supporting crates `ed25519-dalek`/`getrandom`/`http`/`bytes`/`http-body-util`/`tower`/`futures` are optional harness-only deps behind the consumer's own `server-http` feature; the SDK dependency itself remains only the extracted `.crate`. CI uploads the `.crate` and inventory.json as workflow artifacts for parent inspection. This consumer run validates the packaged artifact on the declared MSRV with a fresh dependency resolution; it does not prove vulnerability-free dependencies or replace the locked product CI graph.
 
-## Candidate Linux client trust store
+## Candidate client rotation trust store (Linux and Windows)
 
-On Linux, `mcp_jack::rotation` additionally exports `RotationStoreOptions` and
+On Linux and Windows, `mcp_jack::rotation` exports `RotationStoreOptions` and
 `RotationTrustStore<C>`, where `C: FnMut() -> Result<u64, RotationError>` supplies
-Unix seconds. The independent out-of-band binding, window (1..120 seconds), and
-checkpoint are mandatory. They are not adopted from an opened file or network
-response. Static credentials and existing clients are unchanged.
+Unix seconds. These store/controller/provider exports are gated by
+`#[cfg(any(target_os = "linux", windows))]`; other platforms retain the
+platform-independent rotation codecs, but the file-backed stateful APIs described
+here are unavailable/unsupported and fail closed. The independent out-of-band
+binding, window (1..120 seconds), and checkpoint are mandatory. They are not
+adopted from an opened file or network response. Static credentials and existing
+clients are unchanged.
 
 `initialize_unused` explicitly creates an unused store; `open` never creates or
-resets trust. The filesystem profile requires a private 0700 parent on local
-ext4/XFS/Btrfs, safe owned/root ancestors, no followed symlinks, and owner-only
-0600 regular single-link files. Operations are relative to an opened parent
-descriptor; subsequent use also verifies its pathname identity. A random O_EXCL
-owner marker remains held for the entire owner lifetime. There is no stale-PID
-break, automatic dirty-state recovery, or backup adoption.
+resets trust. The common store contract is a bounded sealed bundle containing
+separate serialized snapshot and ClockGuard records, a random create-exclusive
+owner marker held for the owner's lifetime, same-directory temporary-file
+replacement, and fail-closed handling of dirty, fenced, or uncertain state. There
+is no stale-PID break, automatic dirty-state recovery, or backup adoption.
 
-The protected bundle contains separate serialized snapshot and ClockGuard
-records. The copied snapshot clock is a CAS dependency, not fresh time authority.
+**Linux private-file profile:** the parent directory must be owned by the current
+uid and private mode 0700; its ancestors must be safe owned/root directories.
+The filesystem allow-list is ext4, XFS, and Btrfs. Files must be regular,
+single-link, mode 0600, and owned by the current uid. Directory/file access uses
+no-follow operations (`O_NOFOLLOW`); the parent is opened and its pathname
+identity rechecked. File data and directory entries are synced, including
+directory fsync after replacement.
+
+**Windows profile:** the SDK does not check or set access to the store directory.
+The operator should run under a dedicated user and protect the directory for
+that user only; this is an operational recommendation, not an SDK-enforced ACL.
+The file is flushed before same-directory replacement, but there is no directory
+flush, so the last rename may not survive power loss. Final-component symlink
+refusal is best effort. Rust on stable Rust does not verify directory-object
+identity; a replaced parent directory is caught by the owner-marker check only,
+not by directory-identity verification. See the [Windows paragraph in the operations guide](../docs/operations.md#durable-nonce-store-across-sdks).
+
+**Windows UNVERIFIED:** the documentation and tests do not establish power-loss
+durability of the last directory-entry replacement; behavior on network shares
+or filesystems other than NTFS; or (where relevant) reparse point/junction refusal
+and concurrent-reader atomicity. See [Windows SDK audit §6](../docs/design/windows-sdk-audit.md#6-outcome); do not infer guarantees from the shared store contract.
+
+The copied snapshot clock is a CAS dependency, not fresh time authority.
 `advance_and_check` durably advances monotone H; rollback or an out-of-domain
 sample latches unsafe state, and catch-up does not clear it. `check_snapshot_clock`
 also checks the exact expected snapshot without suppressing clock advancement.
@@ -395,16 +419,15 @@ also checks the exact expected snapshot without suppressing clock advancement.
 and current guard, replacing only the snapshot record. A decoded page or a
 successful primitive file write is not an authenticated refresh or trust ACK.
 
-The callback and synchronous I/O must be bounded. The SDK does not preempt a
+The callback and synchronous I/O must be bounded; the SDK does not preempt a
 stalled callback. Rust's mutable owner API serializes safe access; a callback
 panic leaves the owner busy and its dirty epoch/marker intact. Callback errors
 are sanitized. Callers own lifecycle: only explicit healthy `close` writes clean
-state and releases the marker. Dropping an owner never silently performs close.
+state and releases the marker; dropping an owner never silently performs close.
 Any uncertain mutation fails closed with retained artifacts and no retry/reset.
-The 16MiB bound is logical, not a physical-volume or power-loss guarantee;
-checksums detect accidental corruption and are not a MAC or rollback oracle.
-
-Other operating systems do not export this Linux-only store API.
+The 16MiB bound is logical,
+not a physical-volume or power-loss guarantee; checksums detect accidental
+corruption and are not a MAC or rollback oracle.
 
 ### Candidate ordinary-response controller
 
@@ -449,11 +472,15 @@ The caller explicitly requests any next page; the explicit HTTP sender is
 `RotationHttpClient` (see the next section). Server-side signing integration is
 documented separately.
 
-### Candidate rotation HTTP refresh client (Linux + `client-http`)
+### Candidate rotation HTTP refresh client (Linux and Windows; `client-http`)
 
-On Linux with the `client-http` feature, `mcp_jack::client::RotationHttpClient` (module
-`mcp_jack::client::rotation_http`) pairs the candidate ordinary-response controller with one
-explicit POST. Each call reads the caller-owned `RotationTrustStore`, requests exactly one
+On Linux and Windows, with the `client-http` feature,
+`mcp_jack::client::RotationHttpClient` (module
+`mcp_jack::client::rotation_http`) pairs the candidate ordinary-response controller
+with one explicit POST. Its export and module are gated by
+`#[cfg(all(any(target_os = "linux", windows), feature = "client-http"))]`; on
+other platforms this API is absent/unsupported. Each call reads the caller-owned
+`RotationTrustStore`, requests exactly one
 `jack.server.key` page after the store's ACKed head cursor, and feeds the raw signed response
 to `RotationController::accept_refresh` with the expected id `"1"`. There is still no automatic
 refresh, hidden retry, pagination, fallback key, proxy, or reset on this path.
@@ -514,11 +541,14 @@ let result = client.refresh(&mut store)?;
 The deadline is the configured transport timeout: an asynchronous round-trip budget, not exact
 wall-clock return. DNS, hosts, and roots are snapshotted at construction, and the loopback
 http/loopback-only URL policy applies as documented earlier in this README. Nothing here is a
-verified-runtime claim. Server-side integration is described under "Candidate Linux server rotation provider" below.
+verified-runtime claim. Server-side integration is described under "Candidate server rotation provider" below.
 
 ### Candidate server ring state and `jack.server.key` page service
 
-This layer is pure and cross-platform; the stateful Linux store and the serving provider are described in the next two sections.
+This state/codec logic is platform-independent; on Linux and Windows the
+stateful store and serving provider are available as described in the next two
+sections. The store/provider APIs are gated to those targets; other platforms are
+unsupported and fail closed.
 
 `validate_server_snapshot`, `validate_server_publication`,
 `encode_server_snapshot` and `decode_server_snapshot` model the protected server
@@ -545,12 +575,19 @@ the ring is `rotation_state_unavailable`. Callers must still perform the
 authoritative clock check and signer-eligibility selection before building a page
 and the final emission guard after it.
 
-### Candidate Linux server ring store
+### Candidate server ring store (Linux and Windows)
 
-`RotationServerStore` keeps the protected `ServerSnapshot` in the same private-file
-profile as the client trust store (exclusive owner marker, atomic temp-fsync-rename,
-directory fsync, checksum seal for accidental corruption only) under a separate
-file domain, so a client file and a server file are never interchangeable.
+On Linux and Windows, `RotationServerStore` keeps the protected
+`ServerSnapshot` using the same cross-platform private-file protocol described
+for the client trust store: an exclusive owner marker, bounded same-directory
+temporary-file replacement, flushed file contents, and a checksum seal for
+accidental corruption only. The Linux and Windows privacy/durability profiles
+differ as described above; no stronger Windows rename or power-loss guarantee is
+implied. A separate file domain ensures a client file and a server file are never
+interchangeable. `RotationServerStore` and `RotationServerStoreOptions` are
+exported by `mcp_jack::rotation` under
+`#[cfg(any(target_os = "linux", windows))]`; on other platforms the store API is
+absent/unsupported.
 `initialize_unused` takes `RotationServerStoreOptions` (independent endpoint/audience,
 window, checkpoint and the opaque `anchor_reference` of the anchor key) and never
 replaces an existing file; `open` acquires the exclusive owner, marks the dirty
@@ -566,12 +603,16 @@ returns a `ServingLease` that holds the dirty epoch until dropped; `close` refus
 new operations at once but only completes after every lease is dropped. Drop never
 cleans the store. Signer selection and response authorization are provided by the rotation provider (next section); there is no recovery of dirty/fenced/unsafe state.
 
-### Candidate Linux server rotation provider, `jack.server.key` tool and rotating response signing
+### Candidate server rotation provider, `jack.server.key` tool and rotating response signing
 
-On Linux, `mcp_jack::rotation` additionally exports `RotationServerProvider<C>`,
+On Linux and Windows, `mcp_jack::rotation` exports `RotationServerProvider<C>`,
 `RotationServerKey`, `PinnedRotationSigner` and `RotationPublication` over the
 `RotationServerStore` of the previous section (the same clock shape
-`C: FnMut() -> Result<u64, RotationError>`). The provider binds one concrete
+`C: FnMut() -> Result<u64, RotationError>`). These exports are gated by
+`#[cfg(any(target_os = "linux", windows))]`; `server::durable` and
+`server::server_key` modules are likewise gated in `server/mod.rs`. Other
+platforms do not expose these APIs and are unsupported/fail closed. The provider
+binds one concrete
 store, shared as `Arc<Mutex<RotationServerStore<C>>>`, to an out-of-band signer
 inventory of caller-owned `{reference, signer}` handles. Construction pins each
 inventory entry's public key exactly once (the kid is derived from that copy, so

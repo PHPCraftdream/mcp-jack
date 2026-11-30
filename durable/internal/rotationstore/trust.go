@@ -1,3 +1,8 @@
+// Package rotationstore is the internal bbolt-backed implementation of the
+// durable client-trust and server-ring stores; it is not a public API. It
+// supports Linux and Windows and fails closed elsewhere; initialization is
+// unused-only and startup refuses dirty, fenced or uncertain state. Platform
+// guarantees are those of package durable.
 package rotationstore
 
 import (
