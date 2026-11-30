@@ -73,6 +73,29 @@ jobs:
         working-directory: rust
         run: cargo check --locked --all-features --target x86_64-unknown-freebsd
 
+  freebsd-tests:
+    name: freebsd 14.5 (go and rust tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # GitHub has no FreeBSD runners: the tests run in a FreeBSD virtual machine on this Ubuntu runner.
+      - name: Go and Rust SDK tests in FreeBSD
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          release: '14.5'
+          usesh: true
+          copyback: false
+          prepare: |
+            pkg install -y go rust
+          run: |
+            freebsd-version
+            go version
+            go test -count=1 . ./durable/... ./client/... ./server/... ./rotation/... ./webhook/...
+            cd rust
+            rustc --version
+            cargo test --locked --all-features
+
   go-race:
     name: go race
     runs-on: ubuntu-latest
