@@ -10,7 +10,7 @@ the specification and the source first and read `docs/security-review-package.md
 afterwards. **Outcome:** no authentication bypass, response forgery or replay in the Go durable profile was found at
 the depth reached; that is not evidence of absence, because large areas were not reached (see Coverage).
 
-**Not covered:** changes made after that commit: the cryptographic dependencies (PRs 214, 218), stream termination (PR 215) and the Windows file layers (PRs 219, 222, 224, 227). Their review is a separate task.
+**Not covered:** changes made after that commit: the cryptographic dependencies (PRs 214, 218), stream termination (PR 215) and the Windows file layers (PRs 219, 222, 224, 227). Their review is the section "Targeted review at `aaef49a`" at the end of this file; it is a selection, not full coverage.
 
 The findings below are the reviewer's claims. Items marked "re-verified" were re-read by the maintainers; the
 others have not been re-verified yet. The disposition column states what was done or decided.
@@ -214,3 +214,30 @@ The Medium items to fix before the freeze are:
 - **M-6:** the shared-vector and interop evidence is weaker than its names suggest, which is how M-1 and M-4 pass today.
 
 The areas marked "not reached" in section 1 remain unreviewed by me; absence of findings there means nothing.
+
+## Targeted review at `aaef49a` (2026-11-30)
+
+**Method.** Four static AI source reviews, one agent per area and each in its own context, and one synthesis that reconciled them against an inventory of the changes (the inventory was not a fifth review). **This is an AI review, not a human security audit.** Nothing was built, run or exploited, and no CI result was independently verified. The reviewed revision is `aaef49a7af33c57b5bbde74912b81e7dc64c92c2`; a finding holds for that revision and the conditions it names.
+
+**Areas read.**
+1. Rust cryptographic and webhook key boundaries: the dependency updates (PRs 214 and 218) and the own server key type (`b2baec2`).
+2. Signed-stream termination, mainly Rust (PR 215 and `c510240`).
+3. The Windows durable nonce and rotation stores in Go, Rust and TypeScript (PRs 219, 222, 224, 227).
+4. The durable rmcp embedding example (PR 233).
+
+**Outcome.** In the paths read, no remote signature forgery, acceptance of an unsigned stream end, or key rollback was established, signature verification stays ahead of nonce admission, and the dependency updates did not weaken strict signature verification or key admission. Not having observed these is not a guarantee. Enqueueing a stream frame is not evidence that a peer received it.
+
+**Fixed after the review.**
+1. The most serious findings were in the example (PR 233): a missing file was taken for a first deployment, so a lost nonce store was recreated empty and a lost registry reissued the first administrator's invite; the invite was printed into the service log and written before the nonce store was open; there was no audit sink; the service stopped on stdin EOF; the seed was read without checks; the audience followed the bind address. PR 235 splits `init`, `invite` and `serve`, and `serve` creates nothing and refuses an incomplete directory.
+2. PR 234 corrected Windows statements in the operations guide, the threat model, the review package, the audit and the status line of the durable-nonce specification (wire text untouched).
+
+**Reported and not yet decided.** These findings concern the SDKs themselves and were not re-verified by the maintainers when this section was written:
+1. Rust webhooks: the key tool returns its JSON without projecting it onto public fields; a statically supplied key set can disagree between the verification key and the published one; a webhook secret built from raw bytes skips the 24 to 64 byte check; the invite response body is visible in `Debug`; the Go webhook path uses the standard Ed25519 verification rather than the strict wrapper of the main protocol (PLAUSIBLE).
+2. Rust, two explicitly configured nonce backends: the durable one silently wins, while Go refuses the configuration.
+3. Rust streams: after a terminal error the network body is not released until the iterator is dropped; a transport error after a verified end is reported as `stream_truncated`; a terminal packet may get no final delivery interval when the local channel is full.
+4. TypeScript: a clock exception after a committed nonce reservation can leave the lease unreleased; the public fixture-writing method bypasses the owner.
+5. Windows names: Rust and TypeScript derive the owner marker from the path string, and TypeScript accepts a path without a volume.
+
+**Not covered.** The 661 commits in `993b539..aaef49a` describe the interval, not the coverage. Not reviewed as a whole: the Rust API freeze (builders, the typed nonce admission, non-exhaustive outputs), webhooks beyond the cited paths, signed streams outside termination (including the Go and TypeScript pipelines and interop), modern MCP and the official-SDK end-to-end matrix, the Go CLI, gateway and bridge, release and publishing workflows, pre-Windows durable work and the full cross-language matrix, and the rmcp, Tower, Hyper and Tokio integration outside the example.
+
+**Unverified.** Dependency internals, constant-time behavior of the compiled code, the entropy source and zeroization, effective Windows ACLs, real name aliases and reparse points, network shares, directory durability after power loss, live transport behavior, signal-driven shutdown of the example, and the results of CI for any specific revision.
