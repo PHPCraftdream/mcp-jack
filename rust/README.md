@@ -411,11 +411,13 @@ not by directory-identity verification. See the [Windows paragraph in the operat
 **Portable profile (macOS and every other target):** per
 [the portable file profile design](../docs/design/portable-file-profile.md), the
 store runs on every platform that is not Linux or Windows; there is no
-unsupported-platform refusal. The store logic and its formats, recovery rules,
-error codes and fail-closed behavior are identical on every platform; what it
+unsupported-platform refusal. The store logic and its formats, recovery rules
+and fail-closed behavior are identical on every platform (a symbolic link as the
+final path component is reported as `InvalidStore` here, `Unavailable` on strict
+Linux); what it
 does not do is check who may use the directory: directory privacy (owner, mode,
-ancestors) is the operator's responsibility (the SDK only requires the directory to
-exist, to be a directory and not to be a symlink), the filesystem type is not restricted, and
+ancestors) is the operator's responsibility (the SDK only requires an absolute, normalized path and a
+directory that exists, is a directory and is not a symlink), the filesystem type is not restricted, and
 final-component symlink refusal is best effort (where `lstat` reports one). The
 owner marker is an exclusive create, as on Windows. File data is flushed with
 `F_FULLFSYNC` on macOS; there is no fallback, so a filesystem that rejects it

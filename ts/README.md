@@ -137,7 +137,7 @@ targets use plain `fsync`. Directory flush after replacement
 tolerates only the error codes listed in [the operations notes](../docs/operations.md)
 (for example a directory `fsync` the file system does not support); any other
 error fails the replacement. Portable-profile directory flush behavior is
-UNVERIFIED on macOS, FreeBSD and every other target: the CI jobs exercise it
+UNVERIFIED on macOS, FreeBSD and every other target: the macOS CI jobs exercise it
 without making its power-loss behavior verified or guaranteed. FreeBSD runs the Go and
 Rust tests in CI; TypeScript is not run on FreeBSD, and no other Unix is tested
 there.
@@ -268,7 +268,7 @@ is best effort, and file flushing follows the
 platform-aware chain described above: on Apple/macOS targets the libuv chain
 (`F_FULLFSYNC`, `F_BARRIERFSYNC`, `fsync`), on other portable Unix plain
 `fsync`; the portable-profile directory flush is UNVERIFIED on macOS, FreeBSD
-and every other target (the CI jobs exercise it without making its power-loss
+and every other target (the macOS CI jobs exercise it without making its power-loss
 behavior verified or guaranteed). See [the Windows operations notes](../docs/operations.md),
 [audit section 6](../docs/design/windows-sdk-audit.md#6-outcome), including
 its UNVERIFIED items, and [the portable file profile design](../docs/design/portable-file-profile.md).
