@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -46,6 +46,32 @@ jobs:
           go test -count=1 -v -run '^Test(ModernRequestVectors|ModernHeaderEncodingVectors|ModernXMcpHeaderVectors|ModernEraDetectionVectors|WebhookSignatureVectors|WebhookW1Vectors|WebhookReceiverVectors|WebhookEndpointVerificationVectors|WebhookSubscriptionVectors|WebhookSSRFVectors|WebhookServerCardKeysVectors|StreamVectors|StreamBuildVectors)$' ./server/internal/modern/vectors ./webhook/vectors/... ./server/internal/stream/vectors | tee modern-vector-summary.log
           test "$(grep -c VECTOR-SUMMARY modern-vector-summary.log)" -ge 13
           ! grep -E 'VECTOR-SUMMARY .*(excluded=[1-9]|deviation=[1-9])' modern-vector-summary.log
+
+  other-os-compile:
+    name: compile for other operating systems
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Go build and vet for FreeBSD
+        env:
+          CGO_ENABLED: '0'
+          GOOS: freebsd
+        run: |
+          go build ./...
+          go vet ./...
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-unknown-freebsd
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust
+      - name: Rust check for FreeBSD
+        working-directory: rust
+        run: cargo check --locked --all-features --target x86_64-unknown-freebsd
 
   go-race:
     name: go race
@@ -166,7 +192,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     defaults:
       run:
         working-directory: rust
@@ -224,7 +250,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         node: [20, 22]
     defaults:
       run:
