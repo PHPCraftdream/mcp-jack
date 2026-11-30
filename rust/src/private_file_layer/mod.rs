@@ -192,6 +192,19 @@ mod tests {
         assert!(same_parent(&parent_a, &sandbox.0, FileKind::Durable).unwrap());
     }
 
+    // false: the host lacks the symlink privilege (os error 1314), so the test returns early.
+    #[cfg(windows)]
+    fn symlink_created(result: std::io::Result<()>) -> bool {
+        match result {
+            Ok(()) => true,
+            Err(error) if error.raw_os_error() == Some(1314) => {
+                eprintln!("SKIP: creating a symlink needs Developer Mode or the symlink privilege: {error}");
+                false
+            }
+            Err(error) => panic!("symlink creation failed: {error}"),
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn rotation_directory_allows_symlink_ancestors_but_rejects_final_symlink() {
@@ -203,7 +216,9 @@ mod tests {
         fs::create_dir(&real).unwrap();
         fs::create_dir(&child).unwrap();
         let link = sandbox.0.join("link");
-        symlink_dir(&real, &link).unwrap();
+        if !symlink_created(symlink_dir(&real, &link)) {
+            return;
+        }
 
         assert!(directory(&link.join("child"), FileKind::Rotation).is_ok());
         assert!(directory(&link, FileKind::Rotation).is_err());
@@ -220,7 +235,9 @@ mod tests {
         let destination = sandbox.0.join("destination");
         let target = sandbox.0.join("target");
         fs::write(&target, b"target-bytes").unwrap();
-        symlink_file(&target, &destination).unwrap();
+        if !symlink_created(symlink_file(&target, &destination)) {
+            return;
+        }
         let temporary = std::ffi::OsStr::new("temporary");
         let mut file = create_new(&parent, temporary).unwrap();
         file.write_all(b"replacement").unwrap();
