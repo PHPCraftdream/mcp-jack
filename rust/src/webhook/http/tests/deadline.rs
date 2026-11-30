@@ -44,12 +44,10 @@ impl HostResolver for SlowResolver {
     }
 }
 
-/// A resolver that spends `delay` and then reports the fixed R1.6 `timeout`
+/// A resolver that reports the fixed R1.6 `timeout`
 /// error, standing in for a lookup the attempt deadline spent
 /// (spec 06 R1.6, R1.9).
-pub(super) struct SpentResolver {
-    delay: Duration,
-}
+pub(super) struct SpentResolver;
 
 impl HostResolver for SpentResolver {
     fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, WebhookError> {
@@ -62,7 +60,6 @@ impl HostResolver for SpentResolver {
         _port: u16,
         _budget: Duration,
     ) -> Result<Vec<IpAddr>, WebhookError> {
-        std::thread::sleep(self.delay);
         Err(WebhookError::new(
             500,
             "timeout",
@@ -99,18 +96,14 @@ fn r1_6_a_spent_lookup_budget_is_timeout_on_the_delivery_path() {
     // delivery as the retryable `timeout` category, never as a request
     // (spec 06 R1.6, R1.9).
     let transport = Arc::new(FakeTransport::new(vec![(200, None)]));
-    let resolver: Arc<dyn HostResolver> = Arc::new(SpentResolver {
-        delay: Duration::from_millis(20),
-    });
+    let resolver: Arc<dyn HostResolver> = Arc::new(SpentResolver);
     let clock = Arc::new(FakeClock::new(T0_MS));
     let gate = Arc::new(ScriptedGate::new(GateMode::Verified));
-    let sender = SenderBuilder::new(transport.clone(), resolver, clock, gate)
+    let sender = SenderBuilder::new(transport.clone(), resolver, clock.clone(), gate)
         .max_body_bytes(MAX_BODY_BYTES)
         .build();
 
-    let started = Instant::now();
     let outcome = sender.deliver(&message(NAME_URL));
-    let elapsed = started.elapsed();
     assert_eq!(
         outcome.action,
         SendAction::Abandoned {
@@ -120,10 +113,8 @@ fn r1_6_a_spent_lookup_budget_is_timeout_on_the_delivery_path() {
     assert_eq!(outcome.attempts, 4);
     assert_eq!(outcome.last_status, None);
     assert_eq!(transport.calls(), 0, "a timed-out lookup sent a request");
-    assert!(
-        elapsed < Duration::from_millis(300),
-        "the timeout path was not prompt: {elapsed:?}"
-    );
+    // The wait between attempts goes through the injected clock, never through real sleeping.
+    assert_eq!(clock.sleeps().len(), 3, "one backoff per retry");
 }
 
 #[test]
