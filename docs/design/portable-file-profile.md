@@ -37,7 +37,7 @@ On Apple systems `fsync` does not flush the drive write cache; the equivalent is
 ### 3.1 Differences the documentation must state
 
 1. On a macOS network volume that rejects `F_FULLFSYNC`, Go falls back to `fsync` and Rust refuses (fails closed). The documentation says so; it is not a reason to loosen Rust.
-2. Platforms other than Linux, Windows and macOS are compiled in CI (Go for FreeBSD, Rust for `x86_64-unknown-freebsd`) but their behavior is not run: UNVERIFIED. A system without a usable file system returns the operating system's I/O error from the first store operation; there is no separate "unsupported" error.
+2. FreeBSD runs the Go and Rust tests in CI (the Go suite and Rust `cargo test --locked --all-features` in a FreeBSD 14.5 VM); TypeScript and every other Unix (OpenBSD, NetBSD, illumos, AIX, ...) are not run there. Portable-profile directory flush on macOS and FreeBSD remains UNVERIFIED: passing functional tests do not establish power-loss durability of the directory fsync. A system without a usable file system returns the operating system's I/O error from the first store operation; there is no separate "unsupported" error.
 
 ## 4. Where it lives in each SDK
 

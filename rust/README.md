@@ -425,7 +425,8 @@ on macOS, FreeBSD and every other target; the flush is best effort where
 possible, and the macOS CI jobs exercise it without making its behavior verified
 or guaranteed. The
 `bbolt` `F_SETLK` lock scope on Solaris/illumos/AIX is separately UNVERIFIED;
-FreeBSD is compile-only in CI (Go and `x86_64-unknown-freebsd`, never run).
+FreeBSD runs the Go and Rust tests in CI; TypeScript and every other Unix
+(OpenBSD, NetBSD, illumos, AIX, ...) are not run there.
 
 **Windows UNVERIFIED:** the documentation and tests do not establish power-loss
 durability of the last directory-entry replacement; behavior on network shares

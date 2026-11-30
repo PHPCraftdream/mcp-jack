@@ -137,9 +137,9 @@ targets use plain `fsync`. Directory flush after replacement
 is best effort where the directory can be opened and flushed. Portable-profile
 directory flush behavior is UNVERIFIED on macOS, FreeBSD and every other target:
 the flush is best effort where possible, and the macOS CI jobs exercise it
-without making its behavior verified or guaranteed. Go on FreeBSD and Rust
-`x86_64-unknown-freebsd` are compile-only CI targets; they are compiled but not
-run in CI, and their runtime behavior remains UNVERIFIED.
+without making its behavior verified or guaranteed. FreeBSD runs the Go and
+Rust tests in CI; TypeScript is not run on FreeBSD, and no other Unix is tested
+there.
 
 The protected bundle contains separate logical whole-snapshot and authoritative
 ClockGuard records. `snapshot()` is a committed read, not a fresh clock sample,
@@ -262,10 +262,12 @@ privacy is the operator's responsibility and there is no directory flush, so a
 rename after file fsync is not a power-loss durability guarantee; final-component
 symlink refusal is best effort. On the portable profile (macOS and every other
 target), directory privacy is likewise the operator's responsibility, directory
-flush and symlink refusal are best effort, and flushing follows the macOS chain
-described above; the portable-profile directory flush is UNVERIFIED on macOS,
-FreeBSD and every other target (best effort where possible; the macOS CI jobs
-exercise it without making its behavior verified or guaranteed). See [the Windows operations notes](../docs/operations.md),
+flush and symlink refusal are best effort, and file flushing follows the
+platform-aware chain described above: on Apple/macOS targets the libuv chain
+(`F_FULLFSYNC`, `F_BARRIERFSYNC`, `fsync`), on other portable Unix plain
+`fsync`; the portable-profile directory flush is UNVERIFIED on macOS, FreeBSD
+and every other target (best effort where possible; the macOS CI jobs exercise
+it without making its behavior verified or guaranteed). See [the Windows operations notes](../docs/operations.md),
 [audit section 6](../docs/design/windows-sdk-audit.md#6-outcome), including
 its UNVERIFIED items, and [the portable file profile design](../docs/design/portable-file-profile.md).
 
