@@ -1,4 +1,12 @@
-// Package durable contains a transactional backend with a single lifetime owner.
+// Package durable contains transactional nonce and rotation stores with a
+// single lifetime owner. The file stores support Linux and Windows and fail
+// closed on other platforms.
+//
+// Linux: current-UID owner, 0700 directory, 0600 files, ext4/XFS/Btrfs only,
+// O_NOFOLLOW, directory sync. Windows: no privacy or ACL checks (the operator
+// uses a dedicated account), best-effort final-symlink refusal, no directory
+// sync. Windows behavior beyond that, such as power-loss survival, is
+// UNVERIFIED; see docs/operations.md and docs/design/windows-sdk-audit.md section 6.
 // Filesystem support and crash recovery require separate qualification gates.
 // Nonce-store tx.Check call sites run only under lifetime exclusivity (open, offline inspection, recovery), never beside a writer; only the rotation stores need a check lock.
 package durable

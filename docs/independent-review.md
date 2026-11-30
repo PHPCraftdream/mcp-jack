@@ -10,6 +10,8 @@ the specification and the source first and read `docs/security-review-package.md
 afterwards. **Outcome:** no authentication bypass, response forgery or replay in the Go durable profile was found at
 the depth reached; that is not evidence of absence, because large areas were not reached (see Coverage).
 
+**Not covered:** changes made after that commit: the cryptographic dependencies (PRs 214, 218), stream termination (PR 215) and the Windows file layers (PRs 219, 222, 224, 227). Their review is a separate task.
+
 The findings below are the reviewer's claims. Items marked "re-verified" were re-read by the maintainers; the
 others have not been re-verified yet. The disposition column states what was done or decided.
 

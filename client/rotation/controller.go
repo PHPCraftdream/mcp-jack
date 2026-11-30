@@ -1,5 +1,7 @@
-// Package rotationclient connects candidate client gates to the client trust state.
-// *durable.TrustStore is the durable reference implementation.
+// Package rotationclient connects candidate client gates to client trust state.
+// *durable.TrustStore is the durable reference implementation (Linux and Windows;
+// its file backend fails closed on other platforms). Platform guarantees:
+// docs/operations.md and docs/design/windows-sdk-audit.md section 6.
 package rotationclient
 
 import (
