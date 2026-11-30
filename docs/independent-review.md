@@ -217,7 +217,7 @@ The areas marked "not reached" in section 1 remain unreviewed by me; absence of 
 
 ## Targeted review at `aaef49a` (2026-11-30)
 
-**Method.** Four static AI source reviews, one agent per area and each in its own context, and one synthesis that reconciled them against an inventory of the changes (the inventory was not a fifth review). **This is an AI review, not a human security audit.** Nothing was built, run or exploited, and no CI result was independently verified. The reviewed revision is `aaef49a7af33c57b5bbde74912b81e7dc64c92c2`; a finding holds for that revision and the conditions it names.
+**Method.** Four static AI source reviews, one agent per area and each in its own context, and one synthesis that reconciled them against an inventory of the changes (the inventory was not a fifth review). **This is an AI review, not a human security audit.** Nothing was built, run or exploited, and no CI result was independently verified. The reviewed revision is `aaef49a7af33c57b5bbde74912b81e7dc64c92c2`; a finding holds for that revision and the conditions it names. The raw reports are kept in `docs/research/` (the synthesis, the four cell reports and the change inventory) and, as earlier drafts of cells A and B, in `review-output/329-aaef49a/`.
 
 **Areas read.**
 1. Rust cryptographic and webhook key boundaries: the dependency updates (PRs 214 and 218) and the own server key type (`b2baec2`).
