@@ -88,13 +88,12 @@ jobs:
           copyback: false
           prepare: |
             pkg install -y go rust
+          # The VM shell is root, which ignores directory permission bits and would turn the read-only-directory fault tests into no-ops: run as an unprivileged user.
           run: |
             freebsd-version
-            go version
-            go test -count=1 . ./durable/... ./client/... ./server/... ./rotation/... ./webhook/...
-            cd rust
-            rustc --version
-            cargo test --locked --all-features
+            pw useradd -n tester -m -s /bin/sh
+            chown -R tester "$GITHUB_WORKSPACE"
+            su tester -c 'test "$(id -u)" != 0 && cd "$GITHUB_WORKSPACE" && go version && go test -count=1 . ./durable/... ./client/... ./server/... ./rotation/... ./webhook/... && cd rust && rustc --version && cargo test --locked --all-features'
 
   go-race:
     name: go race
