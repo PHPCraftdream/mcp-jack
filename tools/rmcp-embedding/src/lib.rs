@@ -1,5 +1,29 @@
 #![forbid(unsafe_code)]
 //! Minimal same-process rmcp + mcp-jack legacy HTTP embedding fixture.
+#[cfg(any(target_os = "linux", windows))]
+pub mod durable_server;
+
+/// A cloneable tower service from hyper requests to buffered, signed responses.
+pub trait JackHttpService:
+    Clone
+    + tower::Service<
+        http::Request<hyper::body::Incoming>,
+        Response = http::Response<http_body_util::Full<bytes::Bytes>>,
+        Error = std::convert::Infallible,
+        Future: Send,
+    >
+{
+}
+impl<T> JackHttpService for T where
+    T: Clone
+        + tower::Service<
+            http::Request<hyper::body::Incoming>,
+            Response = http::Response<http_body_util::Full<bytes::Bytes>>,
+            Error = std::convert::Infallible,
+            Future: Send,
+        >
+{
+}
 use rmcp::{
     handler::server::router::tool::ToolRouter, handler::server::wrapper::Parameters, model::*,
     service::RequestContext, tool, tool_handler, tool_router, ErrorData as McpError, RoleServer,
@@ -103,14 +127,12 @@ pub fn build_service(
     use mcp_jack::client::Signer;
     use mcp_jack::{
         server::{
-            http::HandlerBuilder,
             nonce::NonceStore,
             state::{MemoryState, RegistryEntry, StateStore},
             verify::VerifierBuilder,
         },
         user_key::ServerSigningKey,
     };
-    use tower::Layer;
     const ALICE: [u8; 32] = [0x11; 32];
     const ROOT: [u8; 32] = [0x22; 32];
     const SERVER: [u8; 32] = [0x33; 32];
@@ -136,6 +158,27 @@ pub fn build_service(
             .try_build()
             .expect("test verifier"),
     );
+    assemble(
+        authority,
+        verifier,
+        ServerSigningKey::from_bytes(&SERVER),
+        counts,
+        note,
+        stateful,
+    )
+}
+
+/// Puts `JackLayer` in front of the rmcp service for one exact authority.
+fn assemble(
+    authority: String,
+    verifier: Arc<mcp_jack::server::verify::Verifier>,
+    server_key: mcp_jack::user_key::ServerSigningKey,
+    counts: Counts,
+    note: Arc<Mutex<String>>,
+    stateful: bool,
+) -> impl JackHttpService {
+    use mcp_jack::server::http::HandlerBuilder;
+    use tower::Layer;
     let upstream = rmcp::transport::streamable_http_server::StreamableHttpService::new(
         move || Ok(Handler::new(counts.clone(), note.clone())),
         rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default()
@@ -146,7 +189,7 @@ pub fn build_service(
             .with_allowed_hosts([authority])
             .with_max_request_body_bytes(1 << 20),
     );
-    HandlerBuilder::new(verifier, ServerSigningKey::from_bytes(&SERVER))
+    HandlerBuilder::new(verifier, server_key)
         .max_body_bytes(1 << 20)
         .max_response_bytes(1 << 20)
         .build()
