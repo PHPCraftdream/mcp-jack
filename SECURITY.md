@@ -11,7 +11,7 @@ What is implemented now: bbolt-backed durable nonce reservation before authoriza
 - Upstream SSE answers are unsupported: the gateway closes the stream and answers a signed 501 (the official TypeScript MCP server 2.4.0 answers `initialize` with `text/event-stream` even in JSON mode).
 - Bounded MCP profile: legacy Streamable HTTP 2025-11-25 over stdio, one JSON-RPC object per POST, no sessions, no GET stream.
 - Signatures cover only their defined fields and provide no confidentiality; TLS is the transport's job.
-- On Windows the CLI's private-file stores fail closed by design; the SDKs are tested on Windows in CI, and the durable private-file stores are Linux-only.
+- On Windows the CLI's private-file stores fail closed by design; the SDKs are tested on Windows in CI, and their durable stores run there without privacy checks: the operator runs the server under a dedicated user and protects the store directory.
 - Audit delivery is best effort.
 - Rust/TypeScript are covered by deterministic property/mutation tests plus a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign).
 - No human or third-party audit has been done; the only independent reviews are two source-only reviews by an AI reviewer ([record](docs/independent-review.md)).

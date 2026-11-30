@@ -141,11 +141,11 @@ The server can rotate its response-signing key without re-pinning clients. One `
 | 3 | Legacy gateway profile refuses upstream event-stream answers with signed 501; modern-capable profiles support signed streams only with `Jack-Accept: s1` (see [operations](docs/operations.md)). |
 | 4 | Legacy CLI profile: bounded Streamable HTTP 2025-11-25 entered through stdio, one JSON-RPC object per POST, no sessions, no GET stream. |
 | 5 | Signatures do not cover arbitrary headers and provide no confidentiality; TLS is the transport's job. |
-| 6 | On Windows the CLI stores fail closed by design; SDKs are tested on Windows in CI, the durable private-file stores are Linux-only. |
+| 6 | On Windows the CLI stores fail closed by design; the SDKs are tested on Windows in CI and their durable nonce and rotation stores run there too, without privacy checks (the operator protects the store directory). |
 | 7 | Audit delivery is best effort. |
 | 8 | Rust and TypeScript are covered by deterministic property/mutation tests and a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign). |
 | 9 | The release has had no human or third-party audit. It has had an internal pre-review ([docs/security-review-package.md](docs/security-review-package.md)) and an independent AI review that read the source without running it ([docs/independent-review.md](docs/independent-review.md)). |
-| 10 | All three SDKs ship the durable nonce store (Linux-only file-backed stores, explicit opt-in). The operator recovery CLI commands exist only in the Go `jack` CLI; Rust and TypeScript expose library recovery functions only. |
+| 10 | All three SDKs ship the durable nonce store (file-backed stores on Linux and Windows, explicit opt-in). The operator recovery CLI commands exist only in the Go `jack` CLI; Rust and TypeScript expose library recovery functions only. |
 | 11 | A forward clock jump latches the durable stores unsafe for good and no command in any SDK clears the latch, and unauthenticated load is limited only by the gateway's global admission limits; see "Operational limits to plan for" in [docs/operations.md](docs/operations.md). |
 
 See also [docs/operations.md](docs/operations.md) and [docs/threat-model.md](docs/threat-model.md).

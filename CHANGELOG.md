@@ -4,6 +4,7 @@ This file records repository history. The dated `0.1.0` section below is the cur
 
 ## 0.1.0 (2026-11-26)
 
+- Windows: the durable nonce store, the rotation server store and provider, the client trust store and controller, and their shared vectors now run on Windows in Go, Rust and TypeScript (before: Linux only). The SDKs do not enforce file privacy on Windows (no owner, mode or ACL checks); operators run the server under a dedicated user and protect the store directory. Windows has no directory flush, so the last rename may not survive a power loss. The CLI, bridge and gateway still fail closed on Windows.
 - Align Rust cryptography dependencies to ed25519-dalek 3.0.0, sha2 0.11, and hmac 0.13; retain the 1.88 MSRV and existing cryptographic behavior.
 - Rust webhook sender and receiver configurations now use private fields and builders, preserving their existing defaults and validation behavior.
 - Rust server-side configuration for six selected types now uses private fields and builder construction, replacing the unpublished config-record constructors.
@@ -15,7 +16,7 @@ This file records repository history. The dated `0.1.0` section below is the cur
 - Adds synchronous `NonceAdmission` for volatile verifier storage and typed verifier configuration errors; admission failures fail closed as `503 durability_unavailable`.
 
 - Adds Go CLI gateway profiles `legacy|modern|both`, bridge eras `legacy|modern|auto` with opt-in `s1` signed streams, and `jack events receive` with persisted receipt state; adds API `Client.Call`, `Client.CurrentEra`, `stream.ClientConfig.Consumer` and `ConsumerStdio`.
-- Go client rotation accepts a portable `ClientTrustState` interface instead of the Linux-only file store; `*durable.TrustStore` remains the Linux reference implementation, and Windows and macOS consumers provide their own. `NewHTTPWithTransport` routes rotation calls and refreshes through a caller `http.RoundTripper` (for example a tunnel); `NewHTTP` keeps the built-in transport.
+- Go client rotation accepts a portable `ClientTrustState` interface instead of a platform-specific file store; `*durable.TrustStore` is the durable reference implementation (Linux and Windows), and macOS consumers provide their own. `NewHTTPWithTransport` routes rotation calls and refreshes through a caller `http.RoundTripper` (for example a tunnel); `NewHTTP` keeps the built-in transport.
 
 - Adds the MCP 2026-07-28 modern profile alongside the supported 2025-06-18 and 2025-11-25 legacy profiles, with modern header-mirror validation and verified-reply era negotiation.
 - Adds opt-in `s1` signed streams and Events transport support, plus webhook sender/receiver support with Standard Webhooks signatures, dedicated `w1` signing, endpoint verification, and SSRF controls.
@@ -36,7 +37,7 @@ This file records repository history. The dated `0.1.0` section below is the cur
 - Authenticated transport contract: Ed25519 request and response signatures, replay protection, strict canonical encoding, implemented across the Go, Rust and TypeScript SDKs.
 - User management with user-key rotation and a single strict-boolean admin flag.
 - TypeScript durable nonce admission, store, and recovery types are available from the `mcp-jack` package root; finish helpers remain internal.
-- Optional durable nonce admission in all three SDKs (explicit opt-in; Linux-only for Go, Rust and TypeScript; Go uses bbolt, Rust and TypeScript use private-file stores). Clean serving-open rejects unresolved intents or 64 tombstones; recovery inspection remains available. TypeScript JSON and Rust binary loaders enforce canonical exact bytes.
+- Optional durable nonce admission in all three SDKs (explicit opt-in; Linux and Windows for Go, Rust and TypeScript; Go uses bbolt, Rust and TypeScript use file stores). Clean serving-open rejects unresolved intents or 64 tombstones; recovery inspection remains available. TypeScript JSON and Rust binary loaders enforce canonical exact bytes.
 - Durable close differs by SDK: Go and Rust drain leases outside the mutex; fenced close reports recovery-required and releases the backend owner unless I/O fails. TypeScript cannot wait synchronously: a close with outstanding leases throws before changing anything and succeeds on retry after they drain; a fenced TypeScript close reports recovery-required and releases its owner marker like Go and Rust.
 - Server response-key rotation: `jack.server.key` delivery, fixed publication time P plus 48 h activation, overlap of both keys, strict cutoff on activation, and explicit single-page client refresh — in all three SDKs plus the Go CLI.
 - Candidate `jack.server.key` result decoding matches the response `id` canonically in Go, Rust and TypeScript: a numeric id must be the canonical JSON text of the expected value (`7.0`, `7e0`, `+7`, `07` fail with `rotation_result_invalid`).
@@ -75,10 +76,10 @@ This file records repository history. The dated `0.1.0` section below is the cur
 - Upstream SSE answers are unsupported; the gateway closes the stream and answers a signed 501.
 - Bounded MCP profile: legacy Streamable HTTP 2025-11-25 via stdio, one JSON-RPC object per POST, no sessions, no GET stream.
 - Signatures do not cover arbitrary headers and provide no confidentiality; TLS is the transport's job.
-- On Windows the CLI stores fail closed by design (durable private-file stores are Linux-only; SDKs are tested on Windows).
+- On Windows the CLI stores fail closed by design; the SDKs are tested on Windows and their durable stores run there without privacy checks.
 - Audit delivery is best effort.
 - Rust and TypeScript have property/mutation tests and a shared corpus but no coverage-guided fuzzing (Go has a bounded fuzz campaign).
-- All three SDKs ship the durable nonce store (Linux-only file-backed stores, explicit opt-in). The operator recovery CLI commands exist only in the Go `jack` CLI; Rust and TypeScript expose library recovery functions only.
+- All three SDKs ship the durable nonce store (file-backed stores on Linux and Windows, explicit opt-in). The operator recovery CLI commands exist only in the Go `jack` CLI; Rust and TypeScript expose library recovery functions only.
 - A below-high-water or out-of-domain clock sample latches the durable stores unsafe; a forward jump alone does not, though a later sample below the raised high-water mark does. Recovery inspect/reconcile commands exist in the Go CLI; Rust and TypeScript recovery is library-only. See `docs/operations.md` and `docs/security-review-package.md`.
 - No human or third-party audit has been done; the only independent reviews are two source-only reviews by an AI reviewer (see `docs/independent-review.md`).
 

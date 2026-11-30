@@ -1,6 +1,6 @@
 # Design candidate: durable restart replay protection
 
-**Current implementation:** The optional Linux-only durable nonce profile is implemented and documented in [operations](../operations.md). The text below is the design baseline the profile was built from; statements below that nonce storage is volatile or that no backend is selected describe that baseline, not the current state.
+**Current implementation:** The optional durable nonce profile (Linux and Windows) is implemented and documented in [operations](../operations.md). The text below is the design baseline the profile was built from; statements below that nonce storage is volatile or that no backend is selected describe that baseline, not the current state.
 
 **Status:** Task 52 design-only reconciliation. The supplied owner direction accepts **durable authenticated nonce reservation before dispatch** for D2 and approves the Go operator gateway's backend direction: investigate/select a vetted transaction library, not a custom journal. No particular library/version, dependency, API, error contract, migration procedure, platform guarantee, or operational policy is approved. See [durable nonce backend feasibility](durable-nonce-backend.md). This is not normative, implemented, or evidence of a durable guarantee.
 
