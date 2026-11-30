@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package rotationserver_test
 
@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -54,13 +55,7 @@ func setupWithEndpoint(t *testing.T, endpoint string, wrap func(func() int64) fu
 	if wrap != nil {
 		source = wrap(source)
 	}
-	directory, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	directory := privateDirectory(t)
 	options := durable.ServerOptions{TrustOptions: durable.TrustOptions{Binding: rotation.Binding{Endpoint: endpoint, Audience: "provider-test"}, Window: 30, Checkpoint: checkpoint, Now: source}, AnchorReference: "anchor"}
 	path := filepath.Join(directory, "server.db")
 	if err := durable.InitializeServerUnused(path, options); err != nil {
@@ -124,4 +119,22 @@ func (key signingHook) Sign(message []byte) ([]byte, error) {
 		key.onSign()
 	}
 	return key.testSigner.Sign(message)
+}
+
+// privateDirectory returns a fresh temporary directory. The Linux private-file profile needs a
+// resolved path with mode 0700; Windows enforces no privacy and takes the directory as is.
+func privateDirectory(t *testing.T) string {
+	t.Helper()
+	directory := t.TempDir()
+	if runtime.GOOS != "linux" {
+		return directory
+	}
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(resolved, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }

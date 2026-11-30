@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package rotationclient_test
 
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,13 +62,7 @@ func setupEndpoint(t *testing.T, now func() int64, endpoint string) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directory, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	directory := privateDirectory(t)
 	path := filepath.Join(directory, "trust.db")
 	options := durable.TrustOptions{Binding: binding, Window: 30, Checkpoint: checkpoint, Now: now}
 	if err := durable.InitializeTrustUnused(path, options); err != nil {
@@ -266,4 +261,22 @@ func TestControllerExpiredBridgeNeverCommitsTrust(t *testing.T) {
 	if result.Committed || readErr != nil || snapshot.Revision != 1 || snapshot.Head.Ordinal != 0 {
 		t.Fatal("expired bridge changed trust")
 	}
+}
+
+// privateDirectory returns a fresh temporary directory. The Linux private-file profile needs a
+// resolved path with mode 0700; Windows enforces no privacy and takes the directory as is.
+func privateDirectory(t *testing.T) string {
+	t.Helper()
+	directory := t.TempDir()
+	if runtime.GOOS != "linux" {
+		return directory
+	}
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(resolved, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }

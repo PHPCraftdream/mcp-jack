@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package rotationserver_test
 
@@ -26,7 +26,7 @@ import (
 // (format "mcp-jack-candidate-rotation-state-v1") and replays the emission
 // event cases against the real rotationserver.Provider over the real
 // bbolt-backed durable.ServerStore (setup/publish helpers from
-// helpers_linux_test.go). Every event_case id must have a plan or an entry
+// helpers_test.go). Every event_case id must have a plan or an entry
 // in emissionVectorExclusions with a reason and spec quote; plans must exist
 // in the fixture; no silent skips. The selection family is driven in
 // rotation/ and the clock family in durable/.
@@ -346,13 +346,7 @@ func setupCapacityFixture(t *testing.T, count int) fixture {
 	copy(checkpoint.PublicKey[:], keys[0].PublicKey())
 	now := &atomic.Int64{}
 	now.Store(1000)
-	directory, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	directory := privateDirectory(t)
 	options := durable.ServerOptions{TrustOptions: durable.TrustOptions{Binding: rotation.Binding{Endpoint: "https://public.invalid/mcp", Audience: "provider-test"}, Window: 30, Checkpoint: checkpoint, Now: now.Load}, AnchorReference: "anchor"}
 	path := filepath.Join(directory, "server.db")
 	if err := durable.InitializeServerUnused(path, options); err != nil {

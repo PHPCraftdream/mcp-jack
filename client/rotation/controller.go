@@ -1,5 +1,5 @@
 // Package rotationclient connects candidate client gates to the client trust state.
-// *durable.TrustStore is the Linux reference implementation.
+// *durable.TrustStore is the durable reference implementation.
 package rotationclient
 
 import (

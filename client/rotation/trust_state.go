@@ -43,9 +43,7 @@ import "github.com/PHPCraftdream/mcp-jack/rotation"
 // Implementations make exactly one attempt per call, never retry internally, and report
 // unknown outcomes. Errors use *rotation.Error with the documented codes.
 //
-// *durable.TrustStore implements this interface as the Linux reference implementation;
-// Windows and macOS consumers provide their own implementation, for example encrypted
-// storage.
+// *durable.TrustStore implements this interface as the durable reference implementation.
 type ClientTrustState interface {
 	Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error)
 	CheckSnapshotClock(expected rotation.TrustSnapshot) (rotation.ClockTuple, error)

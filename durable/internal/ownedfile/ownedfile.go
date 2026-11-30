@@ -38,16 +38,7 @@ func DBOptions(create bool) *bolt.Options {
 }
 
 func SyncDirectory(path string) error {
-	parent, err := os.Open(path)
-	if err != nil {
-		return ErrUnavailable
-	}
-	syncErr := parent.Sync()
-	closeErr := parent.Close()
-	if syncErr != nil || closeErr != nil {
-		return ErrUnavailable
-	}
-	return nil
+	return syncDirectory(path)
 }
 
 // Checksum detects accidental corruption, not malicious-host tampering or backup rollback.
