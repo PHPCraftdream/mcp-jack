@@ -1,6 +1,6 @@
 //! Same-process rmcp + Jack server whose state survives a restart: a registry file, the durable
-//! nonce store and a server key read from a file. Linux and Windows only (the SDK's durable
-//! store is unavailable elsewhere).
+//! nonce store and a server key read from a file. The durable store is portable; on non-Linux
+//! platforms, directory protection is the operator's responsibility.
 //!
 //! Three operations, kept apart on purpose:
 //! - `initialize`: once, for a new deployment. Creates the nonce store and issues the first
@@ -11,7 +11,7 @@
 //!   refuses an incomplete directory, so a lost file is never mistaken for a first deployment.
 //!
 //! The operator protects the data directory. Linux: private 0700, owned by the server user.
-//! Windows: the SDK checks nothing; run under a dedicated user and restrict the directory.
+//! Windows and other non-Linux platforms: the SDK checks nothing; run under a dedicated user and restrict the directory.
 use crate::{assemble, Counts, JackHttpService};
 use mcp_jack::server::{
     audit::JsonlAuditSink,
@@ -68,7 +68,8 @@ impl DurableHandle {
 }
 
 /// Reads the provisioned server key: a regular file of exactly 32 bytes, not accessible to group
-/// or others on Unix. On Windows the directory ACL is the operator's job.
+/// or others on Unix. On Windows and other non-Linux platforms, directory protection is the
+/// operator's job.
 fn read_seed(dir: &Path) -> Result<Vec<u8>, BoxError> {
     let path = seed_path(dir);
     let hint = "provision exactly 32 random bytes out of band";

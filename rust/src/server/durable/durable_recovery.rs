@@ -174,9 +174,9 @@ fn move_row_to_tombstone(
     Ok(())
 }
 
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(test)]
 mod tests {
-    //! Shared recovery tests on Linux and Windows.
+    //! Shared recovery tests for durable nonce admission.
     use super::{inspect_recovery, reconcile_unknown};
     use crate::encoding::{decode_b64url_fixed, encode_b64url};
     use crate::server::durable_format::{
@@ -226,7 +226,7 @@ mod tests {
             ));
             #[cfg(unix)]
             fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-            #[cfg(windows)]
+            #[cfg(not(unix))]
             fs::create_dir(&path).unwrap();
             Self(path)
         }

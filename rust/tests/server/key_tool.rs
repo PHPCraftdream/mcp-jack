@@ -1,10 +1,5 @@
-//! Integration tests for the candidate native tool `jack.server.key`
-//! (`mcp_jack::server::server_key::ServerKeyTool`), driven DIRECTLY through
-//! `NativeTools::call` — no HTTP stack, no tower. The rotation store and the
-//! rotation provider are available on Linux and Windows, so this integration file is too.
-
-#![cfg(any(target_os = "linux", windows))]
-
+//! Integration tests for the candidate native tool `jack.server.key` (`mcp_jack::server::server_key::ServerKeyTool`),
+//! driven directly through `NativeTools::call` — no HTTP stack, no tower.
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
@@ -43,7 +38,7 @@ impl TempDirGuard {
                 UNIQUE.fetch_add(1, Ordering::SeqCst)
             ));
         fs::create_dir_all(&dir).expect("create temp dir");
-        // The Windows implementation does not enforce POSIX directory modes.
+        // The portable backend does not enforce POSIX directory modes.
         #[cfg(target_os = "linux")]
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
             .expect("restrict temp dir to 0700");

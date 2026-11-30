@@ -4,8 +4,8 @@ use super::wrapper::{
     drain_sender, evidence, wait_for_release, Controls, EvidenceService, HandlerTask,
     SharedService, StreamBody,
 };
-#[cfg(target_os = "linux")]
-use super::{durable, rotation};
+use super::durable;
+use super::rotation;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Channel};
 use mcp_jack::server::{
@@ -527,8 +527,9 @@ fn build_verifier(
     state: FileState,
     clock_file: &str,
     window_seconds: i64,
+    durable: Option<Arc<mcp_jack::server::durable_admission::SharedDurableNonceStore>>,
 ) -> Verifier {
-    VerifierBuilder::new(audience.to_owned(), Arc::new(state))
+    let builder = VerifierBuilder::new(audience.to_owned(), Arc::new(state))
         .nonces(Arc::new(NonceStore::new()))
         .audit(None)
         .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
@@ -536,12 +537,15 @@ fn build_verifier(
         .now({
             let clock_path = clock_file.to_owned();
             Arc::new(move || read_clock(&clock_path).unwrap_or(0))
-        })
-        .try_build()
-        .unwrap_or_else(|error| {
-            eprintln!("stream server: verifier: {error}");
-            std::process::exit(1)
-        })
+        });
+    let builder = match durable {
+        Some(store) => builder.durable_nonces(store),
+        None => builder,
+    };
+    builder.try_build().unwrap_or_else(|error| {
+        eprintln!("stream server: verifier: {error}");
+        std::process::exit(1)
+    })
 }
 
 fn build_stream_layer(
@@ -595,38 +599,16 @@ pub fn run() -> ! {
             std::process::exit(1)
         }
     };
-    #[cfg(target_os = "linux")]
     durable::initialize_if_requested(durable_dir.as_deref(), durable_init, &audience, &clock_file);
-    #[cfg(not(target_os = "linux"))]
-    if durable_dir.is_some() || durable_init {
-        eprintln!("durable-stream requires linux (durable nonce stores)");
-        std::process::exit(1)
-    }
-    #[cfg(target_os = "linux")]
     let durable_setup = durable::open_optional(durable_dir.as_deref(), &audience, &clock_file);
-    #[cfg(target_os = "linux")]
     let rotation = rotation::setup(&arguments, &seed, &clock_file);
-    #[cfg(not(target_os = "linux"))]
-    {
-        if arg(&arguments, "--rotation-store").is_some()
-            || arg(&arguments, "--ring-seed").is_some()
-            || arg(&arguments, "--successor-activation").is_some()
-        {
-            eprintln!("stream server: rotation-stream requires linux (SDK rotation stores)");
-            std::process::exit(1)
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    #[allow(unused_variables)]
-    let rotation: Option<()> = None;
     let state = FileState::open(state_path).unwrap_or_else(|error| {
         eprintln!("stream server: state: {error}");
         std::process::exit(1)
     });
-    #[cfg(target_os = "linux")]
-    let verifier = Arc::new(if let Some((store, provider, _)) = &rotation {
+    let verifier = if let Some((store, provider, _)) = &rotation {
         let clock_path = clock_file.clone();
-        VerifierBuilder::new(audience.clone(), Arc::new(state))
+        let verifier = VerifierBuilder::new(audience.clone(), Arc::new(state))
             .nonces(Arc::new(NonceStore::new()))
             .audit(None)
             .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
@@ -640,26 +622,17 @@ pub fn run() -> ! {
             .unwrap_or_else(|error| {
                 eprintln!("stream server: verifier: {error}");
                 std::process::exit(1)
-            })
-    } else if let Some(setup) = &durable_setup {
-        let clock_path = clock_file.clone();
-        VerifierBuilder::new(audience.clone(), Arc::new(state))
-            .nonces(Arc::new(NonceStore::new()))
-            .audit(None)
-            .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
-            .window_seconds(setup.window)
-            .now(Arc::new(move || read_clock(&clock_path).unwrap_or(0)))
-            .durable_nonces(Arc::clone(&setup.store))
-            .try_build()
-            .unwrap_or_else(|error| {
-                eprintln!("stream server: verifier: {error}");
-                std::process::exit(1)
-            })
+            });
+        Arc::new(verifier)
     } else {
-        build_verifier(&audience, state, &clock_file, 0)
-    });
-    #[cfg(not(target_os = "linux"))]
-    let verifier = Arc::new(build_verifier(&audience, state, &clock_file, 0));
+        Arc::new(build_verifier(
+            &audience,
+            state,
+            &clock_file,
+            durable_setup.as_ref().map_or(0, |setup| setup.window),
+            durable_setup.as_ref().map(|setup| Arc::clone(&setup.store)),
+        ))
+    };
     let _idle_timeout_ms = number(&arguments, "--idle-timeout-ms", 90_000);
     // The SDK's StreamOptions does not currently consume a server idle timeout.
     let options = mcp_jack::server::stream::StreamOptions::default()
@@ -689,7 +662,6 @@ pub fn run() -> ! {
     let key = mcp_jack::user_key::ServerSigningKey::from_bytes(&seed);
     let public_key = mcp_jack::encoding::encode_b64url(key.verifying_key().as_bytes());
     let server_kid = mcp_jack::encoding::key_id(key.verifying_key().as_bytes());
-    #[cfg(target_os = "linux")]
     let layer = Arc::new(if let Some((_, provider, _)) = &rotation {
         StreamLayerBuilder::rotating(verifier.clone(), provider.clone())
             .max_body_bytes(0)
@@ -705,13 +677,6 @@ pub fn run() -> ! {
             profile,
         )
     });
-    #[cfg(not(target_os = "linux"))]
-    let layer = Arc::new(build_stream_layer(
-        Arc::try_unwrap(verifier).unwrap_or_else(|_| unreachable!()),
-        key,
-        options,
-        profile,
-    ));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -735,9 +700,7 @@ pub fn run() -> ! {
                 if control_tx.blocking_send(line).is_err() { break; }
             }
         });
-        #[cfg(target_os = "linux")]
         let rotation_provider = rotation.as_ref().map(|(_, provider, _)| Arc::clone(provider));
-        #[cfg(target_os = "linux")]
         #[allow(unused_variables)]
         let rotation_activation = rotation.as_ref().map(|(_, _, activation)| *activation);
         let mut connections = Vec::new();
@@ -747,7 +710,6 @@ pub fn run() -> ! {
                     Some(line) => {
                         let value: serde_json::Value = serde_json::from_str(&line).unwrap_or(serde_json::Value::Null);
                         match value.get("op").and_then(|v| v.as_str()) {
-                            #[cfg(target_os = "linux")]
                             Some("announce") => {
                                 let reference = value.get("reference").and_then(|v| v.as_str()).unwrap_or("");
                                 let kid = value.get("kid").and_then(|v| v.as_str()).unwrap_or("");
@@ -900,7 +862,6 @@ pub fn run() -> ! {
         eprintln!("stream server: {error}");
         std::process::exit(1);
     }
-    #[cfg(target_os = "linux")]
     durable::close_optional(durable_setup.as_ref());
     std::process::exit(0)
 }

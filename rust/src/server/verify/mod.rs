@@ -16,7 +16,6 @@ use crate::auth_header::{parse_request_auth, RequestAuth};
 use crate::encoding::{decode_b64url_fixed, key_id};
 use crate::error::{codes, JackError};
 use crate::server::audit::{AuditEvent, AuditSink, AUDIT_FAILURE, AUDIT_SUCCESS};
-#[cfg(any(target_os = "linux", windows))]
 use crate::server::durable_admission::{
     reserve_durable, AdmissionFinish, CallerSnapshot, SharedDurableNonceStore,
 };
@@ -237,13 +236,10 @@ pub struct Verifier {
     /// denies the route. Builder-only for the same static-API reason.
     webhook_keys: Option<Arc<dyn NativeTools>>,
     /// Candidate durable nonce store (Go: Config.DurableNonces); None uses the volatile store.
-    /// Builder-only for the same static-API reason.
-    #[cfg(any(target_os = "linux", windows))]
     durable: Option<Arc<SharedDurableNonceStore>>,
     /// Latched durable-profile refusal for an invalid window. Ordinary construction validates this
     /// config first, but the infallible durable builder rechecks it and fails every later request
     /// closed.
-    #[cfg(any(target_os = "linux", windows))]
     durable_window_invalid: bool,
     /// Highest clock sample seen; request time is monotonic within a process.
     high_water: AtomicI64,
@@ -263,7 +259,6 @@ pub struct VerifierBuilder {
     cfg: Config,
     server_keys: Option<Arc<dyn NativeTools>>,
     webhook_keys: Option<Arc<dyn NativeTools>>,
-    #[cfg(any(target_os = "linux", windows))]
     durable: Option<Arc<SharedDurableNonceStore>>,
 }
 
@@ -285,7 +280,6 @@ impl VerifierBuilder {
             },
             server_keys: None,
             webhook_keys: None,
-            #[cfg(any(target_os = "linux", windows))]
             durable: None,
         }
     }
@@ -334,13 +328,11 @@ impl VerifierBuilder {
         self.with_webhook_keys(v)
     }
     /// Configures a durable nonce store (Go: `Config.DurableNonces`) instead of the default
-    /// fresh in-memory store. This builder option is available on Linux and Windows.
-    #[cfg(any(target_os = "linux", windows))]
+    /// fresh in-memory store. Durable stores are available on every platform.
     pub fn with_durable_nonces(mut self, v: Arc<SharedDurableNonceStore>) -> Self {
         self.durable = Some(v);
         self
     }
-    #[cfg(any(target_os = "linux", windows))]
     pub fn durable_nonces(self, v: Arc<SharedDurableNonceStore>) -> Self {
         self.with_durable_nonces(v)
     }
@@ -357,15 +349,12 @@ impl VerifierBuilder {
         if self.cfg.window_seconds == 0 {
             self.cfg.window_seconds = DEFAULT_WINDOW_SECONDS;
         }
-        #[cfg(any(target_os = "linux", windows))]
         let (durable, durable_window_invalid) = (self.durable, false);
         Ok(Verifier {
             cfg: self.cfg,
             server_keys: self.server_keys,
             webhook_keys: self.webhook_keys,
-            #[cfg(any(target_os = "linux", windows))]
             durable,
-            #[cfg(any(target_os = "linux", windows))]
             durable_window_invalid,
             high_water: AtomicI64::new(i64::MIN),
             issuer: NEXT_ISSUER.fetch_add(1, Ordering::SeqCst),
@@ -514,7 +503,6 @@ impl Verifier {
         // volatile store below is skipped. The committed lease is finished by
         // the HTTP adapter after the response is produced, or by the `Drop` of
         // a pending request that is never dispatched.
-        #[cfg(any(target_os = "linux", windows))]
         if let Some(store) = self.durable.as_ref() {
             if self.durable_window_invalid {
                 return Authentication::Refused(fail(
@@ -834,9 +822,7 @@ pub struct VerifyResult {
     /// section 3).
     pub identity: Option<VerifiedIdentity>,
     /// Committed durable admission lease; finished after the response is
-    /// Committed durable admission lease; finished after the response is
-    /// produced (Go: Result.admission + Done). Available with the store on Linux and Windows.
-    #[cfg(any(target_os = "linux", windows))]
+    /// produced (Go: Result.admission + Done).
     pub admission: AdmissionFinish,
 }
 
@@ -845,7 +831,6 @@ impl VerifyResult {
     /// been produced (Go: Result.Done). Without the durable store there is
     /// no lease and this is a no-op.
     pub fn finish_admission(&mut self) {
-        #[cfg(any(target_os = "linux", windows))]
         self.admission.finish();
     }
 }

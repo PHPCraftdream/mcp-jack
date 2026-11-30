@@ -1,9 +1,9 @@
 //! CI-only integration tests for the candidate rotation HTTP refresh client
 //! (`mcp_jack::client::rotation_http::RotationHttpClient`): one explicit
 //! signed `jack.server.key` page POST per call against REAL local HTTP/1.1
-//! servers on 127.0.0.1 ephemeral ports. Linux-only (the rotation store) and
-//! gated on `client-http` (the real transport).
-#![cfg(all(any(target_os = "linux", windows), feature = "client-http"))]
+//! servers on 127.0.0.1 ephemeral ports. The rotation store is portable; this suite requires
+//! `client-http` for the real transport.
+#![cfg(feature = "client-http")]
 
 use std::net::SocketAddr;
 #[cfg(unix)]
@@ -131,7 +131,7 @@ impl Sandbox {
             .mode(0o700)
             .create(&path)
             .expect("private sandbox");
-        #[cfg(windows)]
+        #[cfg(not(unix))]
         std::fs::create_dir(&path).expect("sandbox");
         Self(path)
     }

@@ -1,4 +1,4 @@
-//! Shared durable nonce admission behavior tests (Linux and Windows).
+//! Shared durable nonce admission behavior tests.
 //! They cover strict loading, intent and final transactions, the high-water latch, tombstones,
 //! capacity limits, bounded purge work, recovery inspect/reconcile, and owner exclusivity.
 //! All clocks are injected; no real time is read.
@@ -80,7 +80,7 @@ impl Sandbox {
         ));
         #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        #[cfg(windows)]
+        #[cfg(not(unix))]
         fs::create_dir(&path).unwrap();
         Self(path)
     }

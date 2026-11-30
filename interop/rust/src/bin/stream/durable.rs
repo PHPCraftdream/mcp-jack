@@ -1,4 +1,4 @@
-//! Linux durable nonce-store setup for the stream interop server.
+//! Portable durable nonce-store setup for the stream interop server.
 use std::{path::Path, sync::Arc};
 
 use mcp_jack::server::{

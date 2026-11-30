@@ -1,42 +1,29 @@
 //! Candidate rotation primitives; static credentials and runtime trust are not changed.
 
-#[cfg(any(target_os = "linux", windows))]
 mod server_side;
 mod snapshot;
-#[cfg(any(target_os = "linux", windows))]
 mod trust_client;
-#[cfg(any(target_os = "linux", windows))]
 mod trust_store;
 mod wire;
 
-#[cfg(any(target_os = "linux", windows))]
 use server_side::{server_provider, server_store, server_store_format};
-#[cfg(any(target_os = "linux", windows))]
 use snapshot::trust_json_wire;
 use snapshot::{server_key, server_state, server_state_json, trust, trust_json};
-#[cfg(any(target_os = "linux", windows))]
 use trust_client::controller;
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(test)]
 use trust_client::refresh_tests;
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(test)]
 use trust_store::store_tests;
-#[cfg(any(target_os = "linux", windows))]
 use trust_store::{private_file, store, store_format};
 use wire::{chain, json_object, page, record, result, sign};
 
-#[cfg(any(target_os = "linux", windows))]
 pub use controller::{RotationController, RotationRefreshResult, RotationResponse};
-#[cfg(any(target_os = "linux", windows))]
 pub use server_provider::{
     PinnedRotationSigner, RotationPublication, RotationServerKey, RotationServerProvider,
 };
-#[cfg(any(target_os = "linux", windows))]
 pub use server_store::{RotationServerStore, ServingLease};
-#[cfg(any(target_os = "linux", windows))]
 pub use server_store_format::RotationServerStoreOptions;
-#[cfg(any(target_os = "linux", windows))]
 pub use store::RotationTrustStore;
-#[cfg(any(target_os = "linux", windows))]
 pub use store_format::RotationStoreOptions;
 
 pub use chain::{assignment_valid, selected_ordinal, verify_chain, Checkpoint, MAX_RETAINED_KEYS};

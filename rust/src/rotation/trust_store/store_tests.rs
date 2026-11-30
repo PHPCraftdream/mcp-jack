@@ -8,7 +8,6 @@ use std::os::unix::fs::DirBuilderExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "linux", windows))]
 use std::process::Command;
 use std::rc::Rc;
 
@@ -43,7 +42,7 @@ impl Sandbox {
         ));
         #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-        #[cfg(windows)]
+        #[cfg(not(unix))]
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -407,7 +406,7 @@ fn strict_bundle_schema_profile_checksum_and_copied_clock() {
     );
 }
 
-#[cfg(any(target_os = "linux", windows))]
+// Re-exec helper; its parent asserts exit code 73 and on-disk artifacts.
 #[test]
 fn crash_child() {
     let Ok(path) = std::env::var("JACK_STORE_CRASH_PATH") else {
@@ -439,7 +438,6 @@ fn crash_child() {
     panic!("crash boundary was not reached");
 }
 
-#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn real_child_pre_and_post_rename_unknown_outcomes_preserve_artifacts() {
     for kind in ["initialize", "clock", "trust", "refresh"] {
@@ -645,7 +643,8 @@ fn protected_bundle_rejects_raw_number_aliases_duplicates_and_wrong_objects() {
     );
 }
 
-// This test depends on Linux dev/inode parent identity enforcement (`rustix` openat/no-follow); Windows cannot prove equivalent directory identity with stable std on this toolchain, and Windows best-effort replacement is tested separately.
+// This test depends on Linux dev/inode parent identity enforcement (`rustix` openat/no-follow);
+// Windows cannot prove equivalent directory identity with stable std on this toolchain, and its best-effort replacement is tested separately.
 #[cfg(target_os = "linux")]
 #[test]
 fn late_filesystem_identity_loss_cannot_commit_clock_or_clean_owner() {

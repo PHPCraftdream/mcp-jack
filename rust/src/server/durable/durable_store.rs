@@ -227,10 +227,10 @@ fn read_at(
 }
 
 /// Snapshot replacement creates a new temp file, syncs it, renames it in the same directory, and
-/// syncs the directory on Linux. On Windows, file contents are written and sync_all'd before the
-/// same-directory rename; a test verifies new bytes after successful return. Directory sync is
-/// skipped, and crash/power-loss persistence of the directory-entry replacement is not established
-/// here.
+/// attempts directory sync on Linux and portable Unix. On Windows and portable non-Unix, directory
+/// sync is skipped; on Windows, file contents are sync_all'd before same-directory rename, and a
+/// test verifies new bytes after successful return. Crash/power-loss persistence of the
+/// directory-entry replacement is not established here.
 pub(crate) fn write_state_bytes(owner: &OwnerFile, bytes: &[u8]) -> Result<(), DurableStoreError> {
     write_snapshot(owner, bytes)
 }
@@ -241,10 +241,10 @@ pub(crate) fn read_state_bytes(owner: &OwnerFile) -> Result<Vec<u8>, DurableStor
 }
 
 /// Snapshot replacement creates a new temp file, syncs it, renames it in the same directory, and
-/// syncs the directory on Linux. On Windows, file contents are written and sync_all'd before the
-/// same-directory rename; a test verifies new bytes after successful return. Directory sync is
-/// skipped, and crash/power-loss persistence of the directory-entry replacement is not established
-/// here.
+/// attempts directory sync on Linux and portable Unix. On Windows and portable non-Unix, directory
+/// sync is skipped; on Windows, file contents are sync_all'd before same-directory rename, and a
+/// test verifies new bytes after successful return. Crash/power-loss persistence of the
+/// directory-entry replacement is not established here.
 fn write_snapshot(owner: &OwnerFile, bytes: &[u8]) -> Result<(), DurableStoreError> {
     let temporary = OsString::from(format!(
         ".mcp-jack-nonce-{}.tmp",

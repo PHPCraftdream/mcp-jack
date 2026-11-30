@@ -1,4 +1,4 @@
-//! Durable nonce store: format, admission, recovery and the store itself (Linux and Windows).
+//! Durable nonce store: format, admission, recovery and the store itself.
 
 use super::*;
 
