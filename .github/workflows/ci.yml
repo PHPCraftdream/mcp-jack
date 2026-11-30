@@ -181,6 +181,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-features
+        env:
+          # The Windows runner can create symlinks; a missing privilege must fail, not skip.
+          JACK_REQUIRE_SYMLINKS: ${{ runner.os == 'Windows' && '1' || '0' }}
       - name: Shared-vector verdict summaries (Rust)
         if: runner.os == 'Linux'
         shell: bash
