@@ -71,7 +71,7 @@ The `windows-latest` jobs of the Go, Rust and TypeScript CI matrices run the sam
 
 What stays Linux-only on purpose: the tests of the privacy rules (owner, mode bits, ancestors, `O_NOFOLLOW`, filesystem allow-list) and the Linux fault injection (read-only directories, FIFO fixtures). The `jack` CLI, bridge and gateway still fail closed on Windows.
 
-The 4 TypeScript skips, as read from the skip conditions: three tests of the unsupported-platform refusal (they run only where the platform stays unsupported, such as macOS) and the test of the final-component symlink refusal, which skips when the host cannot create a symlink (Developer Mode or the symlink privilege is missing). The Go symlink tests skip for the same reason. The two Rust symlink tests on Windows create the link without a skip, so on a host without that privilege they fail instead of skipping; this is a known gap, tracked as a follow-up.
+The 4 TypeScript skips, as read from the skip conditions: three tests of the unsupported-platform refusal (they run only where the platform stays unsupported, such as macOS) and the test of the final-component symlink refusal, which skips when the host cannot create a symlink (Developer Mode or the symlink privilege is missing). The Go symlink tests skip for the same reason. The two Rust symlink tests on Windows skip with an explicit message on that host condition (os error 1314). The Windows CI job sets `JACK_REQUIRE_SYMLINKS=1`, so on the runner a missing privilege fails the test instead, and a green run proves the link was created and the checks ran.
 
 Behavior that differs from Linux and is documented in `docs/operations.md`:
 
