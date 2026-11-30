@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package rotationstore
 
@@ -153,13 +153,7 @@ func clockVectorBinding(t *testing.T, fixture clockVectorFixture) rotation.Bindi
 func newClockVectorStore(t *testing.T, binding rotation.Binding, clock *testfixture.ScriptedClock) *TrustStore {
 	t.Helper()
 	clock.Push(173797, 173798, 173799, 173800)
-	directory, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	directory := testfixture.PrivateDirectory(t)
 	options := TrustOptions{Binding: binding, Window: 30, Checkpoint: clockVectorCheckpoint(), Now: clock.Now}
 	path := filepath.Join(directory, "trust.db")
 	if err := InitializeTrustUnused(path, options); err != nil {

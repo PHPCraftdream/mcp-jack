@@ -8,7 +8,7 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/rotation"
 )
 
-// *durable.TrustStore is the Linux reference implementation.
+// *durable.TrustStore is the durable reference implementation.
 var _ rotationclient.ClientTrustState = (*durable.TrustStore)(nil)
 
 // Compile-time check against the portable client boundary.

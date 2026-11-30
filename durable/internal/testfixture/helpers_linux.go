@@ -10,6 +10,7 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/durable/internal/ownedfile"
 )
 
+// Linux fixture chmods its temp parent to 0700 to satisfy the Linux private-directory policy.
 func PrivateDirectory(t *testing.T) string {
 	t.Helper()
 	parent := t.TempDir()

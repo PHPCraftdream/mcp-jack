@@ -1,11 +1,10 @@
-//go:build linux
+//go:build linux || windows
 
 package rotationserver_test
 
 import (
 	"bytes"
 	"crypto/ed25519"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -54,13 +53,7 @@ func setupWithEndpoint(t *testing.T, endpoint string, wrap func(func() int64) fu
 	if wrap != nil {
 		source = wrap(source)
 	}
-	directory, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	directory := t.TempDir()
 	options := durable.ServerOptions{TrustOptions: durable.TrustOptions{Binding: rotation.Binding{Endpoint: endpoint, Audience: "provider-test"}, Window: 30, Checkpoint: checkpoint, Now: source}, AnchorReference: "anchor"}
 	path := filepath.Join(directory, "server.db")
 	if err := durable.InitializeServerUnused(path, options); err != nil {

@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package rotationclient_test
 
@@ -7,7 +7,6 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -61,13 +60,7 @@ func setupEndpoint(t *testing.T, now func() int64, endpoint string) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directory, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	directory := t.TempDir()
 	path := filepath.Join(directory, "trust.db")
 	options := durable.TrustOptions{Binding: binding, Window: 30, Checkpoint: checkpoint, Now: now}
 	if err := durable.InitializeTrustUnused(path, options); err != nil {

@@ -8,6 +8,7 @@ import (
 	"syscall"
 )
 
+// Linux backend is retained because it validates Linux UID/mode metadata and uses syscall.Statfs and O_NOFOLLOW.
 // Only explicitly listed local filesystems are accepted; this is not power-loss certification.
 func PrivateDirectory(path string) error {
 	if os.Getpagesize() != PageBytes {
@@ -47,6 +48,19 @@ func PrivateDirectory(path string) error {
 	default:
 		return ErrUnsupported
 	}
+}
+
+func syncDirectory(path string) error {
+	parent, err := os.Open(path)
+	if err != nil {
+		return ErrUnavailable
+	}
+	syncErr := parent.Sync()
+	closeErr := parent.Close()
+	if syncErr != nil || closeErr != nil {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 func openPrivateFile(path string, flags int, mode os.FileMode, create bool) (*os.File, error) {

@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package rotationclient
 
@@ -326,13 +326,7 @@ func newVectorStore(t *testing.T, fc clientCase, harness *vectorHarness) *vector
 	if harness.byID[vectorSeedAnchorCase].ID == "" {
 		t.Fatalf("seed case %s missing from fixture", vectorSeedAnchorCase)
 	}
-	directory, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	directory := t.TempDir()
 	var anchorPublic [32]byte
 	decoded, err := jack.DecodeBase64URLFixed(fc.Input.Snapshot.Anchor.PublicKey, 32)
 	if err != nil {

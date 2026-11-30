@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package durable
 
@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/PHPCraftdream/mcp-jack/durable/internal/testfixture"
@@ -107,36 +108,6 @@ func TestDirectorySyncFailureLeavesInitializationFenced(t *testing.T) {
 	}
 }
 
-func TestUnsafePermissionsRefuseBeforeCreation(t *testing.T) {
-	now := int64(100)
-	directory := testfixture.PrivateDirectory(t)
-	path := filepath.Join(directory, "nonces.db")
-	opts := testOptions(&now)
-	if err := InitializeUnused(path, opts); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if owner, err := Open(path, opts); err == nil {
-		_ = owner.Close()
-		t.Fatal("public-readable database admitted")
-	}
-	if err := os.Chmod(path, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0755); err != nil {
-		t.Fatal(err)
-	}
-	missing := filepath.Join(directory, "new.db")
-	if err := InitializeUnused(missing, opts); err == nil {
-		t.Fatal("unsafe directory admitted")
-	}
-	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("unsafe initialization created a file")
-	}
-}
-
 func TestFenceRemainsDirtyAcrossRestart(t *testing.T) {
 	now := int64(100)
 	path := filepath.Join(testfixture.PrivateDirectory(t), "nonces.db")
@@ -185,9 +156,13 @@ func TestStartupClockPanicClosesActualOwnedFile(t *testing.T) {
 	if observed != "public startup clock panic" || owned == nil {
 		t.Fatal("startup clock panic was not exercised")
 	}
-	if _, err := owned.Stat(); !errors.Is(err, os.ErrClosed) {
+	if _, err := owned.Stat(); err == nil {
+		t.Fatal("actual owned file remained usable after startup panic")
+	} else if runtime.GOOS != "windows" && !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("actual owned file was not closed: %v", err)
 	}
+	// Windows reports a closed handle as an invalid-handle OS error rather than
+	// wrapping os.ErrClosed; the failed Stat above still verifies closure.
 	if owner, err := Open(path, opts); !errors.Is(err, ErrRecoveryRequired) {
 		if owner != nil {
 			owner.Fence()
@@ -214,7 +189,7 @@ func TestStartupRollbackDoesNotClearAtCatchUp(t *testing.T) {
 	}
 }
 
-func TestEmptyOversizedAndSymlinkStoresRefused(t *testing.T) {
+func TestEmptyAndOversizedStoresRefused(t *testing.T) {
 	now := int64(100)
 	directory := testfixture.PrivateDirectory(t)
 	opts := testOptions(&now)
@@ -241,13 +216,22 @@ func TestEmptyOversizedAndSymlinkStoresRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestSymlinkStoreRefused(t *testing.T) {
+	now := int64(100)
+	directory := testfixture.PrivateDirectory(t)
+	opts := testOptions(&now)
 	path := filepath.Join(directory, "original.db")
 	if err := InitializeUnused(path, opts); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(directory, "alias.db")
 	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink behavior unavailable: Windows may require Developer Mode/elevated privilege, or policy may prohibit symlinks: %v", err)
+		}
+		t.Fatalf("create symlink fixture: %v", err)
 	}
 	if _, err := Open(link, opts); err == nil {
 		t.Fatal("symlink store opened")
@@ -585,5 +569,39 @@ func TestRecoveryInspectionRejectsMalformedExistingRows(t *testing.T) {
 	// recovery_inspect.go returns readStoreSnapshot validation errors and never samples Now.
 	if report, err := InspectRecovery(path, options); !errors.Is(err, ErrInvalidStore) || !reflect.DeepEqual(report, RecoverySnapshot{}) {
 		t.Fatalf("malformed recovery rows returned %+v, %v", report, err)
+	}
+}
+
+// TestUnsafePermissionsRefuseBeforeCreation checks the POSIX chmod mode contract.
+func TestUnsafePermissionsRefuseBeforeCreation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("POSIX privacy contract is Linux-only")
+	}
+	now := int64(100)
+	directory := testfixture.PrivateDirectory(t)
+	path := filepath.Join(directory, "nonces.db")
+	opts := testOptions(&now)
+	if err := InitializeUnused(path, opts); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := Open(path, opts); err == nil {
+		_ = owner.Close()
+		t.Fatal("public-readable database admitted")
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(directory, 0755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(directory, "new.db")
+	if err := InitializeUnused(missing, opts); err == nil {
+		t.Fatal("unsafe directory admitted")
+	}
+	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unsafe initialization created a file")
 	}
 }

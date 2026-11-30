@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package rotationserver_test
 
@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -543,14 +542,7 @@ type capturedRequest struct {
 
 func integrationDirectory(t *testing.T) string {
 	t.Helper()
-	directory, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
-	return directory
+	return t.TempDir()
 }
 
 func TestNativeRefreshActualHTTPDurableNonceAndClientRestart(t *testing.T) {
