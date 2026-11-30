@@ -37,11 +37,11 @@ On Apple systems `fsync` does not flush the drive write cache; the equivalent is
 ### 3.1 Differences the documentation must state
 
 1. On a macOS network volume that rejects `F_FULLFSYNC`, Go falls back to `fsync` and Rust refuses (fails closed). The documentation says so; it is not a reason to loosen Rust.
-2. Platforms other than Linux, Windows and macOS are compiled in CI (Go for FreeBSD, Rust for `x86_64-unknown-freebsd`) but their behavior is not run: UNVERIFIED. A system without a usable file system returns the operating system's I/O error from the first store operation; there is no separate "unsupported" error.
+2. FreeBSD runs the Go and Rust tests in CI (`go test` for the root package, `durable`, `client`, `server`, `rotation` and `webhook`, and Rust `cargo test --locked --all-features`, in a FreeBSD 14.5 VM); TypeScript and every other Unix (OpenBSD, NetBSD, illumos, AIX, ...) are not run there. Portable-profile directory flush on macOS and FreeBSD remains UNVERIFIED: passing functional tests do not establish power-loss durability of the directory fsync. A system without a usable file system fails the first store operation (Go returns `ErrUnavailable`); there is no separate "unsupported" error.
 
 ## 4. Where it lives in each SDK
 
-1. Go: `durable/internal/ownedfile/private_other.go` (`//go:build !linux && !windows`) currently returns `ErrUnsupported` from `PrivateDirectory` and `openPrivateFile`; its `syncDirectory` already works. It becomes the portable implementation. The stores above it already run on every platform once these functions do not refuse.
+1. Go: `durable/internal/ownedfile/private_other.go` (build tag `(!linux && !windows) || android`) is the portable implementation: `PrivateDirectory` and `openPrivateFile` validate the path and open the file without a platform refusal, and `syncDirectory` returns `ErrUnavailable` when the directory cannot be opened, synced or closed. The stores above it run on every platform.
 2. Rust: `rust/src/private_file_layer/` gets a generic layer next to `linux.rs` and `windows.rs`; the roughly 55 gates `cfg(any(target_os = "linux", windows))` on the stores, the verifier fields and the rotation exports go away; gates on `target_os = "linux"` that guard `rustix` and the privacy tests stay. No new dependency.
 3. TypeScript: `ts/src/internal/platform.ts` `StorePlatform` gains `portable` and loses `unsupported`; every refusal branch for `unsupported` is removed.
 

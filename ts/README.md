@@ -91,13 +91,15 @@ existing file. Normal startup uses only `RotationTrustStore.open(stateFile,
 options)`; missing, incompatible, dirty, unsafe or uncertain state is a refusal,
 not an instruction to initialize, reset or retry.
 
-The concrete synchronous rotation file stores are supported on Linux and Windows,
-and their APIs are exported through the `rotation` namespace in
-`src/rotation/index.ts`. `STORE_PLATFORM` and `storePlatformForPath` select
-`linux`, `win32` or `unsupported`; other platforms fail closed, as do Windows
-paths that are not absolute and normalized.
+The concrete synchronous rotation file stores are supported on every platform
+through three profiles — Linux (strict), Windows, and portable (macOS and every
+other target) — and their APIs are exported through the `rotation` namespace in
+`src/rotation/index.ts`. `STORE_PLATFORM` and `storePlatformForHost` select
+`linux`, `win32` or `portable`; `storePlatformForHost` returns `portable` for
+every other host string, and no platform is refused as unsupported. Windows
+paths that are not absolute and normalized still fail closed.
 
-Both platform profiles preserve the same candidate contract: `binding`, `window`
+All three platform profiles preserve the same candidate contract: `binding`, `window`
 (1–120 seconds) and `checkpoint` come from an independent out-of-band source and
 stay immutable; initialization is explicit for a provably unused profile; bounded
 state, strict recovery rules, a single owner, and fail-closed handling of dirty,
@@ -122,6 +124,23 @@ operations guide](../docs/operations.md); Windows behavior marked **UNVERIFIED**
 in [audit section 6](../docs/design/windows-sdk-audit.md#6-outcome) includes
 power-loss survival, network/non-NTFS filesystems, replacement while an external
 handle is open, and junction/reparse-point refusal.
+
+On the portable profile (macOS and every other target), per
+[the portable file profile design](../docs/design/portable-file-profile.md), the
+same store APIs, formats, recovery rules and fail-closed behavior run unchanged;
+no platform is refused as unsupported. Directory privacy is the operator's
+responsibility: the SDK checks nothing, and protecting the store directory is
+your job, as on Windows. Paths are absolute and clean; final-component symlink
+refusal is best effort. File data is flushed via libuv; on Apple/macOS targets
+it tries `F_FULLFSYNC`, then `F_BARRIERFSYNC`, then `fsync`, while other Unix
+targets use plain `fsync`. Directory flush after replacement
+tolerates only the error codes listed in [the operations notes](../docs/operations.md)
+(for example a directory `fsync` the file system does not support); any other
+error fails the replacement. Portable-profile directory flush behavior is
+UNVERIFIED on macOS, FreeBSD and every other target: the macOS CI jobs exercise it
+without making its power-loss behavior verified or guaranteed. FreeBSD runs the Go and
+Rust tests in CI; TypeScript is not run on FreeBSD, and no other Unix is tested
+there.
 
 The protected bundle contains separate logical whole-snapshot and authoritative
 ClockGuard records. `snapshot()` is a committed read, not a fresh clock sample,
@@ -205,8 +224,8 @@ body delivery. Transport/deadline helpers are not namespace exports.
 
 The server side of the candidate protocol is built bottom-up. The state and page functions below are
 platform-independent; `rotation.RotationServerStore` is a file store supported
-on Linux and Windows. On other platforms, `STORE_PLATFORM` is `unsupported` and
-the store fails closed; see the platform notes above. Signer selection and
+on every platform (Linux strict, Windows, portable). There is no
+`unsupported` platform value or unsupported-platform refusal branch; see the platform notes above. Signer selection and
 response authorization exist on the provider; the HTTP and native wiring below
 is additive to the unchanged current-v1 adapters.
 
@@ -238,13 +257,21 @@ same platform-aware file profile as the client trust store, with an exclusive
 owner marker and checksum seal for accidental corruption only; a separate file
 domain prevents opening a client file as a server file or vice versa. The
 immutable out-of-band binding, window and checkpoint and the fail-closed
-dirty/unsafe/unknown startup rules are shared across Linux and Windows. Linux
+dirty/unsafe/unknown startup rules are shared across all three profiles. Linux
 uses the directory and file protections described above. On Windows, directory
 privacy is the operator's responsibility and there is no directory flush, so a
 rename after file fsync is not a power-loss durability guarantee; final-component
-symlink refusal is best effort. See [the Windows operations notes](../docs/operations.md)
-and [audit section 6](../docs/design/windows-sdk-audit.md#6-outcome), including
-its UNVERIFIED items.
+symlink refusal is best effort. On the portable profile (macOS and every other
+target), directory privacy is likewise the operator's responsibility, directory
+flush tolerates only the error codes the operations notes list, symlink refusal
+is best effort, and file flushing follows the
+platform-aware chain described above: on Apple/macOS targets the libuv chain
+(`F_FULLFSYNC`, `F_BARRIERFSYNC`, `fsync`), on other portable Unix plain
+`fsync`; the portable-profile directory flush is UNVERIFIED on macOS, FreeBSD
+and every other target (the macOS CI jobs exercise it without making its power-loss
+behavior verified or guaranteed). See [the Windows operations notes](../docs/operations.md),
+[audit section 6](../docs/design/windows-sdk-audit.md#6-outcome), including
+its UNVERIFIED items, and [the portable file profile design](../docs/design/portable-file-profile.md).
 
 `rotation.RotationServerStore.initializeUnused(path, options)` takes the
 independent endpoint/audience/window/checkpoint plus the opaque `anchorReference`
