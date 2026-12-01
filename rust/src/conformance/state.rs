@@ -7,7 +7,7 @@
 //! the caller's factory and returns at most one failure whose text starts
 //! with its clause ID.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Barrier};
 
 use crate::error::JackError;
@@ -123,26 +123,46 @@ pub(crate) fn ss4(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<()
     Ok(())
 }
 
-/// SS-5: a successful update is visible afterwards, sorted by kid. One key is
-/// added and the view must be exactly that singleton.
+/// SS-5: a successful update is visible afterwards and the view is exactly
+/// the full sorted committed key ID set: every inserted key is found by
+/// `lookup` with ALL of its metadata intact (full `RegistryEntry` equality),
+/// and `View.keys` equals the complete sorted ID slice — no duplicate, gap,
+/// extra entry or misordering. Three deliberately non-sorted IDs are written
+/// in one update so ordering faults are observable.
 pub(crate) fn ss5(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<(), String> {
     let store = factory();
+    // Written deliberately out of sorted order.
+    const INSERTED: [&str; 3] = ["kid-ss5-c", "kid-ss5-a", "kid-ss5-b"];
     store
         .update(&mut |e| {
-            e.put_key(entry("kid-ss5"));
+            for kid in INSERTED {
+                e.put_key(entry(kid));
+            }
             Ok(())
         })
         .map_err(|e| format!("SS-5: update failed: {e}"))?;
-    if store.lookup("kid-ss5").is_none() {
-        return Err(
-            "SS-5: a successful update must be visible: lookup of the appended key returned None"
-                .to_owned(),
-        );
+    for kid in INSERTED {
+        let expected = entry(kid);
+        match store.lookup(kid) {
+            None => {
+                return Err(format!(
+                    "SS-5: a successful update must be visible: lookup of the appended key {kid} returned None"
+                ))
+            }
+            Some(got) if got != expected => {
+                return Err(format!(
+                    "SS-5: a successful update must be visible with its full metadata: lookup of {kid} returned {got:?}, expected {expected:?}"
+                ))
+            }
+            Some(_) => {}
+        }
     }
+    let mut expected: Vec<String> = INSERTED.iter().map(|k| (*k).to_owned()).collect();
+    expected.sort();
     let kids: Vec<String> = store.view().keys.iter().map(|k| k.kid.clone()).collect();
-    if kids != ["kid-ss5".to_owned()] {
+    if kids != expected {
         return Err(format!(
-            "SS-5: view must be exactly the committed key, got {kids:?}"
+            "SS-5: View.keys must be exactly the full sorted committed key ID slice (no duplicate, gap, extra entry or misordering), expected {expected:?}, got {kids:?}"
         ));
     }
     Ok(())
@@ -192,59 +212,162 @@ pub(crate) fn ss8(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<()
     const N: usize = 8;
     let store = factory();
     let barrier = Arc::new(Barrier::new(N));
-    std::thread::scope(|s| {
-        for i in 0..N {
-            let store = &store;
-            let barrier = &barrier;
-            s.spawn(move || {
-                barrier.wait();
-                let kid = format!("kid-ss8-{i}");
-                store.update(&mut move |e| {
-                    e.put_key(entry(&kid));
-                    Ok(())
+    let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..N)
+            .map(|i| {
+                let store = &store;
+                let barrier = &barrier;
+                s.spawn(move || {
+                    barrier.wait();
+                    let kid = format!("kid-ss8-{i}");
+                    store
+                        .update(&mut move |e| {
+                            e.put_key(entry(&kid));
+                            Ok(())
+                        })
+                        .map_err(|e| format!("{e:?}"))
                 })
-            });
-        }
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("update thread panicked".to_owned()))
+            })
+            .collect()
     });
-    let found = store.view().keys.len();
-    if found != N {
+    for (i, result) in results.iter().enumerate() {
+        if let Err(e) = result {
+            return Err(format!("SS-8: concurrent update {i} failed: {e}"));
+        }
+    }
+    let mut expected: Vec<String> = (0..N).map(|i| format!("kid-ss8-{i}")).collect();
+    expected.sort();
+    let kids: Vec<String> = store.view().keys.iter().map(|k| k.kid.clone()).collect();
+    if kids != expected {
+        if kids.len() != N {
+            return Err(format!(
+                "SS-8: concurrent updates must serialize: expected {N} keys, found {}",
+                kids.len()
+            ));
+        }
         return Err(format!(
-            "SS-8: concurrent updates must serialize: expected {N} keys, found {found}"
+            "SS-8: concurrent updates must serialize into the exact key set: after eight updates the view must be the exact ordered list of the eight expected IDs (a missing key or a duplicate is a lost/corrupted update), expected {expected:?}, got {kids:?}"
         ));
     }
     Ok(())
 }
 
-/// SS-9: an update callback observes a consistent snapshot (pre- or
-/// post-state, never mixed).
+/// SS-9: an update callback observes a consistent snapshot — the FULL
+/// `StateView` (complete `RegistryEntry`/`InviteRecord` records, all metadata
+/// and Option values via `Eq`) must equal the exact committed pre-state inside
+/// the callback, then pre-state plus exactly the callback's own edits, and the
+/// committed post-state outside must match too. Metadata-bearing valid keys
+/// AND an invite are seeded before the callback so a store that shows the
+/// right IDs but stripped metadata is caught.
 pub(crate) fn ss9(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<(), String> {
     let store = factory();
+    // Metadata-bearing, FileState-valid fixtures with distinct names. Every
+    // metadata field is set to a non-default value so a store that shows the
+    // right IDs but stripped metadata fails the full-equality oracle.
+    let (k0, k1, k2) = (
+        RegistryEntry {
+            admin: true,
+            not_before: Some(1000),
+            not_after: Some(2000),
+            ..valid_entry("conf-ss9-0")
+        },
+        RegistryEntry {
+            admin: true,
+            not_before: Some(3000),
+            not_after: Some(4000),
+            ..valid_entry("conf-ss9-1")
+        },
+        RegistryEntry {
+            admin: true,
+            not_before: Some(5000),
+            not_after: Some(6000),
+            ..valid_entry("conf-ss9-2")
+        },
+    );
+    let (i0, i1, i2) = (
+        InviteRecord {
+            admin: true,
+            created_at: 1000,
+            expires_at: 2000,
+            key_ttl_seconds: Some(1000),
+            ..invite("invite-ss9-0")
+        },
+        InviteRecord {
+            admin: false,
+            created_at: 3000,
+            expires_at: 9000,
+            key_ttl_seconds: Some(2000),
+            ..invite("invite-ss9-1")
+        },
+        InviteRecord {
+            admin: true,
+            created_at: 10000,
+            expires_at: 20000,
+            key_ttl_seconds: Some(60000),
+            ..invite("invite-ss9-2")
+        },
+    );
     store
         .update(&mut |e| {
-            e.put_key(entry("kid-ss9-0"));
+            e.put_key(k0.clone());
+            e.put_invite(i0.clone());
             Ok(())
         })
         .map_err(|e| format!("SS-9: seeding update failed: {e}"))?;
-    let observed = Cell::new(Vec::new());
+    let mut expected_after = crate::server::state::StateView {
+        keys: vec![k0.clone(), k1.clone(), k2.clone()],
+        invites: vec![i0.clone(), i1.clone(), i2.clone()],
+    };
+    expected_after.keys.sort_by(|a, b| a.kid.cmp(&b.kid));
+    expected_after
+        .invites
+        .sort_by(|a, b| a.invite_id.cmp(&b.invite_id));
+    let pre = crate::server::state::StateView {
+        keys: vec![k0.clone()],
+        invites: vec![i0.clone()],
+    };
+    let defect = RefCell::new(None::<String>);
     store
         .update(&mut |e| {
-            observed.set(e.keys().iter().map(|k| k.kid.clone()).collect());
-            e.put_key(entry("kid-ss9-1"));
-            e.put_key(entry("kid-ss9-2"));
+            let seen = crate::server::state::StateView {
+                keys: e.keys(),
+                invites: e.invites(),
+            };
+            if seen != pre && defect.borrow().is_none() {
+                defect.replace(Some(format!(
+                    "SS-9: an update callback must observe a consistent snapshot: it must see the exact committed pre-state with full record metadata (Eq over every field and Option value), saw {seen:?}, expected {pre:?}"
+                )));
+            }
+            e.put_key(k1.clone());
+            e.put_key(k2.clone());
+            e.put_invite(i1.clone());
+            e.put_invite(i2.clone());
+            let after = crate::server::state::StateView {
+                keys: e.keys(),
+                invites: e.invites(),
+            };
+            if after != expected_after && defect.borrow().is_none() {
+                defect.replace(Some(format!(
+                    "SS-9: an update callback must observe a consistent snapshot: after its own edits it must see exactly the exact committed pre-state plus its own key/invite edits, saw {after:?}, expected {expected_after:?}"
+                )));
+            }
             Ok(())
         })
         .map_err(|e| format!("SS-9: update failed: {e}"))?;
-    let seen = observed.into_inner();
-    let pre = ["kid-ss9-0".to_owned()];
-    let post = [
-        "kid-ss9-0".to_owned(),
-        "kid-ss9-1".to_owned(),
-        "kid-ss9-2".to_owned(),
-    ];
-    if seen != pre && seen != post {
-        return Err(format!(
-            "SS-9: an update callback must observe a consistent snapshot, saw mixed state {seen:?}"
-        ));
+    if let Some(d) = defect.into_inner() {
+        return Err(d);
+    }
+    if store.view() != expected_after {
+        return Err(
+            "SS-9: the committed post-state must be exactly the consistent pre-state plus the callback's edits".to_owned(),
+        );
     }
     Ok(())
 }
@@ -257,6 +380,7 @@ pub(crate) fn ss9(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<()
 /// section 11.2).
 pub(crate) fn ss12(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<(), String> {
     let store = factory();
+    // Part 1: a no-op callback runs exactly once.
     let calls = Cell::new(0usize);
     store
         .update(&mut |_| {
@@ -269,6 +393,57 @@ pub(crate) fn ss12(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<(
             "SS-12: the update callback must run exactly once per successful update, ran {} times",
             calls.get()
         ));
+    }
+    // Part 2: concurrent MUTATING updates, each with an isolated per-call
+    // counter — after the joins every counter must be exactly 1, so a retry
+    // or re-invocation of any mutating callback is caught too (the old probe
+    // only counted a single no-op callback). Every spawned update's returned
+    // Result is observed: if ANY mutating update errored, the counters are
+    // not evidence of exactly-once invocation and the clause fails, so
+    // callback counts cannot pass when all updates errored.
+    const M: usize = 4;
+    let counters: Vec<_> = (0..M)
+        .map(|_| std::sync::atomic::AtomicUsize::new(0))
+        .collect();
+    let update_errors = std::sync::atomic::AtomicUsize::new(0);
+    let barrier = Arc::new(Barrier::new(M));
+    std::thread::scope(|s| {
+        for (i, counter) in counters.iter().enumerate() {
+            let store = &store;
+            let barrier = &barrier;
+            let update_errors = &update_errors;
+            s.spawn(move || {
+                barrier.wait();
+                let kid = format!("kid-ss12-m{i}");
+                let result = store.update(&mut move |e| {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    e.put_key(entry(&kid));
+                    Ok(())
+                });
+                if result.is_err() {
+                    update_errors.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    let errored = update_errors.load(std::sync::atomic::Ordering::SeqCst);
+    if errored != 0 {
+        return Err(format!(
+            "SS-12: the update callback must run exactly once per successful update: {errored} of {M} concurrent mutating updates returned an error, so the callback counters are not evidence of exactly-once invocation"
+        ));
+    }
+    for (i, counter) in counters.iter().enumerate() {
+        let ran = counter.load(std::sync::atomic::Ordering::SeqCst);
+        if ran == 0 {
+            return Err(format!(
+                "SS-12: the update callback must run exactly once per successful update: the mutating update {i} callback was never invoked"
+            ));
+        }
+        if ran != 1 {
+            return Err(format!(
+                "SS-12: the update callback must run exactly once per successful update: the mutating update {i} callback was re-invoked (retry) {ran} times"
+            ));
+        }
     }
     Ok(())
 }
@@ -292,8 +467,19 @@ pub(crate) fn ss10(
     reopen: &mut dyn FnMut() -> Option<Box<dyn ReopenableStateStore>>,
 ) -> Result<(), SS10Verdict> {
     let store = factory();
-    let key = valid_entry("conf-key-ss10");
-    let inv = invite("invite-ss10");
+    // Non-default but FileState-valid metadata on every field: admin flag,
+    // validity window on the key; admin flag, distinct created_by/timestamps
+    // and a Some TTL on the invite. Reopen must restore ALL of it.
+    let mut key = valid_entry("conf-key-ss10");
+    key.admin = true;
+    key.not_before = Some(100);
+    key.not_after = Some(200);
+    let mut inv = invite("invite-ss10");
+    inv.admin = true;
+    inv.created_by = "conf-ss10".to_owned();
+    inv.created_at = 100;
+    inv.expires_at = 200;
+    inv.key_ttl_seconds = Some(7200);
     let (seed_key, seed_invite) = (key.clone(), inv.clone());
     store
         .update(&mut move |e| {
@@ -320,17 +506,43 @@ pub(crate) fn ss10(
     let reopened = reopenable
         .reopen()
         .map_err(|e| SS10Verdict::Fail(format!("SS-10: reopen failed: {e}")))?;
-    if reopened.lookup(&key.kid).is_none() {
-        return Err(SS10Verdict::Fail(
-            "SS-10: committed keys must survive close and reopen: key missing after reopen"
-                .to_owned(),
-        ));
+    // Full-record equality, not mere presence: every metadata field
+    // (including the optional ones) must survive close and reopen.
+    match reopened.lookup(&key.kid) {
+        None => {
+            return Err(SS10Verdict::Fail(
+                "SS-10: committed keys must survive close and reopen: key missing after reopen"
+                    .to_owned(),
+            ))
+        }
+        Some(got) if got != key => {
+            return Err(SS10Verdict::Fail(format!(
+                "SS-10: committed key metadata must survive close and reopen: metadata loss on reopen (expected {key:?}, got {got:?})"
+            )))
+        }
+        Some(_) => {}
     }
-    if reopened.lookup_invite(&inv.invite_id).is_none() {
-        return Err(SS10Verdict::Fail(
-            "SS-10: committed invites must survive close and reopen: invite missing after reopen"
-                .to_owned(),
-        ));
+    match reopened.lookup_invite(&inv.invite_id) {
+        None => {
+            return Err(SS10Verdict::Fail(
+                "SS-10: committed invites must survive close and reopen: invite missing after reopen"
+                    .to_owned(),
+            ))
+        }
+        Some(got) if got != inv => {
+            return Err(SS10Verdict::Fail(format!(
+                "SS-10: committed invite metadata must survive close and reopen: metadata loss on reopen (expected {inv:?}, got {got:?})"
+            )))
+        }
+        Some(_) => {}
+    }
+    // And the exact view set: precisely the committed key and invite.
+    let view = reopened.view();
+    if view.keys != [key.clone()] || view.invites != [inv.clone()] {
+        return Err(SS10Verdict::Fail(format!(
+            "SS-10: the reopened view must be exactly the committed key and invite records (expected [{:?}] / [{:?}], got {:?} / {:?})",
+            key, inv, view.keys, view.invites
+        )));
     }
     Ok(())
 }

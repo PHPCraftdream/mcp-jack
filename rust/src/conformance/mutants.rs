@@ -79,6 +79,11 @@ struct FakeStore {
     consume_invite: bool,
     /// SS-5: update drops the last appended key.
     drop_last_key: bool,
+    /// SS-5 ordering mutant (old missed defect, the analog of Go's reversed
+    /// multi-key view): the view order is REVERSED only when it holds the
+    /// three SS-5 fixture IDs (len > 1, all SS-5 lane kids) — the old
+    /// single-key probe could not observe sorting at all.
+    ss5_reverse_view: bool,
     /// SS-6: a failed update still commits the edit.
     fail_but_commit: bool,
     /// SS-9: the callback is shown a mixed (half-applied) snapshot.
@@ -88,6 +93,21 @@ struct FakeStore {
     /// SS-8: updates run without locking (deterministic lost update;
     /// requires exactly eight concurrent callers, as in the SS-8 check).
     lost_update: bool,
+    /// SS-8 view mutant: the view duplicates one key ID and hides another
+    /// while keeping `len == 8` — the OLD SS-8 oracle only checked the key
+    /// COUNT, so it passed this corruption; the exact-ordered-ID-set oracle
+    /// catches it.
+    ss8_view_dupe: bool,
+    /// SS-9 callback mutant: every key shown to the update callback keeps its
+    /// kid but loses all other metadata, and seeded invites are removed —
+    /// the OLD SS-9 probe only compared key identities/IDs, so it passed;
+    /// the full-StateView Eq oracle catches it.
+    ss9_metadata_loss: bool,
+    /// SS-12 retry mutant: ONLY callbacks whose edit carries an SS-12
+    /// mutating key (`kid-ss12-m*`) are invoked a second time — the old
+    /// no-op-only exactly-once count missed retry/re-invocation of mutating
+    /// callbacks. (The unconditional `double_invoke` mutant above stays.)
+    retry_mutating_update: bool,
     start: Mutex<StartSync>,
     start_cv: Condvar,
 }
@@ -108,10 +128,14 @@ impl FakeStore {
             panic_unknown_lookup: false,
             consume_invite: false,
             drop_last_key: false,
+            ss5_reverse_view: false,
             fail_but_commit: false,
             half_apply: false,
             double_invoke: false,
             lost_update: false,
+            ss8_view_dupe: false,
+            ss9_metadata_loss: false,
+            retry_mutating_update: false,
             start: Mutex::new(StartSync::default()),
             start_cv: Condvar::new(),
         }
@@ -179,8 +203,28 @@ impl StateStore for FakeStore {
         let mut state = self.state.lock().unwrap();
         state.keys.sort_by(|a, b| a.kid.cmp(&b.kid));
         state.invites.sort_by(|a, b| a.invite_id.cmp(&b.invite_id));
+        let mut keys = state.keys.clone();
+        // SS-8 view mutant: duplicate the first ID and hide the last one, so
+        // the length stays 8 but the exact ordered key set is wrong. The old
+        // SS-8 oracle only compared the view length and would pass here.
+        if self.ss8_view_dupe && !keys.is_empty() {
+            let first = keys[0].clone();
+            keys.insert(0, first);
+            keys.pop();
+        }
+        // SS-5 ordering mutant: reverse the committed order ONLY when the
+        // view holds exactly the three SS-5 fixture IDs (len > 1, all SS-5
+        // lane kids): a single-key probe cannot observe sorting at all, and
+        // the exact sorted-set assertion is what rejects it.
+        if self.ss5_reverse_view
+            && keys.len() == 3
+            && keys.iter().map(|k| k.kid.as_str()).collect::<Vec<_>>()
+                == vec!["kid-ss5-a", "kid-ss5-b", "kid-ss5-c"]
+        {
+            keys.reverse();
+        }
         crate::server::state::StateView {
-            keys: state.keys.clone(),
+            keys,
             invites: state.invites.clone(),
         }
     }
@@ -232,6 +276,26 @@ impl StateStore for FakeStore {
         for invite in &state.invites {
             edit.put_invite(invite.clone());
         }
+        if self.ss9_metadata_loss {
+            // SS-9 callback mutant: same kids, stripped metadata; the seeded
+            // invites are removed entirely. The old probe compared only key
+            // identities/IDs, so it observed no difference here.
+            let stripped: Vec<RegistryEntry> = state
+                .keys
+                .iter()
+                .map(|k| RegistryEntry {
+                    kid: k.kid.clone(),
+                    ..RegistryEntry::default()
+                })
+                .collect();
+            let vanished: Vec<String> = state.invites.iter().map(|i| i.invite_id.clone()).collect();
+            for k in stripped {
+                edit.put_key(k);
+            }
+            for id in vanished {
+                edit.remove_invite(&id);
+            }
+        }
         if self.half_apply {
             // Half of the edit is already applied when the callback runs.
             edit.put_key(RegistryEntry {
@@ -253,6 +317,15 @@ impl StateStore for FakeStore {
             let _ = run(&mut edit);
         }
         let result = run(&mut edit);
+        if self.retry_mutating_update && result.is_ok() {
+            // SS-12 retry mutant, targeted: only callbacks whose edit already
+            // contains an SS-12 mutating key ("kid-ss12-m*") run a second
+            // time. The old probe counted only a single no-op callback and
+            // missed this retry/re-invocation of mutating callbacks.
+            if edit.keys().iter().any(|k| k.kid.starts_with("kid-ss12-m")) {
+                let _ = run(&mut edit);
+            }
+        }
         if result.is_ok() || self.fail_but_commit {
             state.keys = edit.keys();
             state.invites = edit.invites();
@@ -273,18 +346,6 @@ fn fake_store(build: impl FnOnce(&mut FakeStore)) -> Arc<dyn StateStore> {
             .push(valid_entry("conf-key-ss1"));
     }
     Arc::new(store)
-}
-
-/// SS-10 mutant: "close" discards the pending state — the reopen lands on a
-/// fresh, empty backing file.
-struct DiscardingReopen {
-    decoy: PathBuf,
-}
-
-impl ReopenableStateStore for DiscardingReopen {
-    fn reopen(self: Box<Self>) -> Result<Box<dyn StateStore>, JackError> {
-        Ok(Box::new(FileState::open(&self.decoy)?))
-    }
 }
 
 // ------------------------------------------------- nonce mutant host
@@ -314,6 +375,26 @@ struct FakeNonce {
     replay_extends: bool,
     /// NA-5: key is nonce only (no kid scoping).
     nonce_only: bool,
+    /// NA-3: after retention expires the ORIGINAL pair keeps reporting
+    /// Replay (never re-recorded).
+    expired_replays: bool,
+    /// NA-5: only a LIVE replay of kid B's pair (`kid-na5-b`) on the shared
+    /// nonce silently drops every OTHER kid's record of that nonce while
+    /// still returning `Replay` for B (other-kid record loss triggered by
+    /// B's replay, never by an admission). Gating the drop to B's replay
+    /// specifically keeps A's earlier replay harmless, so B's initial fresh
+    /// reservation is untouched, A's recheck BEFORE B's replay still passes,
+    /// and only the final recheck of A AFTER B's replay catches this.
+    drops_prior_kid: bool,
+    /// NA-10: evicts the most recently inserted other live reservation,
+    /// leaving the oldest intact.
+    evicts_latest_interleaved: bool,
+    /// NA-10 rendezvous state for the evict-later mutant.
+    last_key: Mutex<Option<(String, String, i64)>>,
+    inserts: AtomicUsize,
+    /// NA-11: clamps every caller-supplied `now` to the maximum seen so far.
+    clamp_now: bool,
+    max_now: Mutex<i64>,
     /// NA-7: identity (retain_until) is part of the key, so colliding
     /// identities both reserve.
     identity_keyed: bool,
@@ -342,6 +423,13 @@ impl FakeNonce {
             exclusive_boundary: false,
             replay_extends: false,
             nonce_only: false,
+            expired_replays: false,
+            drops_prior_kid: false,
+            evicts_latest_interleaved: false,
+            last_key: Mutex::new(None),
+            inserts: AtomicUsize::new(0),
+            clamp_now: false,
+            max_now: Mutex::new(i64::MIN),
             identity_keyed: false,
             bounded_window: false,
             wall_on_lookup: false,
@@ -417,6 +505,12 @@ impl NonceAdmission for FakeNonce {
             // Deterministic mutant clock: a fixed offset the check's window
             // cannot satisfy, independent of the real wall clock.
             self.mutant_wall
+        } else if self.clamp_now {
+            // NA-11 mutant: clamp the caller-supplied now to the maximum
+            // ever observed, so backwards times cannot reach later lookups.
+            let mut mx = self.max_now.lock().unwrap();
+            *mx = (*mx).max(now);
+            *mx
         } else {
             now
         };
@@ -434,12 +528,45 @@ impl NonceAdmission for FakeNonce {
                 if self.replay_extends {
                     seen.insert(key, retain_until);
                 }
+                if self.drops_prior_kid && kid == "kid-na5-b" {
+                    // NA-5 mutant: only kid B's live replay of the shared
+                    // nonce silently removes every other kid's record of
+                    // that nonce, while B's replay still returns `Replay`.
+                    // Stored map keys are normal `(kid, nonce, 0)`
+                    // FakeNonce keys (`nonce_only` stays false). Compare the
+                    // stored kid against the replaying `kid` to remove the
+                    // other kid's pair. Gating to B's kid keeps A's earlier replay
+                    // harmless: B's fresh reservation leaves A's record
+                    // intact and A's pre-B-replay recheck passes.
+                    seen.retain(|k, _| !(k.1 == nonce && k.0 != kid));
+                }
                 return Ok(if self.replay_as_fresh {
                     NonceDecision::Recorded
                 } else {
                     NonceDecision::Replay
                 });
             }
+            if self.expired_replays {
+                // NA-3 mutant: past retention the ORIGINAL pair still
+                // replays instead of re-recording.
+                return Ok(if self.replay_as_fresh {
+                    NonceDecision::Recorded
+                } else {
+                    NonceDecision::Replay
+                });
+            }
+        }
+        if self.evicts_latest_interleaved {
+            // NA-10 mutant: evict the most recently inserted OTHER live
+            // reservation, always leaving the oldest intact.
+            let n = self.inserts.fetch_add(1, Ordering::SeqCst);
+            let mut last = self.last_key.lock().unwrap();
+            if n >= 2 {
+                if let Some(prev) = last.take() {
+                    seen.remove(&prev);
+                }
+            }
+            *last = Some(key.clone());
         }
         seen.insert(key, retain_until);
         Ok(if self.fresh_as_replay {
@@ -457,47 +584,6 @@ fn fake_nonce(build: impl FnOnce(&mut FakeNonce)) -> Box<dyn NonceAdmission> {
 }
 
 // ------------------------------------------------------- self-check helpers
-
-/// Runs the full public SS lane against a mutant store whose faulty flag is
-/// active only for the `target_index`-th factory call (0-based; clause order
-/// is `SS_CHECKS` then, when `with_reopen`, SS-10). Every other clause runs
-/// against a faithful `FakeStore`.
-fn run_ss_mutant(
-    target_index: usize,
-    inject: impl Fn(&mut FakeStore),
-    with_reopen: bool,
-) -> (Vec<CheckResult>, RunSummary) {
-    let dir = temp_state_dir("ss-lane-mutant");
-    let path = dir.join("state.json");
-    let calls = AtomicUsize::new(0);
-    let (results, summary) = collect(|report| {
-        let path = &path;
-        let mut reopen_hook = || -> Option<Box<dyn ReopenableStateStore>> {
-            Some(Box::new(FileReopen { path: path.clone() }))
-        };
-        let reopen: Option<&mut dyn FnMut() -> Option<Box<dyn ReopenableStateStore>>> =
-            if with_reopen {
-                Some(&mut reopen_hook)
-            } else {
-                None
-            };
-        run_state_store(
-            &mut || 0,
-            &mut || {
-                let n = calls.fetch_add(1, Ordering::SeqCst);
-                fake_store(|s| {
-                    if n == target_index {
-                        inject(s);
-                    }
-                })
-            },
-            reopen,
-            report,
-        )
-    });
-    let _ = std::fs::remove_dir_all(&dir);
-    (results, summary)
-}
 
 /// Runs the full public NA lane against a mutant admission whose faulty flag
 /// is active only for the `target_index`-th factory call (0-based, clause
@@ -620,105 +706,11 @@ fn na_check_ids() -> Vec<&'static str> {
 
 // ------------------------------------------------------------ positive runs
 
-#[test]
-fn memory_state_passes_the_ss_lane_without_reopen() {
-    let (results, summary) = collect(|report| {
-        run_state_store(
-            &mut || 0,
-            &mut || -> Arc<dyn StateStore> { Arc::new(crate::server::state::MemoryState::new()) },
-            None,
-            report,
-        )
-    });
-    assert_no_failures(&results, "memory state");
-    assert_eq!(summary.executed, ss_check_ids());
-    assert_eq!(summary.skipped.len(), 1);
-    assert_eq!(summary.skipped[0].clause_id, "SS-10");
-    assert!(
-        results
-            .iter()
-            .any(|r| r.outcome == CheckOutcome::Skipped && r.clause_id == "SS-10"),
-        "SS-10 must be reported skipped through the public report callback"
-    );
-    assert_eq!(summary.kit_contract, super::KIT_CONTRACT_VERSION);
-    assert_eq!(summary.lane, "state-store");
-}
-
-#[test]
-fn reopen_hook_returning_none_skips_ss10() {
-    // The other half of the incomplete-hook contract: the capability IS
-    // supplied, but the hook returns `None` (the implementation cannot
-    // actually provide a reopenable object at that moment). SS-10 must be
-    // reported skipped exactly once — through the summary and through the
-    // public report callback — never as a pass, failure, or missing result.
-    let (results, summary) = collect(|report| {
-        run_state_store(
-            &mut || 0,
-            &mut || -> Arc<dyn StateStore> { Arc::new(crate::server::state::MemoryState::new()) },
-            Some(&mut || -> Option<Box<dyn ReopenableStateStore>> { None }),
-            report,
-        )
-    });
-    assert_no_failures(&results, "reopen hook returning None");
-    assert_eq!(summary.executed, ss_check_ids());
-    assert_eq!(summary.skipped.len(), 1);
-    assert_eq!(summary.skipped[0].clause_id, "SS-10");
-    assert!(
-        !summary.skipped[0].reason.is_empty(),
-        "SS-10: a capability skip must carry a reason"
-    );
-    let skips: Vec<&CheckResult> = results
-        .iter()
-        .filter(|r| r.outcome == CheckOutcome::Skipped)
-        .collect();
-    assert_eq!(
-        skips.len(),
-        1,
-        "SS-10: exactly one skipped CheckResult expected, got: {skips:?}"
-    );
-    assert_eq!(skips[0].clause_id, "SS-10");
-    assert!(
-        !skips[0].detail.is_empty(),
-        "SS-10: the skipped CheckResult must carry a reason"
-    );
-}
-
-#[test]
-fn file_state_passes_the_ss_lane_with_reopen() {
-    let dir = temp_state_dir("ss10-positive");
-    let calls = AtomicUsize::new(0);
-    let current = Mutex::new(PathBuf::new());
-    let (results, summary) = collect(|report| {
-        let (calls, current) = (&calls, &current);
-        run_state_store(
-            &mut || 0,
-            &mut || -> Arc<dyn StateStore> {
-                // Unique backing file per fresh factory call: clause state
-                // must never accumulate across checks (SS-8 asserts exactly
-                // eight keys on its own file).
-                let n = calls.fetch_add(1, Ordering::SeqCst);
-                let path = dir.join(format!("state-{n}.json"));
-                *current.lock().unwrap() = path.clone();
-                Arc::new(FileState::open(&path).expect("open file state"))
-            },
-            Some(&mut || -> Option<Box<dyn ReopenableStateStore>> {
-                // The SS-10 factory was the most recent one and its handle is
-                // dropped before the hook runs, so `current` is exactly the
-                // SS-10 backing file.
-                Some(Box::new(FileReopen {
-                    path: current.lock().unwrap().clone(),
-                }))
-            }),
-            report,
-        )
-    });
-    assert_no_failures(&results, "file state");
-    let mut expected = ss_check_ids();
-    expected.push("SS-10");
-    assert_eq!(summary.executed, expected);
-    assert!(summary.skipped.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
-}
+/// SS-specific mutant hosts and SS-targeted mutant self-checks live in the
+/// nested test-only module (split out of this file for the 1000-line layout
+/// limit); the private `FakeStore`/harness stays here and the child reaches
+/// it through `use super::*;`.
+mod ss_mutants;
 
 #[test]
 fn nonce_store_passes_the_na_lane() {
@@ -750,127 +742,6 @@ fn injected_clock_drives_the_na_lane() {
     });
     assert_no_failures(&results, "offset clock");
     assert_eq!(summary.executed, na_check_ids());
-}
-
-// ------------------------------------------------------------ SS mutants
-
-/// SS_CHECKS indices for the lane runner.
-mod ss_index {
-    pub(super) const SS1: usize = 0;
-    pub(super) const SS2: usize = 1;
-    pub(super) const SS4: usize = 2;
-    pub(super) const SS5: usize = 3;
-    pub(super) const SS6: usize = 4;
-    pub(super) const SS8: usize = 5;
-    pub(super) const SS9: usize = 6;
-    pub(super) const SS12: usize = 7;
-}
-
-#[test]
-fn mutant_ss1_seeded_factory() {
-    let (results, summary) = run_ss_mutant(ss_index::SS1, |s| s.seeded = true, false);
-    single_failure(&results, &summary, "SS-1", "empty store");
-}
-
-#[test]
-fn mutant_ss2_lookup_default_miss() {
-    let (results, summary) = run_ss_mutant(ss_index::SS2, |s| s.lookup_default_miss = true, false);
-    single_failure(&results, &summary, "SS-2", "unknown kid");
-}
-
-#[test]
-fn mutant_ss2_panicking_lookup() {
-    let (results, summary) = run_ss_mutant(ss_index::SS2, |s| s.panic_unknown_lookup = true, false);
-    // SS-2 explicitly expects "never a panic": the public lane must contain
-    // the panic exactly at SS-2, with a clause ID attached.
-    single_failure(&results, &summary, "SS-2", "panicked");
-    let failed = results
-        .iter()
-        .find(|r| r.outcome == CheckOutcome::Failed)
-        .unwrap();
-    assert!(
-        failed.detail.contains("checked implementation panicked"),
-        "SS-2: panic diagnostic must be the stable checked-implementation wording, got: {}",
-        failed.detail
-    );
-    assert!(
-        !failed.detail.contains("factory panicked"),
-        "SS-2: a trait-method panic must not be misattributed to the fixture factory, got: {}",
-        failed.detail
-    );
-}
-
-#[test]
-fn mutant_ss4_consuming_lookup_invite() {
-    let (results, summary) = run_ss_mutant(ss_index::SS4, |s| s.consume_invite = true, false);
-    single_failure(&results, &summary, "SS-4", "consumed");
-}
-
-#[test]
-fn mutant_ss5_drops_last_key() {
-    let (results, summary) = run_ss_mutant(ss_index::SS5, |s| s.drop_last_key = true, false);
-    single_failure(&results, &summary, "SS-5", "must be visible");
-}
-
-#[test]
-fn mutant_ss6_failed_update_commits() {
-    let (results, summary) = run_ss_mutant(ss_index::SS6, |s| s.fail_but_commit = true, false);
-    single_failure(&results, &summary, "SS-6", "roll back");
-}
-
-#[test]
-fn mutant_ss8_no_locking_lost_update() {
-    let (results, summary) = run_ss_mutant(ss_index::SS8, |s| s.lost_update = true, false);
-    single_failure(&results, &summary, "SS-8", "must serialize");
-}
-
-#[test]
-fn mutant_ss9_half_applied_snapshot() {
-    let (results, summary) = run_ss_mutant(ss_index::SS9, |s| s.half_apply = true, false);
-    single_failure(&results, &summary, "SS-9", "consistent snapshot");
-}
-
-#[test]
-fn mutant_ss12_double_invoke() {
-    let (results, summary) = run_ss_mutant(ss_index::SS12, |s| s.double_invoke = true, false);
-    single_failure(&results, &summary, "SS-12", "exactly once");
-}
-
-#[test]
-fn mutant_ss10_discarding_close() {
-    // SS-10's mutant is the reopen hook: "close" discards the pending state,
-    // so the reopen lands on a fresh, empty decoy file. The run supplies the
-    // reopen capability so SS-10 executes instead of skipping. Like the
-    // faithful file-state fixture, every factory call gets its own unique
-    // `state-{n}.json` and the hook reopens the SHARED current path (the
-    // SS-10 factory was the most recent call): earlier clauses must not be
-    // able to poison the SS-10 backing file, and the decoy stays a separate,
-    // never-committed path so its fresh FileState passes open validation.
-    let dir = temp_state_dir("ss10-mutant");
-    let calls = AtomicUsize::new(0);
-    let current = Mutex::new(PathBuf::new());
-    let decoy = dir.join("decoy.json");
-    let (results, summary) = collect(|report| {
-        let (calls, current, decoy) = (&calls, &current, &decoy);
-        let mut reopen = || -> Option<Box<dyn ReopenableStateStore>> {
-            Some(Box::new(DiscardingReopen {
-                decoy: decoy.clone(),
-            }))
-        };
-        run_state_store(
-            &mut || 0,
-            &mut || -> Arc<dyn StateStore> {
-                let n = calls.fetch_add(1, Ordering::SeqCst);
-                let path = dir.join(format!("state-{n}.json"));
-                *current.lock().unwrap() = path.clone();
-                Arc::new(FileState::open(&path).expect("open file state"))
-            },
-            Some(&mut reopen),
-            report,
-        )
-    });
-    single_failure(&results, &summary, "SS-10", "key missing after reopen");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Negative control for panic classification: a FIXTURE factory panic must be
@@ -992,4 +863,62 @@ fn mutant_na11_reads_mutant_clock() {
         s.mutant_wall = 1_000_000_000;
     });
     single_failure(&results, &summary, "NA-11", "caller-supplied now");
+}
+
+#[test]
+fn mutant_na3_expired_original_pair_still_replays() {
+    // NA-3 re-admission mutant: the ORIGINAL (kid, nonce) pair keeps
+    // reporting Replay after its retention expired. The pre-existing probe
+    // (`exclusive_boundary`) already checked that the original pair is
+    // re-admitted at now > retain_until; this mutant self-check is a
+    // test-only regression control pinning that retained (and extended)
+    // behavior, targeted at NA-3 alone.
+    let (results, summary) = run_na_mutant(na_index::NA3, |s| s.expired_replays = true);
+    single_failure(&results, &summary, "NA-3", "past retention");
+}
+
+#[test]
+fn mutant_na5_replay_drops_other_kid_record() {
+    // NA-5 drop mutant (old missed defect): a LIVE replay of kid B's pair
+    // silently removes kid A's ORIGINAL record of the shared nonce while B's
+    // replay itself still returns `Replay`. Admissions (including B's fresh
+    // reservation) never drop anything, and the old probe's ordering ran its
+    // last A recheck BEFORE B's replay, so the loss triggered by B's replay
+    // went unseen — it was NOT the case that the old probe lacked an A check
+    // after B's admission. The new final recheck of A's original pair AFTER
+    // B's replay rejects it. Targeted at NA-5 alone.
+    let (results, summary) = run_na_mutant(na_index::NA5, |s| s.drops_prior_kid = true);
+    single_failure(
+        &results,
+        &summary,
+        "NA-5",
+        "kid A's original pair after kid B's replay",
+    );
+}
+
+#[test]
+fn mutant_na10_evicts_later_interleaved_reservation() {
+    // NA-10 eviction mutant (old missed defect): the mutant evicts the most
+    // recently inserted later interleaved reservation while LEAVING THE
+    // OLDEST intact. The old probe (`bounded_window`) was only caught by
+    // rechecking the single oldest pair, so any eviction of a later
+    // interleaved reservation passed unnoticed. The per-pair recheck of
+    // EVERY interleaved reservation at its own live `now` rejects it.
+    // Targeted at NA-10 alone.
+    let (results, summary) = run_na_mutant(na_index::NA10, |s| s.evicts_latest_interleaved = true);
+    single_failure(&results, &summary, "NA-10", "dropped while still live");
+}
+
+#[test]
+fn mutant_na11_clamps_now_to_prior_maximum() {
+    // NA-11 clamp mutant (old missed defect): the store clamps every
+    // caller-supplied now to the maximum now seen so far (base+10, from the
+    // first pair's creation). The old probe compared only at a retention
+    // boundary and never created a second pair whose deadline sits strictly
+    // between two samples, so the clamp was invisible. Here the second pair
+    // (created at base+5, deadline base+7) is probed at base+5: the clamp
+    // lifts now to base+10, judges the pair expired and wrongly returns
+    // `Recorded`. Targeted at NA-11 alone.
+    let (results, summary) = run_na_mutant(na_index::NA11, |s| s.clamp_now = true);
+    single_failure(&results, &summary, "NA-11", "clamps");
 }

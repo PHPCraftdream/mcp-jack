@@ -694,3 +694,26 @@ Still open (with reasons):
 6. CTS-2, stored-guard-equality half: the public seam exists (pass a wrong/below-guard clock as the `clock` argument, which trips stored-guard equality identically) and a fixture for it has been drafted, but the fixture is NOT implemented: `conformance/truststate.go:291-301` still skip-reports the half as masked by snapshot validation. Open as fixture-not-implemented, not a missing seam.
 
 TypeScript-only gaps (kit v1.0): NA-9 runs its lowered-sample reopen after an ordinary reopen of the same identity (use a fresh identity as Go does); NA-3 probes a different pair after the window instead of the original pair; NA-10 inserts no interleaved reservation; no `finish()` handle exists when `reserveForVerify` itself throws.
+
+Rust kit (`rust/src/conformance/`, feature `conformance`):
+
+Strengthened probes, each with a test-only mutant that the previous probe accepted:
+
+1. SS-5: the exact sorted multikey set is asserted (mutant-specific rejection, including a reversed-view ordering mutant analogous to Go's reversed multi-key view — the old single-key probe could not observe sorting).
+2. SS-8: the result of each of the eight concurrent updates and the exact set of their IDs are asserted (mutant-specific rejection).
+3. SS-9: the full metadata-bearing callback view — keys and invites — is compared (mutant-specific rejection).
+4. SS-12: mutating callback invocation counters are asserted (exactly-once half; the mutant is pinned to exactly two invocations, a skipped callback has its own message).
+5. SS-10: every persisted record field is rechecked after reopen (with the reopen hook; skipped under its ID without it).
+6. NA-5: kid A's original pair is also rechecked after a REPLAY of kid B's pair (the recheck after B's fresh admission already existed).
+7. NA-10: six interleaved live reservations are made and every one is rechecked (no eviction; the previous probe rechecked only the oldest).
+8. NA-11: a second pair whose retention deadline lies strictly between the two supplied samples rejects a clamped backward sample.
+Already covered before this round: NA-3 rechecks the original pair after expiry, and the reference runs use the injected bases `0` and `7_000_000_000`.
+
+Not applicable / open in Rust:
+
+1. NA-10 purge-count half: N/A — the `NonceAdmission` trait has no purge.
+2. Durable lane: not implemented — the Rust durable backend is a concrete reference-only type (G-2), so the NA-1 receipt-envelope check, durable no-eviction, NA-8, NA-9 and NA-12 are out of scope / unimplemented.
+3. CTS: N/A — no `ClientTrustState` trait or lane exists in Rust.
+4. SS-3 and SS-7: N/A — by-value return types make aliasing unobservable.
+5. SS-12 reentry half: not observable through the Rust trait (stays unimplemented).
+6. SS-11: retired.
