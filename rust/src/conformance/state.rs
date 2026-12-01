@@ -212,20 +212,36 @@ pub(crate) fn ss8(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<()
     const N: usize = 8;
     let store = factory();
     let barrier = Arc::new(Barrier::new(N));
-    std::thread::scope(|s| {
-        for i in 0..N {
-            let store = &store;
-            let barrier = &barrier;
-            s.spawn(move || {
-                barrier.wait();
-                let kid = format!("kid-ss8-{i}");
-                store.update(&mut move |e| {
-                    e.put_key(entry(&kid));
-                    Ok(())
+    let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..N)
+            .map(|i| {
+                let store = &store;
+                let barrier = &barrier;
+                s.spawn(move || {
+                    barrier.wait();
+                    let kid = format!("kid-ss8-{i}");
+                    store
+                        .update(&mut move |e| {
+                            e.put_key(entry(&kid));
+                            Ok(())
+                        })
+                        .map_err(|e| format!("{e:?}"))
                 })
-            });
-        }
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("update thread panicked".to_owned()))
+            })
+            .collect()
     });
+    for (i, result) in results.iter().enumerate() {
+        if let Err(e) = result {
+            return Err(format!("SS-8: concurrent update {i} failed: {e}"));
+        }
+    }
     let mut expected: Vec<String> = (0..N).map(|i| format!("kid-ss8-{i}")).collect();
     expected.sort();
     let kids: Vec<String> = store.view().keys.iter().map(|k| k.kid.clone()).collect();
@@ -418,6 +434,11 @@ pub(crate) fn ss12(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<(
     }
     for (i, counter) in counters.iter().enumerate() {
         let ran = counter.load(std::sync::atomic::Ordering::SeqCst);
+        if ran == 0 {
+            return Err(format!(
+                "SS-12: the update callback must run exactly once per successful update: the mutating update {i} callback was never invoked"
+            ));
+        }
         if ran != 1 {
             return Err(format!(
                 "SS-12: the update callback must run exactly once per successful update: the mutating update {i} callback was re-invoked (retry) {ran} times"

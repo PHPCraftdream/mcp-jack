@@ -239,11 +239,11 @@ pub(crate) fn na10(
     factory: &mut dyn FnMut() -> Box<dyn NonceAdmission>,
 ) -> Result<(), String> {
     let store = factory();
-    // Five interleaved unique live reservations at strictly increasing `now`
+    // Six interleaved unique live reservations at strictly increasing `now`
     // offsets (never absolute clock values, so fixed-clock-zero runs stay
     // valid), each with its own retention window. The trait half of NA-10
     // has no purge-count input, so the oracle is behavioral only.
-    const COUNT: i64 = 5;
+    const COUNT: i64 = 6;
     for i in 0..COUNT {
         let kid = format!("kid-na10-p{i}");
         let nonce = format!("nonce-na10-p{i}");

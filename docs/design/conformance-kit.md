@@ -695,20 +695,19 @@ Still open (with reasons):
 
 TypeScript-only gaps (kit v1.0): NA-9 runs its lowered-sample reopen after an ordinary reopen of the same identity (use a fresh identity as Go does); NA-3 probes a different pair after the window instead of the original pair; NA-10 inserts no interleaved reservation; no `finish()` handle exists when `reserveForVerify` itself throws.
 
-Rust-specific gaps (kit v1.0, `rust/src/conformance/`, feature `conformance`):
+Rust kit (`rust/src/conformance/`, feature `conformance`):
 
-Verified closed (one-line probe summary):
+Strengthened probes, each with a test-only mutant that the previous probe accepted:
 
 1. SS-5: the exact sorted multikey set is asserted (mutant-specific rejection, including a reversed-view ordering mutant analogous to Go's reversed multi-key view — the old single-key probe could not observe sorting).
-2. SS-8: the exact concurrent update identity set is asserted (mutant-specific rejection).
+2. SS-8: the result of each of the eight concurrent updates and the exact set of their IDs are asserted (mutant-specific rejection).
 3. SS-9: the full metadata-bearing callback view — keys and invites — is compared (mutant-specific rejection).
-4. SS-12: mutating callback invocation counters are asserted (exactly-once half).
+4. SS-12: mutating callback invocation counters are asserted (exactly-once half; the mutant is pinned to exactly two invocations, a skipped callback has its own message).
 5. SS-10: every persisted record field is rechecked after reopen (with the reopen hook; skipped under its ID without it).
-6. NA-3: the original `(kid, nonce)` pair is rechecked after expiration.
-7. NA-5: kid A's original pair is rechecked after kid B's admission commits.
-8. NA-10: every interleaved live reservation is rechecked (volatile; no eviction).
-9. NA-11: the between-samples deadline is stricter than the shared form (second pair with retention strictly between the two samples).
-10. Fixed zero clock: the reference self-check scenarios are defined at injected bases `0` and `7_000_000_000`.
+6. NA-5: kid A's original pair is also rechecked after a REPLAY of kid B's pair (the recheck after B's fresh admission already existed).
+7. NA-10: six interleaved live reservations are made and every one is rechecked (no eviction; the previous probe rechecked only the oldest).
+8. NA-11: a second pair whose retention deadline lies strictly between the two supplied samples rejects a clamped backward sample.
+Already covered before this round: NA-3 rechecks the original pair after expiry, and the reference runs use the injected bases `0` and `7_000_000_000`.
 
 Not applicable / open in Rust:
 

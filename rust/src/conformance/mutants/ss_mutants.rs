@@ -250,7 +250,7 @@ fn mutant_ss12_retries_mutating_callback() {
     // `double_invoke` mutant above stays valid. Targeted at SS-12 only.
     let (results, summary) =
         run_ss_mutant(ss_index::SS12, |s| s.retry_mutating_update = true, false);
-    single_failure(&results, &summary, "SS-12", "re-invoked");
+    single_failure(&results, &summary, "SS-12", "re-invoked (retry) 2 times");
 }
 
 #[test]
