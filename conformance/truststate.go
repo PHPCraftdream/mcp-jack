@@ -604,7 +604,7 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		// committed-reopen persistence and guard-persistence halves still
 		// execute either way.
 		var advanced2 rotation.ClockTuple
-		if ctl, hasCtl := f.(TrustClockControl); hasCtl {
+		if ctl, hasCtl := f.(TrustClockControl); hasCtl && baselineNow+10 <= rotation.MaxTimestamp {
 			// TWO strictly increasing advances: each CheckSnapshotClock must
 			// return exactly HighWater=<fresh sample>, Revision=<previous>+1,
 			// safe and strictly above the prior high-water. One re-deriving
@@ -660,7 +660,7 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-10", "preclose Snapshot does not canonically equal the committed desired snapshot (snapshot clock changed by the guard advances)")
 			return
 		}
-		if _, hasCtl := f.(TrustClockControl); hasCtl && preGuard != advanced2 {
+		if _, hasCtl := f.(TrustClockControl); hasCtl && baselineNow+10 <= rotation.MaxTimestamp && preGuard != advanced2 {
 			r.fail("CTS-10", "preclose guard clock %+v; want the second advanced tuple %+v exactly (one or both guard advances did not persist)",
 				preGuard, advanced2)
 			return
@@ -714,9 +714,13 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		// has no public fault-injection seam; (b) without the optional
 		// TrustClockControl capability the guard-advance half cannot retarget
 		// the clock mid-lane and is reported skipped instead.
-		if _, hasCtl := f.(TrustClockControl); hasCtl {
+		_, hasCtl := f.(TrustClockControl)
+		switch {
+		case hasCtl && baselineNow+10 <= rotation.MaxTimestamp:
 			r.skip("CTS-10", "uncertain-write recovery half has no public fault-injection seam; committed reopen persistence, guard persistence, and the guard-advance (independent clock retarget) half asserted")
-		} else {
+		case hasCtl:
+			r.skip("CTS-10", "uncertain-write recovery half has no public fault-injection seam and the guard-advance half needs two advances below rotation.MaxTimestamp, which the supplied clock leaves no room for; committed reopen persistence and guard persistence asserted")
+		default:
 			r.skip("CTS-10", "uncertain-write recovery half has no public fault-injection seam and the guard-advance half needs the optional TrustClockControl capability (SetTrustClock), which was not supplied; committed reopen persistence and guard persistence asserted")
 		}
 		r.pass("CTS-10")

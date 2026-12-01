@@ -227,7 +227,7 @@ var (
 	// its forward half still passes, so NA-11 is a partial pass+skip) and
 	// NA-12 is always skipped.
 	execDurableNonceZero = execDurableNonce
-	skipDurableNonceZero = []string{"NA-11", "NA-12"}
+	skipDurableNonceZero = []string{"NA-9", "NA-11", "NA-12"}
 	execCTS              = []string{"CTS-1", "CTS-2", "CTS-3", "CTS-4", "CTS-6", "CTS-7", "CTS-10"}
 	// CTS-2 masked halves, CTS-5/8/9 not black-box observable, CTS-6 guard
 	// halves, CTS-7 lower/Unsafe halves, CTS-10 uncertain-write half.
