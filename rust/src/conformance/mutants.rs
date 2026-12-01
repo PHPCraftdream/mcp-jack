@@ -6,7 +6,8 @@
 //! (`run_state_store` / `run_nonce_admission`) against the mutant and
 //! requires: every other clause passes, exactly one failed `CheckResult`,
 //! the targeted clause ID and a specific targeted reason, and that the
-//! target neither passed, was skipped, nor panicked unnamed. Each mutant is
+//! target neither passed, was skipped, panicked unnamed, nor remained listed
+//! in `summary.executed` (which only ever holds passed clauses). Each mutant is
 //! activated only for the targeted clause's fresh-factory call (counter
 //! based), so adjacent checks run against a faithful store and cannot be
 //! broken.
@@ -471,13 +472,15 @@ fn run_ss_mutant(
     let calls = AtomicUsize::new(0);
     let (results, summary) = collect(|report| {
         let path = &path;
-        let mut reopen_hook =
-            || -> Box<dyn ReopenableStateStore> { Box::new(FileReopen { path: path.clone() }) };
-        let reopen: Option<&mut dyn FnMut() -> Box<dyn ReopenableStateStore>> = if with_reopen {
-            Some(&mut reopen_hook)
-        } else {
-            None
+        let mut reopen_hook = || -> Option<Box<dyn ReopenableStateStore>> {
+            Some(Box::new(FileReopen { path: path.clone() }))
         };
+        let reopen: Option<&mut dyn FnMut() -> Option<Box<dyn ReopenableStateStore>>> =
+            if with_reopen {
+                Some(&mut reopen_hook)
+            } else {
+                None
+            };
         run_state_store(
             &mut || 0,
             &mut || {
@@ -524,15 +527,25 @@ fn run_na_mutant(
 /// every other clause result is a pass (a capability skip for a clause other
 /// than the target is tolerated), there is exactly one `Failed` result, it
 /// names the target clause ID and carries the targeted reason, and the target
-/// actually executed (was neither skipped nor silently absent). An unnamed
-/// panic, a second failure, a pass/skip verdict for the target, or another
-/// clause ID fails the self-check.
+/// is ABSENT from `summary.executed` — only passed clauses are executed, so a
+/// failure must never read as a completed clause. An unnamed panic, a second
+/// failure, a pass/skip verdict for the target, a target still listed as
+/// executed, or another clause ID fails the self-check.
 fn single_failure(results: &[CheckResult], summary: &RunSummary, clause_id: &str, marker: &str) {
     assert!(
-        summary.executed.contains(&clause_id),
-        "{clause_id}: target must have executed, not been skipped or dropped; executed: {:?}, skipped: {:?}",
+        !summary.executed.contains(&clause_id),
+        "{clause_id}: target failed, so it must NOT be listed in summary.executed (only passed clauses are executed); executed: {:?}, skipped: {:?}",
         summary.executed,
         summary.skipped
+    );
+    let target_results: Vec<&CheckResult> = results
+        .iter()
+        .filter(|r| r.clause_id == clause_id)
+        .collect();
+    assert_eq!(
+        target_results.len(),
+        1,
+        "{clause_id}: exactly one result must exist for the target clause (the one failure), got: {target_results:?}"
     );
     let failures: Vec<&CheckResult> = results
         .iter()
@@ -552,6 +565,11 @@ fn single_failure(results: &[CheckResult], summary: &RunSummary, clause_id: &str
     assert!(
         failed.detail.starts_with(clause_id),
         "{clause_id}: failure detail must carry the clause ID prefix, got: {}",
+        failed.detail
+    );
+    assert!(
+        !failed.detail.contains(super::STAGE_FACTORY),
+        "{clause_id}: a factory panic is a fixture error, not a rejection of the mutant, got: {}",
         failed.detail
     );
     assert!(
@@ -627,6 +645,45 @@ fn memory_state_passes_the_ss_lane_without_reopen() {
 }
 
 #[test]
+fn reopen_hook_returning_none_skips_ss10() {
+    // The other half of the incomplete-hook contract: the capability IS
+    // supplied, but the hook returns `None` (the implementation cannot
+    // actually provide a reopenable object at that moment). SS-10 must be
+    // reported skipped exactly once — through the summary and through the
+    // public report callback — never as a pass, failure, or missing result.
+    let (results, summary) = collect(|report| {
+        run_state_store(
+            &mut || 0,
+            &mut || -> Arc<dyn StateStore> { Arc::new(crate::server::state::MemoryState::new()) },
+            Some(&mut || -> Option<Box<dyn ReopenableStateStore>> { None }),
+            report,
+        )
+    });
+    assert_no_failures(&results, "reopen hook returning None");
+    assert_eq!(summary.executed, ss_check_ids());
+    assert_eq!(summary.skipped.len(), 1);
+    assert_eq!(summary.skipped[0].clause_id, "SS-10");
+    assert!(
+        !summary.skipped[0].reason.is_empty(),
+        "SS-10: a capability skip must carry a reason"
+    );
+    let skips: Vec<&CheckResult> = results
+        .iter()
+        .filter(|r| r.outcome == CheckOutcome::Skipped)
+        .collect();
+    assert_eq!(
+        skips.len(),
+        1,
+        "SS-10: exactly one skipped CheckResult expected, got: {skips:?}"
+    );
+    assert_eq!(skips[0].clause_id, "SS-10");
+    assert!(
+        !skips[0].detail.is_empty(),
+        "SS-10: the skipped CheckResult must carry a reason"
+    );
+}
+
+#[test]
 fn file_state_passes_the_ss_lane_with_reopen() {
     let dir = temp_state_dir("ss10-positive");
     let calls = AtomicUsize::new(0);
@@ -644,13 +701,13 @@ fn file_state_passes_the_ss_lane_with_reopen() {
                 *current.lock().unwrap() = path.clone();
                 Arc::new(FileState::open(&path).expect("open file state"))
             },
-            Some(&mut || -> Box<dyn ReopenableStateStore> {
+            Some(&mut || -> Option<Box<dyn ReopenableStateStore>> {
                 // The SS-10 factory was the most recent one and its handle is
                 // dropped before the hook runs, so `current` is exactly the
                 // SS-10 backing file.
-                Box::new(FileReopen {
+                Some(Box::new(FileReopen {
                     path: current.lock().unwrap().clone(),
-                })
+                }))
             }),
             report,
         )
@@ -732,8 +789,13 @@ fn mutant_ss2_panicking_lookup() {
         .find(|r| r.outcome == CheckOutcome::Failed)
         .unwrap();
     assert!(
-        failed.detail.contains("clause implementation panicked"),
-        "SS-2: panic diagnostic must be the stable runner wording, got: {}",
+        failed.detail.contains("checked implementation panicked"),
+        "SS-2: panic diagnostic must be the stable checked-implementation wording, got: {}",
+        failed.detail
+    );
+    assert!(
+        !failed.detail.contains("factory panicked"),
+        "SS-2: a trait-method panic must not be misattributed to the fixture factory, got: {}",
         failed.detail
     );
 }
@@ -777,22 +839,31 @@ fn mutant_ss12_double_invoke() {
 #[test]
 fn mutant_ss10_discarding_close() {
     // SS-10's mutant is the reopen hook: "close" discards the pending state,
-    // so the reopen lands on a fresh, empty backing file. The run supplies
-    // the reopen capability so SS-10 executes instead of skipping.
+    // so the reopen lands on a fresh, empty decoy file. The run supplies the
+    // reopen capability so SS-10 executes instead of skipping. Like the
+    // faithful file-state fixture, every factory call gets its own unique
+    // `state-{n}.json` and the hook reopens the SHARED current path (the
+    // SS-10 factory was the most recent call): earlier clauses must not be
+    // able to poison the SS-10 backing file, and the decoy stays a separate,
+    // never-committed path so its fresh FileState passes open validation.
     let dir = temp_state_dir("ss10-mutant");
-    let path = dir.join("state.json");
+    let calls = AtomicUsize::new(0);
+    let current = Mutex::new(PathBuf::new());
     let decoy = dir.join("decoy.json");
     let (results, summary) = collect(|report| {
-        let (path, decoy) = (&path, &decoy);
-        let mut reopen = || -> Box<dyn ReopenableStateStore> {
-            Box::new(DiscardingReopen {
+        let (calls, current, decoy) = (&calls, &current, &decoy);
+        let mut reopen = || -> Option<Box<dyn ReopenableStateStore>> {
+            Some(Box::new(DiscardingReopen {
                 decoy: decoy.clone(),
-            })
+            }))
         };
         run_state_store(
             &mut || 0,
             &mut || -> Arc<dyn StateStore> {
-                Arc::new(FileState::open(path).expect("open file state"))
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                let path = dir.join(format!("state-{n}.json"));
+                *current.lock().unwrap() = path.clone();
+                Arc::new(FileState::open(&path).expect("open file state"))
             },
             Some(&mut reopen),
             report,
@@ -800,6 +871,37 @@ fn mutant_ss10_discarding_close() {
     });
     single_failure(&results, &summary, "SS-10", "key missing after reopen");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Negative control for panic classification: a FIXTURE factory panic must be
+/// tagged `factory panicked` — never the checked-implementation marker — so a
+/// harness error can never be counted as a caught mutant.
+#[test]
+fn factory_panic_is_classified_as_fixture_error() {
+    let calls = AtomicUsize::new(0);
+    let (results, summary) = collect(|report| {
+        run_state_store(
+            &mut || 0,
+            &mut || -> Arc<dyn StateStore> {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("fixture: factory exploded before building a store");
+                }
+                Arc::new(crate::server::state::MemoryState::new())
+            },
+            None,
+            report,
+        )
+    });
+    single_failure(&results, &summary, "SS-1", "factory panicked");
+    let failed = results
+        .iter()
+        .find(|r| r.outcome == CheckOutcome::Failed)
+        .unwrap();
+    assert!(
+        !failed.detail.contains("checked implementation panicked"),
+        "SS-1: a factory panic must not carry the method-panic marker, got: {}",
+        failed.detail
+    );
 }
 
 // ------------------------------------------------------------ NA mutants

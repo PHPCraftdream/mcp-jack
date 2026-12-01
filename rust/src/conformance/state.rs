@@ -275,10 +275,22 @@ pub(crate) fn ss12(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<(
 
 /// SS-10 (optional): after a confirmed pre-close commit and a reopen onto
 /// the same backing identity, all committed keys/invites are present.
+///
+/// Verdict: a normal [`SS10Verdict::Fail`], or [`SS10Verdict::Skip`] when the
+/// supplied reopen hook returns no reopenable object — a runtime capability
+/// gap that must be reported skipped with the clause ID, never a pass and
+/// never a panic. Panics from the reopen factory are classified by the runner
+/// (factory vs checked implementation); a panic of the `reopen` method itself
+/// is a checked-implementation panic and surfaces as a Fail.
+pub(crate) enum SS10Verdict {
+    Fail(String),
+    Skip(String),
+}
+
 pub(crate) fn ss10(
     factory: &mut dyn FnMut() -> Arc<dyn StateStore>,
-    reopen: &mut dyn FnMut() -> Box<dyn ReopenableStateStore>,
-) -> Result<(), String> {
+    reopen: &mut dyn FnMut() -> Option<Box<dyn ReopenableStateStore>>,
+) -> Result<(), SS10Verdict> {
     let store = factory();
     let key = valid_entry("conf-key-ss10");
     let inv = invite("invite-ss10");
@@ -289,26 +301,36 @@ pub(crate) fn ss10(
             e.put_invite(seed_invite.clone());
             Ok(())
         })
-        .map_err(|e| format!("SS-10: seeding update failed: {e}"))?;
-    // Lifecycle (design section 4.2): the committed store handle is dropped —
-    // i.e. the previous instance is closed by ownership — BEFORE the reopen
-    // hook runs, so the hook never races a live handle on the same backing
-    // identity. The hook itself is responsible for opening the same identity.
+        .map_err(|e| SS10Verdict::Fail(format!("SS-10: seeding update failed: {e}")))?;
+    // Lifecycle (design section 4.2): the runner drops the store Arc it
+    // received from the factory BEFORE the reopen hook runs, so the hook never
+    // races a live handle; the factory must not retain clones that keep the
+    // backend open. The hook opens the same backing identity; when it cannot
+    // provide a reopenable object at all, the clause is skipped, not failed.
     drop(store);
-    let reopened = reopen()
+    let reopenable = match reopen() {
+        Some(r) => r,
+        None => {
+            return Err(SS10Verdict::Skip(
+                "SS-10: reopen hook supplied no reopenable store: reopen capability is not actually available"
+                    .to_owned(),
+            ))
+        }
+    };
+    let reopened = reopenable
         .reopen()
-        .map_err(|e| format!("SS-10: reopen failed: {e}"))?;
+        .map_err(|e| SS10Verdict::Fail(format!("SS-10: reopen failed: {e}")))?;
     if reopened.lookup(&key.kid).is_none() {
-        return Err(
+        return Err(SS10Verdict::Fail(
             "SS-10: committed keys must survive close and reopen: key missing after reopen"
                 .to_owned(),
-        );
+        ));
     }
     if reopened.lookup_invite(&inv.invite_id).is_none() {
-        return Err(
+        return Err(SS10Verdict::Fail(
             "SS-10: committed invites must survive close and reopen: invite missing after reopen"
                 .to_owned(),
-        );
+        ));
     }
     Ok(())
 }

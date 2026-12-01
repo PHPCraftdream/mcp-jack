@@ -65,9 +65,11 @@ pub struct SkippedClause {
 }
 
 /// Aggregate of one lane run (design section 7 evidence format): contract
-/// version, lane name, and executed/skipped clause IDs. Failures are visible
-/// through the caller's `report` callback as [`CheckOutcome::Failed`]
-/// results; `executed` includes both passed and failed clauses.
+/// version, lane name, and executed/skipped clause IDs. Only clauses that
+/// actually PASSED are recorded in `executed`; a clause that failed is visible
+/// through the caller's `report` callback as a [`CheckOutcome::Failed`]
+/// [`CheckResult`] and is absent from `executed`, so a failure can never be
+/// mistaken for a completed run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunSummary {
     pub kit_contract: &'static str,
@@ -77,20 +79,25 @@ pub struct RunSummary {
 }
 
 /// Optional state-store reopen capability, gates SS-10 only (SS-11 is
-/// retired). After a confirmed pre-close commit the kit drops the committed
-/// store handle — the previous instance is closed by ownership — before the
-/// reopen hook runs; the hook is then responsible for opening and returning
-/// the store onto the SAME backing identity. The kit drops the reopened store
-/// at the end of the clause. A factory that cannot reopen simply does not
-/// supply the hook: SS-10 is then reported skipped, never passed.
+/// retired). Lifecycle: after a confirmed pre-close commit the runner drops
+/// its returned `Arc` before the reopen hook runs; the factory must not
+/// retain clones that keep the backend open, and the reopen capability opens
+/// the SAME backing identity. The kit drops the reopened store at the end of
+/// the clause.
+///
+/// Two distinct runtime gaps are both reported as an SS-10 SKIP (never a
+/// pass, never a panic): the runner receives no hook at all, or the supplied
+/// hook returns `None` because the implementation cannot actually provide a
+/// reopenable object at that moment.
 pub trait ReopenableStateStore: Send + Sync {
     fn reopen(self: Box<Self>) -> Result<Box<dyn StateStore>, crate::error::JackError>;
 }
 
 /// Runs the StateStore SS-family lane: SS-1, SS-2, SS-4, SS-5, SS-6, SS-8,
 /// SS-9, SS-12, plus SS-10 only when a `reopen` hook is supplied (otherwise
-/// SS-10 is reported skipped with its ID). SS-3/SS-7 are not checkable in
-/// Rust (owned results, design section 11.2); SS-11 is retired.
+/// SS-10 is reported skipped with its ID); a hook that returns `None` also
+/// skips SS-10 with its ID. SS-3/SS-7 are not checkable in Rust (owned
+/// results, design section 11.2); SS-11 is retired.
 ///
 /// `factory` must yield a fresh, empty store per call (one call per clause);
 /// `now` is the kit's injected clock, present in every entry point for
@@ -100,7 +107,7 @@ pub trait ReopenableStateStore: Send + Sync {
 pub fn run_state_store(
     now: &mut dyn FnMut() -> i64,
     factory: &mut dyn FnMut() -> std::sync::Arc<dyn StateStore>,
-    reopen: Option<&mut dyn FnMut() -> Box<dyn ReopenableStateStore>>,
+    reopen: Option<&mut dyn FnMut() -> Option<Box<dyn ReopenableStateStore>>>,
     report: &mut dyn FnMut(CheckResult),
 ) -> RunSummary {
     // The SS clauses are clock-free; the clock stays in the signature for
@@ -108,12 +115,19 @@ pub fn run_state_store(
     let _ = now;
     let mut executed = Vec::new();
     let mut skipped = Vec::new();
+    let stage = PanicStage::default();
     let f = &mut *factory;
+    let mut f = stage.guard(f);
     for (id, check) in state::SS_CHECKS.iter() {
-        run_clause(report, &mut executed, id, || check(f));
+        run_clause(report, &mut executed, &stage, id, || check(&mut f));
     }
     match reopen {
-        Some(hook) => run_clause(report, &mut executed, "SS-10", || state::ss10(f, hook)),
+        Some(hook) => {
+            let mut hook = stage.guard(hook);
+            run_ss10_clause(report, &mut executed, &mut skipped, &stage, "SS-10", || {
+                state::ss10(&mut f, &mut hook)
+            });
+        }
         None => skip(
             report,
             &mut skipped,
@@ -157,9 +171,11 @@ pub fn run_nonce_admission(
     // every clause time from it (see the clock contract above).
     let base = now();
     let mut executed = Vec::new();
+    let stage = PanicStage::default();
     let f = &mut *factory;
+    let mut f = stage.guard(f);
     for (id, check) in nonce::NA_CHECKS.iter() {
-        run_clause(report, &mut executed, id, || check(base, f));
+        run_clause(report, &mut executed, &stage, id, || check(base, &mut f));
     }
     RunSummary {
         kit_contract: KIT_CONTRACT_VERSION,
@@ -170,14 +186,56 @@ pub fn run_nonce_admission(
 }
 
 use std::any::Any;
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::server::nonce::NonceAdmission;
 use crate::server::state::StateStore;
 
+/// Panic-source classification: a stage marker recorded while fixture code
+/// (factory / reopen factory) runs. If a panic escapes while the marker is
+/// set, the fault is the harness's fixture, not the checked implementation.
+const STAGE_FACTORY: &str = "factory panicked";
+
+/// Stable diagnostic for a panic raised by the checked trait method (as
+/// opposed to [`STAGE_FACTORY`]).
+const STAGE_IMPL: &str = "checked implementation panicked";
+
+#[derive(Default)]
+struct PanicStage(Cell<&'static str>);
+
+impl PanicStage {
+    /// Wraps a fixture closure so that the factory stage is recorded while it
+    /// runs and cleared as soon as it returns normally. If the closure
+    /// panics, the stage stays set, so the catch handler can attribute the
+    /// panic to the factory rather than to the checked method.
+    fn guard<'a, T>(&'a self, f: &'a mut dyn FnMut() -> T) -> impl FnMut() -> T + 'a {
+        move || {
+            self.0.set(STAGE_FACTORY);
+            let out = f();
+            self.0.set("");
+            out
+        }
+    }
+
+    /// Reads and clears the current stage marker: [`STAGE_FACTORY`] when a
+    /// factory panicked mid-call, empty when the checked implementation did.
+    fn take(&self) -> &'static str {
+        let stage = self.0.get();
+        self.0.set("");
+        if stage.is_empty() {
+            STAGE_IMPL
+        } else {
+            stage
+        }
+    }
+}
+
 /// Stable diagnostic for a clause implementation that panicked: the clause ID
-/// is always attached, so no faulty implementation can escape without one.
-fn panic_detail(clause_id: &str, payload: &mut Box<dyn Any + Send>) -> String {
+/// and the panic source (factory vs checked implementation) are always
+/// attached, so no faulty implementation or faulty fixture can escape unnamed
+/// or be confused with the other.
+fn panic_detail(clause_id: &str, stage: &PanicStage, payload: &mut Box<dyn Any + Send>) -> String {
     let message = if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_owned()
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -185,24 +243,53 @@ fn panic_detail(clause_id: &str, payload: &mut Box<dyn Any + Send>) -> String {
     } else {
         "non-string panic payload".to_owned()
     };
-    format!("{clause_id}: clause implementation panicked: {message}")
+    format!("{clause_id}: {}: {message}", stage.take())
 }
 
-/// Runs one clause with panic containment: a panic from the clause (including
-/// the factory it invokes) becomes one [`CheckOutcome::Failed`] result naming
-/// the clause ID. The caller's `report` callback is never inside the catch, so
-/// its own panics still propagate.
+/// Runs one clause with panic containment: a panic from the checked trait
+/// method becomes one [`CheckOutcome::Failed`] result naming the clause ID and
+/// `checked implementation panicked`; a panic from the fixture factory it
+/// invokes is instead tagged `factory panicked`, so a fixture error can never
+/// be counted as a mutant catch. The caller's `report` callback is never
+/// inside the catch, so its own panics still propagate.
 fn run_clause(
     report: &mut dyn FnMut(CheckResult),
     executed: &mut Vec<&'static str>,
+    stage: &PanicStage,
     clause_id: &'static str,
     check: impl FnOnce() -> Result<(), String>,
 ) {
     let result = match catch_unwind(AssertUnwindSafe(check)) {
         Ok(result) => result,
-        Err(mut payload) => Err(panic_detail(clause_id, &mut payload)),
+        Err(mut payload) => Err(panic_detail(clause_id, stage, &mut payload)),
     };
     emit(report, executed, clause_id, result);
+}
+
+/// SS-10 verdict: a normal failure, or a runtime reopen-capability gap that
+/// must be reported skipped (never a pass, never a panic).
+/// Runs the SS-10 clause with panic containment and verdict routing:
+fn run_ss10_clause(
+    report: &mut dyn FnMut(CheckResult),
+    executed: &mut Vec<&'static str>,
+    skipped: &mut Vec<SkippedClause>,
+    stage: &PanicStage,
+    clause_id: &'static str,
+    check: impl FnOnce() -> Result<(), state::SS10Verdict>,
+) {
+    let result = match catch_unwind(AssertUnwindSafe(check)) {
+        Ok(result) => result,
+        Err(mut payload) => Err(state::SS10Verdict::Fail(panic_detail(
+            clause_id,
+            stage,
+            &mut payload,
+        ))),
+    };
+    match result {
+        Ok(()) => emit(report, executed, clause_id, Ok(())),
+        Err(state::SS10Verdict::Fail(detail)) => emit(report, executed, clause_id, Err(detail)),
+        Err(state::SS10Verdict::Skip(reason)) => skip(report, skipped, clause_id, &reason),
+    }
 }
 
 /// Central normalization for failure details: EVERY check failure carries its
@@ -219,7 +306,7 @@ fn clause_prefixed(clause_id: &str, detail: String) -> String {
     }
 }
 
-/// Emits one clause verdict and records it as executed (pass or fail).
+/// Emits one clause verdict; only a PASS is recorded as executed.
 fn emit(
     report: &mut dyn FnMut(CheckResult),
     executed: &mut Vec<&'static str>,
@@ -235,7 +322,11 @@ fn emit(
         outcome,
         detail,
     });
-    executed.push(clause_id);
+    // Only a real pass counts as executed: a failed clause must be absent
+    // from `RunSummary::executed` so it can never read as completed.
+    if outcome == CheckOutcome::Passed {
+        executed.push(clause_id);
+    }
 }
 
 /// Emits one skip verdict with its reason and records it as skipped.
