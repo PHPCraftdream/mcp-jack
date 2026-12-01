@@ -53,7 +53,12 @@ type StateStoreCloser struct {
 // DurableNonceStoreCloser couples a durable nonce store with optional
 // explicit cleanup (nil Close = no-op). Store is the public durable slot: a
 // third party MAY implement server.DurableNonceStore (Reserve/Fence) and
-// hand it here.
+// hand it here. The durable runner's configured profile is NORMATIVE: the
+// request window DurableNonceWindow and the deployment identity
+// DurableNonceDeploymentID bind Reserve fixtures and receipt intents. A
+// caller-configured backend must agree with this profile — an implementation
+// with a different hard-coded deployment identity cannot satisfy this runner
+// without configuring its backend profile accordingly.
 type DurableNonceStoreCloser struct {
 	Store server.DurableNonceStore // server.DurableNonceStore public alias
 	Close func() error             // nil = no-op
@@ -96,7 +101,10 @@ type VolatileNonceCap interface {
 // skipped (persistence clauses); NA-1..7,10,11 still execute (NA-12 is
 // always skipped — see the package documentation). Capability absent
 // entirely: RunNonceDurable reports every durable-lane ID skipped, never a
-// pass.
+// pass. The durable runner's configured profile (DurableNonceWindow = 30,
+// DurableNonceDeploymentID = "conformance-kit") is normative for Reserve
+// fixtures and receipt intent binding; the caller-configured backend must
+// agree with it (see DurableNonceStoreCloser).
 type DurableNonceCap interface {
 	NewDurableNonceStore(t testing.TB) DurableNonceStoreCloser
 	NewReopenableDurableNonceStore(t testing.TB) *Reopenable[DurableNonceStoreCloser] // nil = reopen opt-out; gates NA-8/9 only

@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"errors"
 	"testing"
@@ -96,8 +97,10 @@ func newKitAnchors() kitAnchors {
 // fenced-expected, and stored-guard equality/unsafe halves are reported
 // skipped with the stable ID CTS-2), CTS-6 (snapshot-mismatch half; the
 // guard-unavailable/unsafe halves are reported skipped with the stable ID
-// CTS-6), CTS-10 (reopen hook required). Skipped as not black-box
-// observable: CTS-5, CTS-7, CTS-8, CTS-9 (see the package documentation).
+// CTS-6), CTS-7 (equal-high-water no-revision half; the lower/out-of-range
+// and Unsafe-latch halves are reported skipped with the stable ID CTS-7),
+// CTS-10 (reopen hook required). Skipped as not black-box
+// observable: CTS-5, CTS-8, CTS-9 (see the package documentation).
 //
 // Every clause opens a fresh store from the factory and first asserts it is
 // at the TrustProfile baseline with the baseline clock from Factory.Now().
@@ -114,7 +117,7 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		return
 	}
 
-	for _, id := range []string{"CTS-5", "CTS-7", "CTS-8", "CTS-9"} {
+	for _, id := range []string{"CTS-5", "CTS-8", "CTS-9"} {
 		r.skip(id, "not black-box observable (no injection seam; see package documentation)")
 	}
 
@@ -180,12 +183,30 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		return state, expected, guard, true
 	}
 
-	// extend returns base strictly extended by rec, clock unchanged.
+	// extend returns base strictly extended by rec, clock unchanged. Keys are
+	// derived exactly like rotation's own model (rotation/trust.go
+	// ValidateTrustSnapshot): every base key is cloned INCLUDING its
+	// KnownCutoff (deep-copied), the prior head key's KnownCutoff is set to
+	// rec.ActivatesAt (it retires exactly when the new key activates), and the
+	// new key is appended from the record's ordinal/KID/public key with
+	// NotBefore = rec.ActivatesAt.
 	extend := func(base rotation.TrustSnapshot, rec rotation.Record) (rotation.TrustSnapshot, error) {
 		next := base
 		next.Records = append(append([]string{}, base.Records...), rec.Wire)
 		next.Head = rotation.ResultCursor{Ordinal: rec.Ordinal, Hash: rec.Hash}
 		next.Revision = base.Revision + 1
+		keys := make([]rotation.TrustKey, len(base.Keys), len(base.Keys)+1)
+		for i, k := range base.Keys {
+			keys[i] = k
+			if k.KnownCutoff != nil {
+				cutoff := *k.KnownCutoff
+				keys[i].KnownCutoff = &cutoff
+			}
+		}
+		cutoff := rec.ActivatesAt
+		keys[len(keys)-1].KnownCutoff = &cutoff
+		keys = append(keys, rotation.TrustKey{Ordinal: rec.Ordinal, KID: rec.NewKID, PublicKey: rec.PublicKey, NotBefore: rec.ActivatesAt})
+		next.Keys = keys
 		return rotation.ValidateTrustSnapshot(next, profile.Binding, profile.Window, profile.Checkpoint)
 	}
 
@@ -276,10 +297,15 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			return
 		}
 		// TrustClockCompatible(expected, clock) must hold: a clock below the
-		// stored guard clock is refused.
+		// stored guard clock is refused. desired.Clock is set to the SAME
+		// below-sample so the desired-clock-equality precondition passes and
+		// ONLY the compatibility check can refuse; the baseline high-water is
+		// guarded at 1000, so the subtraction stays valid.
 		below := guard
 		below.HighWater = guard.HighWater - 1
-		if !fxCASRefused(r, "CTS-2", state, expected, desired, below, "rotation_state_changed") {
+		belowDesired := desired
+		belowDesired.Clock = below
+		if !fxCASRefused(r, "CTS-2", state, expected, belowDesired, below, "rotation_state_changed") {
 			return
 		}
 		r.pass("CTS-2")
@@ -396,6 +422,68 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			return
 		}
 		r.pass("CTS-6")
+	}()
+
+	// CTS-7: guard-clock high-water. The equal-high-water half IS observable:
+	// with the clock sample unchanged, CheckSnapshotClock must return the
+	// pre-call guard tuple EXACTLY (no high-water advance, no revision bump,
+	// no unsafe latch) and leave the snapshot untouched. The lower/out-of-range
+	// sample and Unsafe-latch halves have no injection seam and are reported
+	// skipped with this same stable ID.
+	r.skip("CTS-7", "lower/out-of-range guard sample and Unsafe-latch halves not injectable; only the equal-high-water no-revision half executes")
+	func() {
+		state, expected, guard, ok := open("CTS-7")
+		if !ok {
+			return
+		}
+		before, _, err := state.Snapshot()
+		if err != nil {
+			r.fail("CTS-7", "pre-call Snapshot failed: %v", err)
+			return
+		}
+		got, err := state.CheckSnapshotClock(expected)
+		if err != nil {
+			r.fail("CTS-7", "CheckSnapshotClock refused at an unchanged equal-high-water sample: %v", err)
+			return
+		}
+		if got != guard {
+			r.fail("CTS-7", "CheckSnapshotClock returned %+v; want the pre-call guard tuple exactly (high-water advanced, revision bumped, or unsafe latched)", got)
+			return
+		}
+		after, _, err := state.Snapshot()
+		if err != nil {
+			r.fail("CTS-7", "post-call Snapshot failed: %v", err)
+			return
+		}
+		if after.Revision != before.Revision || after.Head != before.Head || after.Clock != before.Clock ||
+			len(after.Records) != len(before.Records) || len(after.Keys) != len(before.Keys) {
+			r.fail("CTS-7", "snapshot changed across the equal-high-water check")
+			return
+		}
+		for i := range after.Records {
+			if after.Records[i] != before.Records[i] {
+				r.fail("CTS-7", "snapshot records changed across the equal-high-water check")
+				return
+			}
+		}
+		// Canonical full-snapshot comparison: catches ANY metadata drift the
+		// per-field checks above cannot name (keys' KnownCutoff/NotBefore/
+		// PublicKey, Checkpoint, Binding, Window, FormatVersion, Fenced).
+		beforeBytes, encErr := rotation.EncodeTrustSnapshot(before, profile.Binding, profile.Window, profile.Checkpoint)
+		if encErr != nil {
+			r.fail("CTS-7", "pre-call snapshot encoding failed: %v", encErr)
+			return
+		}
+		afterBytes, encErr := rotation.EncodeTrustSnapshot(after, profile.Binding, profile.Window, profile.Checkpoint)
+		if encErr != nil {
+			r.fail("CTS-7", "post-call snapshot encoding failed: %v", encErr)
+			return
+		}
+		if !bytes.Equal(beforeBytes, afterBytes) {
+			r.fail("CTS-7", "snapshot changed across the equal-high-water check (canonical encoding differs)")
+			return
+		}
+		r.pass("CTS-7")
 	}()
 
 	// CTS-10: reopen — committed records and guard state persist; CAS

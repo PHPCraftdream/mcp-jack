@@ -48,6 +48,11 @@
 // without elapsed time through this interface), NA-9 (only the optional
 // no-new-write half is skipped, and only without Reopenable.WriteCount),
 // CTS-6 (snapshot-mismatch half executed; guard-unavailable/unsafe halves
+// skipped — no guard-clock injection seam), CTS-7 (equal-high-water
+// no-revision half executed: with the Factory.Now() sample unchanged,
+// CheckSnapshotClock must return the pre-call guard tuple exactly — no
+// high-water advance, no revision bump, no unsafe latch — and leave the
+// snapshot untouched; the lower/out-of-range sample and Unsafe-latch halves
 // skipped — no guard-clock injection seam), CTS-2 (revision, desired-clock,
 // fenced-desired, and compatibility precondition halves executed;
 // expected.Revision==MaxOrdinal, fenced-expected, and stored-guard
@@ -56,6 +61,16 @@
 // reopen-persistence and continued-CAS halves executed; uncertain-write
 // recovery half skipped — no public fault-injection seam). The skip reason
 // states precisely which half was skipped.
+//
+// # Durable runner profile
+//
+// The durable nonce runner's configured profile is normative: the request
+// window DurableNonceWindow (30) and the deployment identity
+// DurableNonceDeploymentID ("conformance-kit") bind Reserve fixtures and
+// receipt intents (server.NonceIntentID). Callers configure their backend
+// with the SAME profile: an implementation whose deployment identity is
+// hard-coded to a different value cannot satisfy this runner without
+// configuring its backend profile accordingly.
 //
 // # Factory cleanup duties
 //
@@ -100,11 +115,13 @@
 //     makes later Reserves fail with definite refusals; it does not model
 //     an uncertain write. Always skipped ("no fault injection seam").
 //   - NA-9: fully asserted when the factory supplies the reopen hook.
-//     High-water persistence is black-box observable: after reopen the kit
-//     re-presents the pair with a backward sample (Timestamp = Now = base-1);
-//     a store preserving its high-water must fail closed with 503
-//     clock_unsafe, a store that reset it answers replay/fresh instead.
-//     That probe may fence/dirty the instance, so it runs last and the run
+//     High-water persistence is black-box observable: after reopen the ONLY
+//     operations before the probe are replays of the original NA-8 pair at
+//     the same base sample (no fresh reservation, so the high-water cannot
+//     be legitimately re-initialized), then the kit re-presents the pair
+//     with a backward sample (Timestamp = Now = base-1); a store preserving
+//     its high-water must fail closed with 503 clock_unsafe, a store that
+//     reset it answers replay/fresh instead. That probe may fence/dirty the instance, so it runs last and the run
 //     never relies on that instance's close succeeding. The optional
 //     no-new-write half needs Reopenable.WriteCount; without it that half is
 //     reported skipped with the stable ID NA-9. The factory must wrap an
@@ -116,7 +133,10 @@
 //     injection seam").
 //   - CTS-7 (guard-clock high-water monotonicity / Unsafe latching): the
 //     guard clock is internal to the implementation; the interface offers
-//     no clock injection. Always skipped ("no guard-clock injection seam").
+//     no clock injection. Only the equal-high-water no-revision half is
+//     observable and executes (see "Partial clauses"); the lower/out-of-range
+//     sample and Unsafe-latch halves are reported skipped with the stable ID
+//     CTS-7 ("no guard-clock injection seam").
 //   - CTS-8 (dirty/fenced/unknown-owner/closed fail closed; single owner):
 //     none of those states can be induced through the interface; a second
 //     owner cannot be constructed (the factory supplies the only handle).
@@ -128,6 +148,9 @@
 //     precedence): guard availability/safety cannot be injected; only the
 //     snapshot-mismatch half (rotation_state_changed) is asserted. The
 //     guard halves are reported skipped with the stable ID CTS-6.
+//   - CTS-7 lower/out-of-range and Unsafe-latch halves: no guard-clock
+//     injection seam; reported skipped with the stable ID CTS-7 while the
+//     equal-high-water no-revision half executes.
 //   - CTS-10 uncertain-write half: uncertain writes cannot be induced
 //     black-box; only committed-record/guard persistence across reopen is
 //     asserted. The uncertain-write half is reported skipped with the

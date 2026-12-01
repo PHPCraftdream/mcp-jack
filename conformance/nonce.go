@@ -180,11 +180,11 @@ func RunNonceVolatileReference(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("NA-10", "purge deleted %d entries; want the 2 expired ones", deleted)
 			return
 		}
-		if replay, _ := n.CheckAndRecord("NA-10", "live", base+25, base+30); !replay {
+		if replay, _ := n.CheckAndRecord("live", "nonce", base+25, base+30); !replay {
 			r.fail("NA-10", "live entry was evicted by purge")
 			return
 		}
-		if replay, err := n.CheckAndRecord("NA-10", "a", base+21, base+31); err != nil || replay {
+		if replay, err := n.CheckAndRecord("a", "nonce", base+21, base+31); err != nil || replay {
 			r.fail("NA-10", "purged entry still live: replay=%v err=%v", replay, err)
 			return
 		}
@@ -199,8 +199,8 @@ func RunNonceVolatileReference(t testing.TB, f Factory, onSkip SkipReport) {
 		// backwards sample below (base+5) is a real backward step: a store
 		// reading any out-of-band (monotone or wall) clock cannot see
 		// base+10 then base+5 and still report the entry live.
-		mustFresh(t, n, "NA-11", "n", base+10, base+10)
-		if replay, _ := n.CheckAndRecord("NA-11", "n", base+5, base+10); !replay {
+		mustFresh(t, n, "NA-11", "NA-11", base+10, base+10)
+		if replay, _ := n.CheckAndRecord("NA-11", "nonce", base+5, base+10); !replay {
 			r.fail("NA-11", "backwards now did not follow the supplied times (live entry reported fresh)")
 			return
 		}
@@ -208,7 +208,7 @@ func RunNonceVolatileReference(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("NA-11", "purge at a backwards now evicted live entries: deleted=%d err=%v", deleted, err)
 			return
 		}
-		if replay, err := n.CheckAndRecord("NA-11", "n", base+11, base+21); err != nil || replay {
+		if replay, err := n.CheckAndRecord("NA-11", "nonce", base+11, base+21); err != nil || replay {
 			r.fail("NA-11", "expired entry not refreshed at a later supplied now: replay=%v err=%v", replay, err)
 			return
 		}
@@ -237,9 +237,16 @@ func mustFresh(t testing.TB, n VolatileNonceRef, clause, kid string, now, retain
 
 // ---------- durable lane ----------
 
+// DurableNonceProfile is the runner's configured profile, normative for
+// Reserve fixtures and receipt intent binding: request window
+// DurableNonceWindow and deployment identity DurableNonceDeploymentID. A
+// caller-configured backend MUST agree with this profile: an implementation
+// with a different hard-coded deployment identity cannot satisfy this runner
+// without configuring its backend profile accordingly. DurableNonceCap and
+// DurableNonceStoreCloser document the same requirement.
 const (
-	kitDeployment = "conformance-kit"
-	kitWindow     = int64(30)
+	DurableNonceWindow       int64 = 30
+	DurableNonceDeploymentID       = "conformance-kit"
 )
 
 // kitBytes returns deterministic pseudo-random bytes of length n.
@@ -264,7 +271,7 @@ func durableRequest(seed uint64, ts int64, nowSample int64) server.NonceAdmissio
 		Signature:    kitB64(seed+2, 64),
 		SigningBytes: fmt.Sprintf("conformance signing bytes %d", seed),
 		Timestamp:    ts,
-		Window:       kitWindow,
+		Window:       DurableNonceWindow,
 		Now:          func() int64 { return nowSample },
 		Validate:     func(int64) bool { return true },
 	}
@@ -300,7 +307,7 @@ func reserveOK(r *reporter, id string, store server.DurableNonceStore, req serve
 		r.fail(id, "receipt RetainUntil=%d; want %d", receipt.RetainUntil, req.Timestamp+req.Window)
 		return server.NonceReceipt{}, false
 	}
-	intent, intentErr := server.NonceIntentID(kitDeployment, req, receipt.OperationID)
+	intent, intentErr := server.NonceIntentID(DurableNonceDeploymentID, req, receipt.OperationID)
 	if intentErr != nil || receipt.IntentID != intent {
 		r.fail(id, "receipt IntentID not bound to the request (err=%v)", err)
 		return server.NonceReceipt{}, false
@@ -412,11 +419,11 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 		if _, ok := reserveOK(r, "NA-3", store, req); !ok {
 			return
 		}
-		if !replayRefused(r, "NA-3", store, sameRequest(req, base+kitWindow)) {
+		if !replayRefused(r, "NA-3", store, sameRequest(req, base+DurableNonceWindow)) {
 			return
 		}
-		late := sameRequest(req, base+kitWindow+1)
-		late.Timestamp = base + kitWindow + 1
+		late := sameRequest(req, base+DurableNonceWindow+1)
+		late.Timestamp = base + DurableNonceWindow + 1
 		receipt, ok := reserveOK(r, "NA-3", store, late)
 		if !ok {
 			return
@@ -444,8 +451,8 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 		if !replayRefused(r, "NA-4", store, sameRequest(req, base+20)) {
 			return
 		}
-		late := sameRequest(req, base+kitWindow+1)
-		late.Timestamp = base + kitWindow + 1
+		late := sameRequest(req, base+DurableNonceWindow+1)
+		late.Timestamp = base + DurableNonceWindow + 1
 		_, lease, err := store.Reserve(late)
 		if lease != nil {
 			lease.Release()
@@ -568,26 +575,27 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 			return
 		}
 		// NA-8: the pair committed before close is still a replay within its
-		// retention after reopen.
+		// retention after reopen. This replay at Now = base does NOT write and
+		// does NOT advance the store's high-water.
 		if replayRefused(r, "NA-8", reopened.Store, sameRequest(req, base)) {
 			r.pass("NA-8")
 		}
 
-		// NA-9 oracle: after reopen, re-present the pair with a BACKWARD
-		// sample (Timestamp = Now = base-1). A store that preserved the
-		// high-water (>= base) must fail closed with 503 clock_unsafe before
-		// any replay lookup; a store that reset its high-water to 0 accepts
-		// the sample and answers replay (or fresh if the pair was lost).
-		// This may fence/dirty the instance; no further use is made of it and
-		// its close error is not relied on. The factory must wrap an
-		// out-of-band-clock backend in DurableClockSync so this supplied
-		// sample actually drives the store.
+		// NA-9 oracle: the ONLY operations between reopen and the backward
+		// probe are replays of the ORIGINAL NA-8 pair at the SAME base sample —
+		// no fresh reservation is ever committed, so the high-water cannot be
+		// legitimately re-initialized. A store that preserved its high-water
+		// (>= base) must fail closed with 503 clock_unsafe on the backward
+		// sample (Timestamp = Now = base-1) before any replay lookup; a store
+		// that reset its high-water to 0 accepts the sample and answers replay
+		// (or fresh if the pair was lost). This may fence/dirty the instance;
+		// no further use is made of it and its close error is not relied on.
+		// The factory must wrap an out-of-band-clock backend in
+		// DurableClockSync so this supplied sample actually drives the store.
 		func() {
-			fresh := durableRequest(8100, base, base)
-			if _, ok := reserveOK(r, "NA-9", reopened.Store, fresh); !ok {
-				return
-			}
-			// Optional no-new-write half: measures only a same-base replay.
+			// Optional no-new-write half: measures only a same-base replay of the
+			// original pair (already proven 401 under NA-8; re-asserted here so
+			// the write-count delta is anchored to this exact call).
 			if rop.WriteCount == nil {
 				r.skip("NA-9", "no write observer: optional no-new-write half not asserted")
 			} else {
@@ -630,8 +638,8 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 				return
 			}
 		}
+		// replayRefused reports the single diagnostic when the live pair was evicted.
 		if !replayRefused(r, "NA-10", store, sameRequest(live, base+20)) {
-			r.fail("NA-10", "live reservation was evicted by later activity")
 			return
 		}
 		r.pass("NA-10")
@@ -646,21 +654,20 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 		if _, ok := reserveOK(r, "NA-11", store, req); !ok {
 			return
 		}
-		if !replayRefused(r, "NA-11", store, sameRequest(req, base+kitWindow)) {
+		if !replayRefused(r, "NA-11", store, sameRequest(req, base+DurableNonceWindow)) {
 			return
 		}
-		late := sameRequest(req, base+kitWindow+1)
-		late.Timestamp = base + kitWindow + 1
+		late := sameRequest(req, base+DurableNonceWindow+1)
+		late.Timestamp = base + DurableNonceWindow + 1
 		if _, lease, err := store.Reserve(late); err != nil {
 			if lease != nil {
 				lease.Release()
 			}
-			r.fail("NA-11", "verdict at now=%d was %d %s; the supplied now alone decides", base+kitWindow+1, httpStatus(err), err.Code)
+			r.fail("NA-11", "verdict at now=%d was %d %s; the supplied now alone decides", base+DurableNonceWindow+1, httpStatus(err), err.Code)
 			return
 		} else if lease != nil {
 			lease.Release()
 		}
-		r.pass("NA-11")
 	}()
 
 	// NA-11 (caller-clock half): a fresh store reserves at base (high-water
@@ -692,8 +699,7 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("NA-11", "backward caller sample (Timestamp=Now=base-1) after a base reserve: got %s; want 503 clock_unsafe (caller clock not consulted)", refusalText(err))
 			return
 		}
-		// Same lane ID: both halves belong to NA-11 (caller-supplied times
-		// and caller-supplied clock only).
+		// Both halves belong to NA-11; it passes once, after this last check.
 		r.pass("NA-11")
 	}()
 

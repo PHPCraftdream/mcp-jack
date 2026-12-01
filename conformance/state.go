@@ -1,11 +1,13 @@
 package conformance
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
 
@@ -37,8 +39,13 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 	func() {
 		sc := f.NewStateStore(t)
 		t.Cleanup(func() { _ = closeHandle(sc.Close) })
-		if _, ok := sc.Store.Lookup("missing-kid"); ok {
+		entry, ok := sc.Store.Lookup("missing-kid")
+		if ok {
 			r.fail("SS-2", "Lookup of unknown kid reported found")
+			return
+		}
+		if entry != (server.RegistryEntry{}) {
+			r.fail("SS-2", "Lookup of unknown kid returned a non-zero entry: %+v", entry)
 			return
 		}
 		r.pass("SS-2")
@@ -89,8 +96,13 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 	func() {
 		sc := f.NewStateStore(t)
 		t.Cleanup(func() { _ = closeHandle(sc.Close) })
-		if _, ok := sc.Store.LookupInvite("missing-invite"); ok {
+		invite, ok := sc.Store.LookupInvite("missing-invite")
+		if ok {
 			r.fail("SS-4", "LookupInvite of unknown id reported found")
+			return
+		}
+		if invite != (server.InviteRecord{}) {
+			r.fail("SS-4", "LookupInvite of unknown id returned a non-zero invite: %+v", invite)
 			return
 		}
 		if err := sc.Store.Update(func(edit *server.StateEdit) error {
@@ -315,9 +327,19 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		}
 		sess := newReopenSession(t, rop)
 		first := sess.current()
+		// Seed only values that survive the public FileState load validation
+		// (server/internal/state/statefile.go validateKeys/validateRawInvites):
+		// a named key with a valid base64url Ed25519 public key whose kid is
+		// base64url(SHA-256(public_key)) (via jack.KeyID), and an invite with a
+		// non-empty created_by and valid non-negative ordered times. The key is
+		// derived from a fixed deterministic seed, so the fixture is stable.
+		seed := kitBytes(343, 32)
+		priv := ed25519.NewKeyFromSeed(seed)
+		pub := priv.Public().(ed25519.PublicKey)
+		kid := jack.KeyID(pub)
 		if err := first.Store.Update(func(edit *server.StateEdit) error {
-			edit.PutKey(server.RegistryEntry{Kid: "ss10-kid"})
-			edit.PutInvite(server.InviteRecord{InviteID: "ss10-invite", Admin: true})
+			edit.PutKey(server.RegistryEntry{Kid: kid, PublicKey: jack.EncodeBase64URL(pub), Name: "ss10-key"})
+			edit.PutInvite(server.InviteRecord{InviteID: "ss10-invite", Admin: true, CreatedBy: "ss10-kit", CreatedAt: 1, ExpiresAt: 2})
 			return nil
 		}); err != nil {
 			r.fail("SS-10", "commit before close failed: %v", err)
@@ -328,12 +350,12 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("SS-10", "%v", err)
 			return
 		}
-		if _, ok := next.Store.Lookup("ss10-kid"); !ok {
-			r.fail("SS-10", "committed key lost after reopen")
+		if entry, ok := next.Store.Lookup(kid); !ok || entry.Name != "ss10-key" || entry.PublicKey != jack.EncodeBase64URL(pub) {
+			r.fail("SS-10", "committed key lost or corrupted after reopen (found=%v)", ok)
 			return
 		}
-		if _, ok := next.Store.LookupInvite("ss10-invite"); !ok {
-			r.fail("SS-10", "committed invite lost after reopen")
+		if invite, ok := next.Store.LookupInvite("ss10-invite"); !ok || !invite.Admin || invite.CreatedBy != "ss10-kit" || invite.CreatedAt != 1 || invite.ExpiresAt != 2 {
+			r.fail("SS-10", "committed invite lost or corrupted after reopen (found=%v)", ok)
 			return
 		}
 		r.pass("SS-10")
@@ -377,23 +399,33 @@ func kidsOf(keys []server.RegistryEntry) map[string]bool {
 	return out
 }
 
-// sameView compares the full logical state of two views.
+// sameView compares the full logical state of two views. Structs are NOT
+// compared wholesale: RegistryEntry and InviteRecord contain pointer fields
+// (NotBefore/NotAfter/KeyTTLSeconds), so a naive x != y would report two
+// logically equal deep copies as different. Scalars are compared field by
+// field and pointers by pointee (nil shape included).
 func sameView(a, b server.StateView) bool {
 	sameTime := func(x, y *int64) bool {
 		return (x == nil && y == nil) || (x != nil && y != nil && *x == *y)
+	}
+	sameKey := func(x, y server.RegistryEntry) bool {
+		return x.Kid == y.Kid && x.PublicKey == y.PublicKey && x.Name == y.Name && x.Admin == y.Admin &&
+			sameTime(x.NotBefore, y.NotBefore) && sameTime(x.NotAfter, y.NotAfter)
+	}
+	sameInvite := func(x, y server.InviteRecord) bool {
+		return x.InviteID == y.InviteID && x.Admin == y.Admin && x.CreatedBy == y.CreatedBy &&
+			x.CreatedAt == y.CreatedAt && x.ExpiresAt == y.ExpiresAt && sameTime(x.KeyTTLSeconds, y.KeyTTLSeconds)
 	}
 	if len(a.Keys) != len(b.Keys) || len(a.Invites) != len(b.Invites) {
 		return false
 	}
 	for i := range a.Keys {
-		x, y := a.Keys[i], b.Keys[i]
-		if x != y || !sameTime(x.NotBefore, y.NotBefore) || !sameTime(x.NotAfter, y.NotAfter) {
+		if !sameKey(a.Keys[i], b.Keys[i]) {
 			return false
 		}
 	}
 	for i := range a.Invites {
-		x, y := a.Invites[i], b.Invites[i]
-		if x != y || !sameTime(x.KeyTTLSeconds, y.KeyTTLSeconds) {
+		if !sameInvite(a.Invites[i], b.Invites[i]) {
 			return false
 		}
 	}
