@@ -6,7 +6,8 @@
  */
 import { join } from "node:path";
 import { MemoryState, StateEdit } from "../../../src/server/registry/state.js";
-import { kitB64 } from "../../../src/conformance/clauses.js";
+import { SS10_KID, SS10_PUBLIC_KEY, kitB64 } from "../../../src/conformance/clauses.js";
+import { encodeBase64URL } from "../../../src/core/encoding.js";
 import { openFileState } from "../../../src/server/registry/state-file.js";
 import type { StateStore, StateView, RegistryEntry, InviteRecord }
   from "../../../src/server/registry/state.js";
@@ -21,7 +22,7 @@ import type {
   ReopenableInstance,
   StateStoreInstance,
 } from "../../../src/conformance/index.js";
-import { createDurable, durableReopenFactory, strictDirectory } from "./kit-fixtures.js";
+import { createDurable, durableReopenFactory, newStateStoreMemory, strictDirectory } from "./kit-fixtures.js";
 
 // ---------------------------------------------------------------------------
 // StateStore mutants (SS)
@@ -136,10 +137,11 @@ class MutantState implements StateStore {
     const edit = new StateEdit(this.keys.map(cloneEntry), this.invites.map(cloneInvite));
     const before = new Set(this.keys.map((k) => k.kid));
     if (this.fault === "SS-5") {
-      // Drops the LAST APPENDED key: the callback appended B then A, so A is
-      // removed and the runner's lookup of A fails (its pinned marker), not
-      // just the view-size check. A recording edit proxy preserves append
-      // order, which edit.keys() (sorted) would lose.
+      // Drops the LAST APPENDED key: the runner seeds one bound key first and
+      // its CHECKED key last, so the checked kid is removed and the runner's
+      // lookup of that kid fails (its pinned marker), not just the view-size
+      // check. A recording edit proxy preserves append order, which
+      // edit.keys() (sorted) would lose.
       const appended: string[] = [];
       const recording = {
         key: (kid: string) => edit.key(kid),
@@ -158,7 +160,7 @@ class MutantState implements StateStore {
       fn(recording as unknown as StateEdit);
       this.commit(edit);
       const doomed = appended[appended.length - 1];
-      if (doomed !== undefined) this.keys = this.keys.filter((k) => k.kid !== doomed.kid);
+      if (doomed !== undefined) this.keys = this.keys.filter((k) => k.kid !== doomed);
       return;
     }
     if (this.fault === "SS-12") fn(edit); // callback invoked twice for one update
@@ -231,7 +233,11 @@ export function mutantStateFactory(fault: SSFault): Factory {
     return {
       newStateStore: () => {
         const instance = new MutantStateInstance(new MutantState("SS-1"));
-        instance.update((edit) => edit.putKey({ kid: "mutant-ss1-seed", publicKey: "", name: "seed" }));
+        instance.update((edit) => edit.putKey({
+          kid: SS10_KID,
+          publicKey: encodeBase64URL(SS10_PUBLIC_KEY),
+          name: "seed",
+        }));
         return instance;
       },
     };
@@ -296,23 +302,6 @@ class MutantAdmission implements DurableAdmission {
     this.pairs.set(key, state);
     state.admissions++;
     const now = this.clock();
-    // NA-9 high-water-reset marker, intercepted BEFORE the inner admission:
-    // the kit's unique backward probe is durableRequest(9004, BASE - 1)
-    // (kid = kitB64(9004, 32), nonce = kitB64(9005, 16), now == ts ==
-    // MARKER_TIME - 1), and the reference inner admission answers it with
-    // 503 clock_unsafe (preserved high-water), so the marker must be checked
-    // here — inside the replayRefusal block it would be unreachable. Only
-    // this exact probe identity trips the branch; the NA-8 scenario (clock
-    // 1005, other identities) never matches.
-    if (
-      this.fault === "NA-9" && now === MARKER_TIME - 1 && request.timestamp === MARKER_TIME - 1 &&
-      request.kid === kitB64(9004, 32) && request.nonce === kitB64(9005, 16)
-    ) {
-      // Emulates a RESET stored high-water: the backward probe is admitted
-      // fresh instead of refusing 503 clock_unsafe, tripping the kit's
-      // high-water-preservation oracle.
-      return fabricatedAccepted(this.clock);
-    }
     if (this.fault === "NA-4" && state.extendedUntil !== undefined && now <= state.extendedUntil) {
       return fabricatedReplayRefusal(); // retention was extended by the earlier replay
     }
@@ -366,9 +355,21 @@ class MutantAdmission implements DurableAdmission {
  * admission and the NA-8/NA-9 flip branches could never fire. The markers
  * stay mutually exclusive: NA-8 flips strictly AFTER the stored high-water
  * (NA-8 scenario clock 1005, NA-8 re-admission only), NA-9 flips only the
- * kit's unique backward probe at now == ts == MARKER_TIME - 1, so neither
+ * reopenAt startup-sample probe (below the persisted high-water), so neither
  * trips the other's clause.
  */
+/** A fabricated post-reset generation for the NA-9 reopenAt mutant: its only
+ * observable is that reopenAt RESOLVED (the store started below the persisted
+ * high-water), so every admission reports fabricated acceptance. */
+function fabricatedResetGeneration(clock: () => number): ReopenableInstance<DurableAdmissionInstance> {
+  const stub: ReopenableInstance<DurableAdmissionInstance> = {
+    reserveForVerify: () => fabricatedAccepted(clock),
+    dispose: (): void => {},
+    reopen: async () => stub,
+    reopenAt: async () => stub,
+  };
+  return stub;
+}
 function wrapReopenGeneration(
   inner: ReopenableInstance<DurableAdmissionInstance>,
   fault: NAFault,
@@ -385,6 +386,33 @@ function wrapReopenGeneration(
       inner.dispose();
     },
     reopen: async () => wrapReopenGeneration(await inner.reopen(), fault, clock, sharedPairs, sharedNonces),
+    // NA-9 startup-sample fault: the reset high-water is emulated by
+    // SWALLOWING the reference reopenAt's fail-closed 503 clock_unsafe and
+    // resolving with a fabricated generation — the runner's parity oracle
+    // (reopenAt must reject) then trips with its pinned reason. Other faults
+    // delegate reopenAt untouched (wrapped), so they never trip NA-9.
+    ...(fault === "NA-9" && inner.reopenAt !== undefined
+      ? {
+          reopenAt: async (startupNow: number) => {
+            try {
+              return await inner.reopenAt!(startupNow);
+            } catch (error) {
+              // ONLY the exact structured expected reference result
+              // (fail-closed 503 clock_unsafe) is emulated as a reset
+              // high-water; any fixture/corruption/permission error is
+              // rethrown unchanged so it cannot falsely satisfy the NA-9
+              // mutant mapping.
+              const e = error as { httpStatus?: unknown; code?: unknown };
+              if (e?.httpStatus === 503 && e?.code === "clock_unsafe") {
+                return fabricatedResetGeneration(clock);
+              }
+              throw error;
+            }
+          },
+        }
+      : (inner.reopenAt !== undefined
+        ? { reopenAt: async (startupNow: number) => wrapReopenGeneration(await inner.reopenAt!(startupNow), fault, clock, sharedPairs, sharedNonces) }
+        : {})),
     ...(inner.writeCount !== undefined ? { writeCount: (): number => inner.writeCount!() } : {}),
   };
 }
@@ -393,8 +421,9 @@ function wrapReopenGeneration(
  * Durable factory whose admission carries exactly one NA fault. NA-8/9 wrap
  * the reference reopen fixture with a marker pinned to the reopen scenario:
  * NA-8 flips re-admissions strictly AFTER the stored high-water (the live
- * entry is forgotten), NA-9 flips only the re-admission AT the stored
- * high-water (the stored high-water is lost). NA-11 ignores the injected
+ * entry is forgotten), NA-9 flips the reopenAt startup-sample probe (it
+ * swallows the reference's fail-closed 503 clock_unsafe and resolves,
+ * emulating a reset high-water). NA-11 ignores the injected
  * clock and runs the backend on its own constant clock.
  */
 export function mutantDurableFactory(fault: NAFault): Factory {

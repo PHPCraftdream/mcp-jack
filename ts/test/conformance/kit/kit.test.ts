@@ -26,7 +26,7 @@ import {
 const SS_EXECUTED = ["SS-1", "SS-2", "SS-3", "SS-4", "SS-5", "SS-6", "SS-7", "SS-9", "SS-10", "SS-12"];
 const SS_EXECUTED_NO_REOPEN = ["SS-1", "SS-2", "SS-3", "SS-4", "SS-5", "SS-6", "SS-7", "SS-9", "SS-12"];
 const NA_DURABLE = ["NA-1", "NA-2", "NA-3", "NA-4", "NA-5", "NA-6", "NA-7", "NA-8", "NA-9", "NA-10", "NA-11", "NA-12"];
-const NA_DURABLE_EXECUTED = ["NA-1", "NA-2", "NA-3", "NA-4", "NA-5", "NA-7", "NA-9", "NA-10", "NA-11"];
+const NA_DURABLE_EXECUTED = ["NA-1", "NA-2", "NA-3", "NA-4", "NA-5", "NA-7", "NA-10", "NA-11", "NA-8", "NA-9"];
 const NA_DURABLE_EXECUTED_NO_REOPEN =
   ["NA-1", "NA-2", "NA-3", "NA-4", "NA-5", "NA-7", "NA-10", "NA-11"];
 
@@ -154,14 +154,18 @@ test("durable lane: NA-9 without a write observer is executed (replay half) AND 
     newDurableAdmission: reference.newDurableAdmission!,
     newReopenableDurableAdmission: (clock) => {
       const fixture = reference.newReopenableDurableAdmission!(clock);
-      // Strip ONLY the write observer; the reopen hook stays.
-      return {
-        reserveForVerify: (request) => fixture.reserveForVerify(request),
+      // Strip ONLY the write observer from EVERY generation (the reopen
+      // wrapper re-strips), while forwarding dispose/reopen/reopenAt so NA-9
+      // still runs its replay half and reports only the observer-half skip.
+      const strip = (fx: typeof fixture): typeof fixture => ({
+        reserveForVerify: (request) => fx.reserveForVerify(request),
         dispose: (): void => {
-          fixture.dispose();
+          fx.dispose();
         },
-        reopen: () => fixture.reopen(),
-      };
+        reopen: async () => strip(await fx.reopen()),
+        reopenAt: async (startupNow) => strip(await fx.reopenAt!(startupNow)),
+      });
+      return strip(fixture);
     },
   };
   const { failure, failMessages, summary } = await runDurable(factory);
@@ -198,6 +202,6 @@ test("durable lane: opt-out factory (no newDurableAdmission) skips every selecte
 test("durable lane: only-filter excludes non-selected durable IDs from skips and the summary", async () => {
   const { failure, failMessages, summary } = await runDurable(durableReopenFactory(), ["NA-2"]);
   assertReferenceRun(failure, failMessages, summary, {
-    tier: "durable", executed: ["NA-2"], skipped: [["NA-12", NA12_REASON]],
+    tier: "durable", executed: ["NA-2"], skipped: [],
   });
 });

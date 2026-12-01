@@ -39,11 +39,11 @@ const NA_MUTANTS: { clauseID: NAFault; reason: string }[] = [
   { clauseID: "NA-1", reason: "want acceptance" },
   { clauseID: "NA-2", reason: "accepted a replayed pair" },
   { clauseID: "NA-3", reason: "accepted a replayed pair" },
-  { clauseID: "NA-4", reason: "retention was extended" },
+  { clauseID: "NA-4", reason: "retention was extended by the replay" },
   { clauseID: "NA-5", reason: "second kid collided" },
   { clauseID: "NA-7", reason: "also reserved" },
   { clauseID: "NA-8", reason: "accepted a replayed pair" },
-  { clauseID: "NA-9", reason: "the stored high-water was not preserved" },
+  { clauseID: "NA-9", reason: "did not fail closed" },
   { clauseID: "NA-10", reason: "accepted a replayed pair" },
   { clauseID: "NA-11", reason: "backwards caller sample was ignored" },
 ];
@@ -79,7 +79,8 @@ test("durable mutants: each NA fault fails exactly its clause, once, with the pi
 test("durable mutants: a fault for one clause does not trip another clause's mapping", async () => {
   // Marker-specificity spot checks: the NA-3 mutant (boundary-exclusive) does
   // not flip the NA-2 scenario (plain replay), and the NA-8 mutant (post
-  // high-water re-admission) / NA-9 mutant (backward probe only) do not trip
+  // high-water re-admission) / NA-9 mutant (reopenAt startup-sample probe
+  // only) do not trip
   // each other's scenarios.
   for (const { mutantClause, probeClause } of [
     { mutantClause: "NA-3", probeClause: "NA-2" },

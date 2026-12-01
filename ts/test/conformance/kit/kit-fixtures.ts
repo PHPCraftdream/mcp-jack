@@ -211,6 +211,17 @@ class DurableReopenFixture implements ReopenableInstance<DurableAdmissionInstanc
     this.admission = new DurableNonceAdmission({ store: this.store, now: this.clock });
     return this;
   }
+
+  async reopenAt(startupNow: number): Promise<this> {
+    // NA-9 startup-sample capability: reopen the SAME identity with the
+    // supplied startup sample as the reopened store's clock (open() samples
+    // it in startupClock). A sample below the persisted high-water throws
+    // 503 clock_unsafe and leaves no live handle — propagated to the runner.
+    const startupClock = (): number => startupNow;
+    this.store = DurableNonceStore.open(this.path, { deploymentId: DEPLOYMENT, window: WINDOW, now: startupClock });
+    this.admission = new DurableNonceAdmission({ store: this.store, now: startupClock });
+    return this;
+  }
 }
 
 /** Durable factory WITH the reopen hook and the write observer (full durable reference). */

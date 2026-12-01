@@ -83,6 +83,9 @@ export interface RunSummary {
   skipped: ClauseVerdict[];
 }
 
+/** Internal sentinel: thrown by Reporter.skipClause to abort a clause body as SKIPPED (never executed). */
+class SkipAbort extends Error {}
+
 /** A clause failure carrying its clause ID; thrown after the assert callback reported it. */
 export class KitFailure extends Error {
   constructor(
@@ -113,6 +116,17 @@ export class Reporter {
   skip(clauseID: string, reason: string): void {
     this.skipped.set(clauseID, reason);
     this.opts.onSkip?.(clauseID, reason);
+  }
+
+  /**
+   * Records a skip and aborts the enclosing clause body as SKIPPED (thrown
+   * sentinel caught by runClause) — the clause is NEVER recorded executed.
+   * Use inside a clause body for mid-body capability skips (e.g. malformed
+   * optional hooks); use skip() when execution never started.
+   */
+  skipClause(clauseID: string, reason: string): never {
+    this.skip(clauseID, reason);
+    throw new SkipAbort(clauseID);
   }
 
   /** Records one executed-and-passed clause ID (called by runClause on success). */
@@ -156,6 +170,7 @@ export async function runClause(r: Reporter, clauseID: string, body: () => void 
     await body();
     r.pass(clauseID);
   } catch (error) {
+    if (error instanceof SkipAbort) return; // skipped: reported via onSkip, never executed
     if (error instanceof KitFailure) throw error;
     const message = error instanceof Error ? error.message : String(error);
     if (message.startsWith(`${clauseID}: `)) {
@@ -167,13 +182,37 @@ export async function runClause(r: Reporter, clauseID: string, body: () => void 
   }
 }
 
-/** Best-effort instance cleanup: disposal errors never mask a clause verdict. */
+/** Runtime guard: a reopenable fixture is usable when reopen() and dispose() are callable. */
+export function isUsableReopenable(fixture: unknown): boolean {
+  return (
+    typeof fixture === "object" && fixture !== null &&
+    typeof (fixture as { reopen?: unknown }).reopen === "function" &&
+    typeof (fixture as { dispose?: unknown }).dispose === "function"
+  );
+}
+
+/** Best-effort disposal of any object with a callable dispose (malformed fixtures included). */
+export async function disposeIfCallable(fixture: unknown): Promise<void> {
+  const disposable = fixture as { dispose?: unknown } | undefined | null;
+  if (typeof disposable?.dispose === "function") {
+    await disposeQuietly(disposable as { dispose(): void | Promise<void> });
+  }
+}
+
+/**
+ * Best-effort instance cleanup: disposal is attempted exactly ONCE here.
+ * Retry budget accounting (Go robustness): the strict close at a reopen
+ * transition is the FIRST attempt; a failed strict close is followed by this
+ * single cleanup retry — never more. For ordinary cleanup (no prior strict
+ * failure) one attempt is sufficient. Disposal errors never mask a clause
+ * verdict (never turn a failure into a pass, or a pass into a failure).
+ */
 export async function disposeQuietly(instance: { dispose(): void | Promise<void> }): Promise<void> {
   try {
     await instance.dispose();
   } catch {
-    // Cleanup is best-effort: a store left fenced by an intentional clause
-    // scenario may refuse to close; the clause verdict already decided.
+    // Single quiet attempt: no further retries (the strict transition, when
+    // present, already consumed the first attempt budget).
   }
 }
 
@@ -207,3 +246,19 @@ export const SS10_PUBLIC_KEY: Uint8Array = Uint8Array.from({
 
 /** The kid bound to {@link SS10_PUBLIC_KEY} (base64url(SHA-256(public key))). */
 export const SS10_KID = keyId(SS10_PUBLIC_KEY);
+
+/**
+ * A second fixed, valid Ed25519 public key (RFC 8032 test 2 vector) for the
+ * multi-key state probes (SS-5 ordering / SS-9 pre-state): state-file loaders
+ * validate kid = keyId(publicKey), so every seeded key must be a real,
+ * bound key pair.
+ */
+export const SS5_PUBLIC_KEY: Uint8Array = Uint8Array.from({
+  length: 32,
+}, (_v, i) => parseInt(
+  "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c".slice(i * 2, i * 2 + 2),
+  16,
+));
+
+/** The kid bound to {@link SS5_PUBLIC_KEY}. */
+export const SS5_KID = keyId(SS5_PUBLIC_KEY);

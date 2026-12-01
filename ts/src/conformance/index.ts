@@ -45,7 +45,18 @@ export type DurableAdmissionInstance = DurableAdmission & {
  */
 export type ReopenableInstance<S extends object> = S & {
   reopen(): Promise<ReopenableInstance<S>>;
-  /** Optional write observer (NA-9's no-new-write half); absent ⇒ that clause is reported skipped, never passed. */
+  /**
+   * OPTIONAL NA-9 startup-sample capability: reopen the SAME backing identity
+   * using `startupNow` as the reopened store's clock (so the store's startup
+   * sample equals `startupNow`). Obligated to reopen with the SAME runner
+   * profile and NOT to dispose anything itself. For NA-9 the runner calls it
+   * with a startup sample BELOW the persisted high-water and requires
+   * fail-closed rejection (503 clock_unsafe); implementations that cannot
+   * express it simply omit the method (that NA-9 half is then skipped with a
+   * stable reason, never claimed).
+   */
+  reopenAt?(startupNow: number): Promise<ReopenableInstance<S>>;
+  /** Optional write observer (NA-9's no-new-write half); absent ⇒ that clause half is reported skipped, never passed. */
   writeCount?: () => number;
 };
 
@@ -63,9 +74,9 @@ export interface Factory {
   newStateStore(clock: () => number): StateStoreInstance;
   /** Reopen hook for the state-store lane; omitting it opts SS-10 out as `skipped (volatile)`. */
   newReopenableStateStore?(clock: () => number): ReopenableInstance<StateStoreInstance>;
-  /** The durable nonce admission slot; omitting it declares a volatile-only implementation. The returned implementation MUST be configured with the exported runner profile `DURABLE_NONCE_DEPLOYMENT_ID` and `DURABLE_NONCE_WINDOW` — otherwise its runs are invalid. */
+  /** The durable nonce admission slot; omitting it declares a volatile-only implementation. The returned implementation MUST be configured with the exported runner profile `DURABLE_NONCE_DEPLOYMENT_ID` and `DURABLE_NONCE_WINDOW` — otherwise its runs are invalid. NA-6 (N/A in TS) and NA-12 (not checkable) are ALWAYS reported skipped when selected, regardless of any other capability. */
   newDurableAdmission?(clock: () => number): DurableAdmissionInstance;
-  /** Reopen hook for the durable lane; omitting it opts NA-8/9 out as `skipped (volatile)`. The hook returns an instance onto the SAME backing identity configured with the SAME runner profile (`DURABLE_NONCE_DEPLOYMENT_ID`, `DURABLE_NONCE_WINDOW`) and MUST NOT dispose anything itself (the kit disposes the current instance first). */
+  /** Reopen hook for the durable lane; omitting it opts NA-8/9 out as `skipped (volatile)`. NA-6/NA-12 stay skipped regardless. The hook returns an instance onto the SAME backing identity configured with the SAME runner profile (`DURABLE_NONCE_DEPLOYMENT_ID`, `DURABLE_NONCE_WINDOW`) and MUST NOT dispose anything itself (the kit disposes the current instance first). A MALFORMED fixture (missing `reopen`) is reported as an explicit skip with its own reason, never thrown; the optional `reopenAt`/`writeCount` members enable NA-9's startup-sample and no-new-write halves. */
   newReopenableDurableAdmission?(clock: () => number): ReopenableInstance<DurableAdmissionInstance>;
 }
 
