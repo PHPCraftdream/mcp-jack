@@ -75,6 +75,21 @@ func (w dReceiptCorrupt) Reserve(req server.NonceAdmission) (server.NonceReceipt
 }
 func (w dReceiptCorrupt) Fence() { w.inner.Fence() }
 
+// dHighWaterOffWindow: NA-1 — the receipt's HighWater is replaced with
+// Timestamp+Window+1: inside [0, MaxTimestamp] but just OUTSIDE the request
+// window. The old probe only checked the high-water range [0, max], so this
+// out-of-window receipt passed NA-1.
+type dHighWaterOffWindow struct{ inner server.DurableNonceStore }
+
+func (w dHighWaterOffWindow) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
+	receipt, lease, err := w.inner.Reserve(req)
+	if err == nil && req.KID == laneKID(1000) { // mutant: NA-1 lane only
+		receipt.HighWater = req.Timestamp + req.Window + 1
+	}
+	return receipt, lease, err
+}
+func (w dHighWaterOffWindow) Fence() { w.inner.Fence() }
+
 // dReplayFresh: NA-2 — a replay is reported as a fresh (fabricated) accept.
 type dReplayFresh struct{ inner server.DurableNonceStore }
 
@@ -398,6 +413,17 @@ func TestMutantNA1DurableReceipt(t *testing.T) {
 	f := newDurableNonceFactory()
 	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore { return dReceiptCorrupt{next} }
 	durableMutant(t, "NA-1", "receipt StoreGeneration=0", f)
+}
+
+func TestMutantNA1DurableHighWaterOffWindow(t *testing.T) {
+	// Mutant: the successful inner receipt's HighWater is replaced with
+	// Timestamp+Window+1 — valid [0,max] range but outside the request
+	// window. The old probe only checked the high-water range [0,max], so
+	// this out-of-window receipt still passed NA-1; the kit's added
+	// HighWater-vs-Timestamp window check closes that gap.
+	f := newDurableNonceFactory()
+	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore { return dHighWaterOffWindow{next} }
+	durableMutant(t, "NA-1", "receipt HighWater outside request window", f)
 }
 
 func TestMutantNA2Durable(t *testing.T) {

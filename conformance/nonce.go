@@ -389,6 +389,16 @@ func reserveOK(r *reporter, id string, store server.DurableNonceStore, req serve
 		r.fail(id, "receipt HighWater=%d outside the valid range", receipt.HighWater)
 		return server.NonceReceipt{}, false
 	}
+	// HighWater window relation: the receipt high-water must satisfy the
+	// verifier's admission check — both directional differences
+	// (HighWater - Timestamp and Timestamp - HighWater) are within the
+	// request window, i.e. -(req.Window) <= HighWater-Timestamp <= req.Window,
+	// expressed without abs.
+	d := receipt.HighWater - req.Timestamp
+	if d < -req.Window || d > req.Window {
+		r.fail(id, "receipt HighWater outside request window (HighWater=%d Timestamp=%d Window=%d)", receipt.HighWater, req.Timestamp, req.Window)
+		return server.NonceReceipt{}, false
+	}
 	return receipt, true
 }
 
@@ -434,7 +444,9 @@ func replayRefused(r *reporter, id string, store server.DurableNonceStore, req s
 // successful-Reserve count as a write observer) and its lost-high-water half
 // additionally needs Reopenable.ReopenAt (an explicit startup-sample reopen)
 // — with no reopen hook, a failed NA-8 setup, or no ReopenAt, NA-9 is
-// skipped exactly once with a combined reason instead of running.
+// skipped exactly once with a combined reason instead of running, and a
+// NEGATIVE Factory.Now() sample cannot construct the in-between reopen
+// sample (base+5 below zero) so NA-9 is skipped then instead.
 //
 // All lane times derive from Factory.Now(): one deterministic base sample,
 // with request timestamps and caller-supplied Now samples advancing in a
@@ -670,7 +682,12 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 	// = Now = base+10, so the committed high-water is base+10), then the
 	// SAME path is closed/reopened DIRECTLY with startup Now = base+5 —
 	// strictly between the startup high-water (the factory's initial
-	// sample, <= base) and the post-reserve high-water (base+10). An INTACT
+	// sample, <= base) and the post-reserve high-water (base+10). base == 0
+	// is valid: base+5 is nonnegative and strictly between the startup (0)
+	// and post-reserve (10) high-waters, inside the [0, maxTimestamp] bounds
+	// both durable.Open (durable/store.go:191) and the Reserve clock check
+	// (durable/store.go:467) enforce; only base < 0 cannot construct the
+	// in-between sample. An INTACT
 	// high-water must reject the open itself; the hook translates that
 	// public recovery-required failure to 503 clock_unsafe. If the open
 	// instead succeeds, the store claimed a high-water <= base+5 — the
@@ -690,8 +707,8 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 		}
 		// Own the handle (and its final close) before any opt-out return.
 		sess := newReopenSession(t, rop)
-		if base < 1 {
-			r.skip("NA-9", "Factory.Now() sample too small for the backward-sample oracle; "+noWriteSkip)
+		if base < 0 {
+			r.skip("NA-9", "negative Factory.Now() sample cannot construct the in-between reopen sample; "+noWriteSkip)
 			return
 		}
 		if rop.ReopenAt == nil {

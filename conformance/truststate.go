@@ -249,22 +249,26 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-1", "fixture alt chain invalid: %v", err)
 			return
 		}
-		// Same-length half: alt1SameLen is a VALID snapshot with the SAME one-
-		// record alternate chain as the stored chain (its first wire differs) at
-		// the same record count, but with Revision = stored.Revision+1, so the
-		// desired-revision precondition passes and a revision-equality refusal
-		// cannot fire. Because desired does not strictly prefix-extend expected
-		// (it does not extend the stored records at all), only the
-		// extension/count element can refuse it — a length-only comparator that
-		// ignores extension order still accepts it.
-		alt1SameLen := alt1
-		alt1SameLen.Revision = stored.Revision + 1
-		alt1SameLen, err = rotation.ValidateTrustSnapshot(alt1SameLen, profile.Binding, profile.Window, profile.Checkpoint)
+		// Exact-record same-length half: desiredNoExtend is a copy of the
+		// STORED snapshot with the SAME Records (exact prefix match) and
+		// Revision = stored.Revision+1, so the desired-revision precondition
+		// passes and a revision-equality refusal cannot fire. It is a VALID
+		// snapshot (ValidateTrustSnapshot only re-derives keys/head from the
+		// stored records) that does NOT strictly prefix-extend the stored
+		// records — the record-count/extension predicate is the ONLY element
+		// that can refuse it. The old probe's equal-length desired was an
+		// ALTERNATE chain whose prefix bytes differed, so it was still
+		// rejected by the prefix comparison and a missing length check
+		// slipped through.
+		desiredNoExtend := stored
+		desiredNoExtend.Records = append([]string{}, stored.Records...)
+		desiredNoExtend.Revision = stored.Revision + 1
+		desiredNoExtend, err = rotation.ValidateTrustSnapshot(desiredNoExtend, profile.Binding, profile.Window, profile.Checkpoint)
 		if err != nil {
-			r.fail("CTS-1", "fixture same-length alt chain invalid: %v", err)
+			r.fail("CTS-1", "fixture same-length stored-chain invalid: %v", err)
 			return
 		}
-		if !fxCASRefused(r, "CTS-1", state, stored, alt1SameLen, guard1, "rotation_state_changed") {
+		if !fxCASRefused(r, "CTS-1", state, stored, desiredNoExtend, guard1, "rotation_state_changed") {
 			return
 		}
 		if !fxCASRefused(r, "CTS-1", state, stored, alt2, guard1, "rotation_state_changed") {
@@ -599,19 +603,66 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		// capability this half is reported skipped (capability absent); the
 		// committed-reopen persistence and guard-persistence halves still
 		// execute either way.
+		var advanced2 rotation.ClockTuple
 		if ctl, hasCtl := f.(TrustClockControl); hasCtl {
+			// TWO strictly increasing advances: each CheckSnapshotClock must
+			// return exactly HighWater=<fresh sample>, Revision=<previous>+1,
+			// safe and strictly above the prior high-water. One re-deriving
+			// startup advance at reopen can reproduce a SINGLE tuple, but not
+			// two successive revisions — the pair of tuples pins the
+			// independently advanced guard specifically.
 			ctl.SetTrustClock(baselineNow + 5)
-			if _, err := state.CheckSnapshotClock(desired); err != nil {
+			first, err := state.CheckSnapshotClock(desired)
+			if err != nil {
 				r.fail("CTS-10", "guard-advance CheckSnapshotClock refused the committed snapshot: %v", err)
 				return
 			}
+			if first.Unsafe || first.HighWater != baselineNow+5 || first.HighWater <= guard.HighWater || first.Revision != guard.Revision+1 {
+				r.fail("CTS-10", "first guard advance returned %+v; want HighWater=%d strictly above %d and Revision=%d (initial guard %+v advanced exactly once)",
+					first, baselineNow+5, guard.HighWater, guard.Revision+1, guard)
+				return
+			}
+			ctl.SetTrustClock(baselineNow + 10)
+			second, err := state.CheckSnapshotClock(desired)
+			if err != nil {
+				r.fail("CTS-10", "second guard-advance CheckSnapshotClock refused the committed snapshot: %v", err)
+				return
+			}
+			if second.Unsafe || second.HighWater != baselineNow+10 || second.HighWater <= first.HighWater || second.Revision != first.Revision+1 {
+				r.fail("CTS-10", "second guard advance returned %+v; want HighWater=%d strictly above %d and Revision=%d exactly once above %+v",
+					second, baselineNow+10, first.HighWater, first.Revision+1, first)
+				return
+			}
+			advanced2 = second
 		}
 		// Guard persistence across reopen: capture the preclose guard, then
 		// compare it with the reopened guard — a guard that resets, re-derives,
-		// or drifts across reopen must be caught.
-		_, preGuard, err := state.Snapshot()
+		// or drifts across reopen must be caught. Before close, the SNAPSHOT
+		// must still canonically equal the committed desired (the snapshot
+		// clock must not have moved during the guard advances), and the
+		// preclose guard must equal the SECOND returned tuple exactly.
+		pre, preGuard, err := state.Snapshot()
 		if err != nil {
 			r.fail("CTS-10", "preclose Snapshot failed: %v", err)
+			return
+		}
+		preBytes, encErr := rotation.EncodeTrustSnapshot(pre, profile.Binding, profile.Window, profile.Checkpoint)
+		if encErr != nil {
+			r.fail("CTS-10", "preclose snapshot encoding failed: %v", encErr)
+			return
+		}
+		desiredBytes, encErr := rotation.EncodeTrustSnapshot(desired, profile.Binding, profile.Window, profile.Checkpoint)
+		if encErr != nil {
+			r.fail("CTS-10", "desired snapshot encoding failed: %v", encErr)
+			return
+		}
+		if !bytes.Equal(preBytes, desiredBytes) {
+			r.fail("CTS-10", "preclose Snapshot does not canonically equal the committed desired snapshot (snapshot clock changed by the guard advances)")
+			return
+		}
+		if _, hasCtl := f.(TrustClockControl); hasCtl && preGuard != advanced2 {
+			r.fail("CTS-10", "preclose guard clock %+v; want the second advanced tuple %+v exactly (one or both guard advances did not persist)",
+				preGuard, advanced2)
 			return
 		}
 		reopened, err := sess.reopen()

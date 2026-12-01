@@ -217,13 +217,17 @@ var (
 	// results) and NA-12 (no fault-injection seam).
 	skipDurableNonce = []string{"NA-9", "NA-12"}
 	// Fixed ZERO Factory.Now() sample: every forward scenario stays valid
-	// (NA-8's ordinary same-sample reopen included), but both
-	// backward-sample halves are not constructable (a strictly smaller
-	// sample would be negative) and are kit-reported skipped: NA-9 entirely
-	// (insufficient sample) and NA-11's backward half only (its forward
-	// half still passes).
+	// (NA-8's ordinary same-sample reopen included) and NA-9 now executes
+	// at zero — its reopen sample 0+5 is nonnegative and strictly between
+	// the startup high-water (0) and the post-reserve high-water (0+10),
+	// inside the [0, maxTimestamp] bounds both durable.Open
+	// (durable/store.go:191) and the Reserve clock check
+	// (durable/store.go:467) enforce. NA-11's backward-sample half is not
+	// constructable at zero (a strictly smaller sample would be negative;
+	// its forward half still passes, so NA-11 is a partial pass+skip) and
+	// NA-12 is always skipped.
 	execDurableNonceZero = execDurableNonce
-	skipDurableNonceZero = []string{"NA-9", "NA-11", "NA-12"}
+	skipDurableNonceZero = []string{"NA-11", "NA-12"}
 	execCTS              = []string{"CTS-1", "CTS-2", "CTS-3", "CTS-4", "CTS-6", "CTS-7", "CTS-10"}
 	// CTS-2 masked halves, CTS-5/8/9 not black-box observable, CTS-6 guard
 	// halves, CTS-7 lower/Unsafe halves, CTS-10 uncertain-write half.

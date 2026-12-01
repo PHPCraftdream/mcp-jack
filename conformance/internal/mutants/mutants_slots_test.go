@@ -70,6 +70,51 @@ func TestMutantCTS1(t *testing.T) {
 	ctsMutant(t, "CTS-1", "want *rotation.Error coded rotation_state_changed", f)
 }
 
+// casAcceptSameLenNoExtend: CTS-1 — the strict-extension LENGTH check is
+// broken ONLY on the same-length shape: after the inner CAS refuses, a
+// desired with the SAME number of Records as expected and EXACT record-
+// prefix equality is fabricated as accepted. The OLD kit probe's equal-
+// length desired was an alternate chain whose prefix bytes DIFFERED, so it
+// was still rejected by the prefix comparison and a missing length check
+// passed unnoticed; the kit's new exact-record same-length desired (stored
+// records + stored.Revision+1) is refusable ONLY by the length predicate,
+// so this shape fails the mutant naturally. Longer desireds (strict
+// extensions, alternate chains) and shorter ones delegate faithfully.
+type casAcceptSameLenNoExtend struct {
+	inner rotationclient.ClientTrustState
+}
+
+func (w casAcceptSameLenNoExtend) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
+	return w.inner.Snapshot()
+}
+func (w casAcceptSameLenNoExtend) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
+	return w.inner.CheckSnapshotClock(e)
+}
+func (w casAcceptSameLenNoExtend) RawClock() (int64, error) { return w.inner.RawClock() }
+func (w casAcceptSameLenNoExtend) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.ClockTuple) error {
+	err := w.inner.CompareAndSwap(e, d, c)
+	if err != nil && len(d.Records) == len(e.Records) && len(e.Records) > 0 { // mutant: same-length exact-prefix desired accepted
+		prefix := true
+		for i := range e.Records {
+			if d.Records[i] != e.Records[i] {
+				prefix = false
+				break
+			}
+		}
+		if prefix {
+			return nil
+		}
+	}
+	return err
+}
+
+func TestMutantCTS1SameLenNoExtend(t *testing.T) {
+	f := &trustFactory{mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+		return casAcceptSameLenNoExtend{next}
+	}}
+	ctsMutant(t, "CTS-1", "want *rotation.Error coded rotation_state_changed", f)
+}
+
 // casAcceptRevisionBytes: CTS-1 — the stored-bytes-vs-expected comparison is
 // broken ONLY on the revision-only alternate-history shape: a CAS whose
 // expected.Revision equals the CURRENT stored revision, whose canonical
@@ -313,9 +358,17 @@ func (w *snapshotHider) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.C
 }
 
 func TestMutantCTS4(t *testing.T) {
-	f := &trustFactory{mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
-		return &snapshotHider{inner: next}
-	}}
+	f := &trustFactory{
+		mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+			return &snapshotHider{inner: next}
+		},
+		// Gated to instance ordinal 3 (the CTS-4 clause's own
+		// ClientTrustState) like snapshotKeyDropper: un-gated, the hider also
+		// hides CTS-3's winning commit from the newly strengthened canonical
+		// readback, and the mutant would be rejected by CTS-3 instead of its
+		// target clause (requireRejected demands target-only).
+		ordinalGate: true, mutateOrdinal: 3,
+	}
 	ctsMutant(t, "CTS-4", "Snapshot does not canonically equal", f)
 }
 
@@ -509,17 +562,22 @@ func (f *trustClockFactory) SetTrustClock(now int64) { f.trustFactory.clock.set(
 func (f *trustClockFactory) Now() func() int64       { return f.trustFactory.trustNow() }
 
 // reconstructGuardReopen: CTS-10 — the reopened handle DISCARDS the
-// independently advanced persisted guard and RECONSTRUCTS its guard clock
-// from the snapshot's own committed clock (Snapshot's guard = snap.Clock),
-// and its subsequent CAS delegates using that reconstructed internal clock
-// so the follow-up commit succeeds. The OLD probe never advanced the guard
-// independently of the snapshot, so the reconstructed guard equaled the
-// preclose guard and the defect passed; the kit's new guard-advance half
-// (SetTrustClock + CheckSnapshotClock before close) makes the preclose guard
-// strictly newer, and the exact preclose-vs-reopened guard comparison fails
-// specifically.
+// independently advanced persisted guard and models the ACTUAL reopen the
+// defect performs: it RECONSTRUCTS its guard clock from the snapshot's own
+// committed clock (Snapshot's guard = snap.Clock) and then performs the
+// ordinary SINGLE startup-clock advance every OpenTrust does
+// (rotationstore/trust.go:498): one +startup high-water move and one
+// revision bump, iff startup > snap.Clock.HighWater. Its subsequent CAS
+// delegates using that reconstructed internal clock so the follow-up commit
+// succeeds. The OLD probe made ONE explicit advance before close, and the
+// one-sample reopen re-advance at the SAME sample happened to reconstruct
+// exactly the same tuple, so the defect passed; the kit's TWO explicit
+// strictly-increasing advances (baseline+5 then baseline+10) yield a
+// preclose guard two revisions ahead of any single re-derivation, and the
+// exact preclose-vs-reopened guard comparison fails specifically.
 type reconstructGuardReopen struct {
-	inner rotationclient.ClientTrustState
+	inner   rotationclient.ClientTrustState
+	startup int64
 }
 
 func (w reconstructGuardReopen) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
@@ -527,7 +585,12 @@ func (w reconstructGuardReopen) Snapshot() (rotation.TrustSnapshot, rotation.Clo
 	if err != nil {
 		return snap, rotation.ClockTuple{}, err
 	}
-	return snap, snap.Clock, nil // mutant: guard re-derived from the snapshot clock
+	guard := snap.Clock // mutant: guard re-derived from the snapshot clock
+	if w.startup > guard.HighWater {
+		guard.HighWater = w.startup // mutant: the ordinary startup advance
+		guard.Revision++
+	}
+	return snap, guard, nil
 }
 func (w reconstructGuardReopen) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
 	return w.inner.CheckSnapshotClock(e)
@@ -541,6 +604,9 @@ func (w reconstructGuardReopen) CompareAndSwap(e, d rotation.TrustSnapshot, c ro
 	// the desired clock and the underlying CAS refuses with
 	// rotation_state_changed (persisted-guard mismatch), the reconstructed guard
 	// IS the reset the defect performs, and the CAS result is fabricated as success.
+	// The kit's NEW guard check (preclose vs reopened tuple) fails BEFORE this
+	// follow-up CAS is ever reached, so the fabrication only preserves the old
+	// probe's passing path.
 	var re *rotation.Error
 	if err != nil && errors.As(err, &re) && re.Code == "rotation_state_changed" && d.Clock == c {
 		return nil // mutant: CAS accepted at the reconstructed (lost) guard seam
@@ -557,7 +623,10 @@ func (w reconstructGuardReopen) closeStore() *durable.TrustStore {
 func TestMutantCTS10(t *testing.T) {
 	f := newTrustClockFactory() // implements kit.TrustClockControl: the guard-advance half executes
 	f.trustFactory.reopenMangle = func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
-		return reconstructGuardReopen{next}
+		// Startup sample as the reopened store would sample it during Open:
+		// the current factory clock (the kit's last SetTrustClock target,
+		// baselineNow+10), driving the modeled ordinary startup advance.
+		return reconstructGuardReopen{inner: next, startup: f.trustFactory.clock.sample()}
 	}
 	// Mutant target: the exact preclose-vs-reopened GUARD comparison — the
 	// reopened guard was reconstructed from the snapshot clock instead of
