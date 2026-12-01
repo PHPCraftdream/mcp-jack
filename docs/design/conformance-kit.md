@@ -653,6 +653,14 @@ Implemented in `rust/src/conformance/` behind the cargo feature `conformance` (o
 4. API: `run_state_store` and `run_nonce_admission` are synchronous functions taking factories, an injected clock and a report callback; every failure detail starts with its clause ID; `RunSummary` carries the kit contract `1.0` and the executed and skipped IDs.
 5. Self-check: reference runs over `MemoryState`, `FileState` (a fresh path per factory call) and `NonceStore`; every implemented clause has a test-only mutant that must be rejected by exactly the targeted clause and reason.
 
+### 11.3 TypeScript resolutions (#345)
+
+Implemented in `ts/src/conformance/` as the subpath export `mcp-jack/conformance` (no test runner is imported; the runners are async and return `Promise<RunSummary>`, skips go through `onSkip`); the self-checks and mutants are test-only, in `ts/test/conformance/kit/`.
+
+1. Executed: SS-1..7, SS-9 (sequential form), SS-12, the optional SS-10 (with the reopen hook); durable lane NA-1..5, NA-7, NA-10 (no live eviction), NA-11, and NA-8/9 with the reopen hook.
+2. Skipped under their IDs: SS-8 and NA-6 (the synchronous TypeScript interfaces admit no overlapping calls), NA-12 (no public seam), the whole durable lane without the durable capability, NA-8/9 without the reopen hook, and the no-write half of NA-9 without `writeCount`. SS-11 stays retired; the volatile `NonceStore` is not a slot.
+3. NA-9 uses the optional `reopenAt` hook (a reopen with a lowered startup sample), but after an ordinary same-sample reopen of the same identity, whereas Go uses a separate fresh identity straight after the reservation. A loss at the first reopen can therefore be masked (parity gap, listed below). Optional hooks that are present but incomplete are reported as skips.
+
 ### 11.4 Known oracle gaps of the Go kit v1.0 (found by the final review, not yet closed)
 
 A pass means these probes found no violation; it does not prove conformance. Each gap is a defective implementation the current probes would still accept. They are closed together for all three SDKs, so clause meaning and IDs stay in parity (a follow-up hardening task after the Rust and TypeScript kits land).
@@ -667,3 +675,5 @@ A pass means these probes found no violation; it does not prove conformance. Eac
 8. SS-5, SS-8, SS-9, SS-12: multi-key view order, metadata of the callback edit and callback invocation counts are not checked.
 9. A fixed injected clock of 0 makes NA-8 and NA-11 fail instead of skipping.
 10. Two mutants are rejected for a nearby reason: the volatile NA-11 mutant (wrong retention deadline) and the CTS-10 mutant (generic `Snapshot` error).
+
+TypeScript-only gaps (kit v1.0): NA-9 runs its lowered-sample reopen after an ordinary reopen of the same identity (use a fresh identity as Go does); NA-3 probes a different pair after the window instead of the original pair; NA-10 inserts no interleaved reservation; no `finish()` handle exists when `reserveForVerify` itself throws.
