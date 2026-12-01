@@ -173,51 +173,87 @@ func RunNonceVolatileReference(t testing.TB, f Factory, onSkip SkipReport) {
 		r.pass("NA-7")
 	}()
 
-	// NA-10: Purge deletes only entries with retainUntil < now and returns
-	// the deleted count; live entries are never evicted.
+	// NA-10: Purge deletes exactly the entries with retainUntil < now
+	// (count AND deletion), returns the deleted count, preserves the
+	// boundary entry with retainUntil == purgeNow, and never evicts live
+	// entries.
 	func() {
 		n := cap.NewVolatileNonceReference(t)
 		mustFresh(t, n, "NA-10", "a", base+1, base+10)
 		mustFresh(t, n, "NA-10", "b", base+2, base+12)
+		mustFresh(t, n, "NA-10", "edge", base+4, base+20) // retainUntil == purgeNow
 		mustFresh(t, n, "NA-10", "live", base+3, base+30)
 		deleted, err := n.Purge(base + 20)
 		if err != nil {
 			r.fail("NA-10", "purge errored: %v", err)
 			return
 		}
+		// Deletion proof at a PRE-EXPIRY supplied time: the old entry "a"
+		// (retainUntil base+10) is still inside its own retention at
+		// base+10, so a purge that counted but kept it answers replay here.
+		// The previous probe re-admitted only after expiry, where a kept
+		// expired entry is indistinguishable from a deleted one, so a
+		// count-only defect was missed; this probe pins it specifically.
+		if replay, err := n.CheckAndRecord("a", "nonce", base+10, base+20); err != nil || replay {
+			r.fail("NA-10", "purged entry still live at a pre-expiry supplied time: replay=%v err=%v", replay, err)
+			return
+		}
+		// The boundary entry (retainUntil == purgeNow) must be preserved
+		// with its retention intact (inclusive-boundary deletion rejected).
+		// Checked BEFORE the live replay at a later now, whose opportunistic
+		// expiry sweep may legitimately drop it. An inclusive-boundary purge
+		// misses this proof specifically; the count assertion below would
+		// not distinguish it from a conforming purge.
+		if replay, err := n.CheckAndRecord("edge", "nonce", base+20, base+30); err != nil || !replay {
+			r.fail("NA-10", "boundary entry (retainUntil == purgeNow) not preserved: replay=%v err=%v; want live", replay, err)
+			return
+		}
 		if deleted != 2 {
 			r.fail("NA-10", "purge deleted %d entries; want the 2 expired ones", deleted)
 			return
 		}
+		// Live-entry probe at a LATER supplied now: the earlier "edge" proof
+		// (replay at now == retainUntil) runs BEFORE this sample, whose
+		// opportunistic sweep (until < now at base+25) may legitimately drop
+		// the boundary entry.
 		if replay, _ := n.CheckAndRecord("live", "nonce", base+25, base+30); !replay {
 			r.fail("NA-10", "live entry was evicted by purge")
-			return
-		}
-		if replay, err := n.CheckAndRecord("a", "nonce", base+21, base+31); err != nil || replay {
-			r.fail("NA-10", "purged entry still live: replay=%v err=%v", replay, err)
 			return
 		}
 		r.pass("NA-10")
 	}()
 
 	// NA-11: the store never reads a clock — decisions use caller-supplied
-	// now only (observed with a backwards now).
+	// now only (observed with a backwards now, separated from retention
+	// deadlines by a second pair).
 	func() {
 		n := cap.NewVolatileNonceReference(t)
-		// The first sample deliberately advances the clock (base+10), so the
-		// backwards sample below (base+5) is a real backward step: a store
-		// reading any out-of-band (monotone or wall) clock cannot see
+		// The first pair deliberately advances the observed clock (base+10),
+		// so the backwards sample below (base+5) is a real backward step: a
+		// store reading any out-of-band (monotone or wall) clock cannot see
 		// base+10 then base+5 and still report the entry live.
-		mustFresh(t, n, "NA-11", "NA-11", base+10, base+10)
-		if replay, _ := n.CheckAndRecord("NA-11", "nonce", base+5, base+10); !replay {
+		mustFresh(t, n, "NA-11", "NA-11", base+10, base+40)
+		if replay, _ := n.CheckAndRecord("NA-11", "nonce", base+5, base+15); !replay {
 			r.fail("NA-11", "backwards now did not follow the supplied times (live entry reported fresh)")
+			return
+		}
+		// Second pair: its deadline (base+7) sits STRICTLY BETWEEN the
+		// supplied backward sample (base+5) and the prior observed sample
+		// (base+10), so a store that clamps a backwards now up to the prior
+		// observed caller sample answers fresh where the supplied time says
+		// live. The previous probe replayed at the inclusive deadline
+		// itself, where clamped and supplied samples give the same verdict,
+		// and missed the clamp.
+		mustFresh(t, n, "NA-11", "NA-11-b", base+5, base+7)
+		if replay, err := n.CheckAndRecord("NA-11-b", "nonce", base+5, base+17); err != nil || !replay {
+			r.fail("NA-11", "backwards now did not follow the supplied times (entry live at the supplied sample reported fresh: replay=%v err=%v)", replay, err)
 			return
 		}
 		if deleted, err := n.Purge(base + 5); err != nil || deleted != 0 {
 			r.fail("NA-11", "purge at a backwards now evicted live entries: deleted=%d err=%v", deleted, err)
 			return
 		}
-		if replay, err := n.CheckAndRecord("NA-11", "nonce", base+11, base+21); err != nil || replay {
+		if replay, err := n.CheckAndRecord("NA-11-b", "nonce", base+11, base+21); err != nil || replay {
 			r.fail("NA-11", "expired entry not refreshed at a later supplied now: replay=%v err=%v", replay, err)
 			return
 		}
@@ -314,6 +350,34 @@ func reserveOK(r *reporter, id string, store server.DurableNonceStore, req serve
 	}
 	if receipt.RetainUntil != req.Timestamp+req.Window {
 		r.fail(id, "receipt RetainUntil=%d; want %d", receipt.RetainUntil, req.Timestamp+req.Window)
+		return server.NonceReceipt{}, false
+	}
+	// Receipt envelope binding: version, deployment identity, generations,
+	// signature echo and request-hash echo. The previous probe checked only
+	// identity, retention, intent binding and the high-water range, so a
+	// receipt with corrupted envelope fields still passed NA-1.
+	if receipt.Version != 1 {
+		r.fail(id, "receipt Version=%d; want 1", receipt.Version)
+		return server.NonceReceipt{}, false
+	}
+	if receipt.DeploymentID != DurableNonceDeploymentID {
+		r.fail(id, "receipt DeploymentID=%q; want %q", receipt.DeploymentID, DurableNonceDeploymentID)
+		return server.NonceReceipt{}, false
+	}
+	if receipt.StoreGeneration == 0 {
+		r.fail(id, "receipt StoreGeneration=0; want positive")
+		return server.NonceReceipt{}, false
+	}
+	if receipt.OwnerGeneration == 0 {
+		r.fail(id, "receipt OwnerGeneration=0; want positive")
+		return server.NonceReceipt{}, false
+	}
+	if receipt.Signature != req.Signature {
+		r.fail(id, "receipt Signature not bound to the request")
+		return server.NonceReceipt{}, false
+	}
+	if wantHash := jack.BodyHash([]byte(req.SigningBytes)); receipt.RequestHash != wantHash {
+		r.fail(id, "receipt RequestHash not bound to the request signing bytes")
 		return server.NonceReceipt{}, false
 	}
 	intent, intentErr := server.NonceIntentID(DurableNonceDeploymentID, req, receipt.OperationID)
@@ -496,6 +560,12 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 		if _, ok := reserveOK(r, "NA-5", store, second); !ok {
 			return
 		}
+		// Recheck kid A's ORIGINAL pair after kid B committed: a backend that
+		// dropped kid A's record while committing kid B passes the old
+		// two-reserve probe, which never revisited kid A.
+		if !replayRefused(r, "NA-5", store, sameRequest(first, base)) {
+			return
+		}
 		r.pass("NA-5")
 	}()
 
@@ -578,10 +648,6 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 			return
 		}
 		sess := newReopenSession(t, rop)
-		if base < 1 {
-			r.fail("NA-8", "Factory.Now() sample %d is too small for the reopen clauses (need >= 1)", base)
-			return
-		}
 		store := sess.current().Store
 		req := durableRequest(8000, base, base)
 		if _, ok := reserveOK(r, "NA-8", store, req); !ok {
@@ -600,11 +666,19 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 	// NA-9: lost-high-water oracle, on a SEPARATE fresh reopenable identity
 	// (each NewReopenableDurableNonceStore call supplies a fresh backing
 	// path/identity — never shared with NA-8's). The original pair is
-	// reserved at base and then the SAME path is closed/reopened DIRECTLY
-	// with startup Now = base-1: no prior ordinary same-base reopen and no
-	// fresh Reserve intervene, so a backend that drops its high-water at
-	// restart and re-derives it from the startup sample cannot mask the
-	// loss. The no-write half is never executable and is reported skipped
+	// reserved at a caller Now STRICTLY ABOVE the startup sample (Timestamp
+	// = Now = base+10, so the committed high-water is base+10), then the
+	// SAME path is closed/reopened DIRECTLY with startup Now = base+5 —
+	// strictly between the startup high-water (the factory's initial
+	// sample, <= base) and the post-reserve high-water (base+10). An INTACT
+	// high-water must reject the open itself; the hook translates that
+	// public recovery-required failure to 503 clock_unsafe. If the open
+	// instead succeeds, the store claimed a high-water <= base+5 — the
+	// backward Reserve probe below must then fail closed. A backend that
+	// preserved its STARTUP high-water but lost the subsequent advance
+	// accepts base+5 and answers replay — exactly the defect the previous
+	// probe (reopen at base-1, BELOW the startup high-water) missed. The
+	// no-write half is never executable and is reported skipped
 	// exactly once under the stable ID NA-9 (every opt-out path reports NA-9
 	// at most once; this block owns all NA-9 reporting).
 	const noWriteSkip = "no-write half not observable: the public interface exposes no write-observation seam (an observer extension must count actual backend writes, never successful Reserve results)"
@@ -627,24 +701,11 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 		// The no-write half is ALWAYS skipped, exactly once, under the
 		// stable ID NA-9; the high-water half runs below.
 		r.skip("NA-9", noWriteSkip)
-		req := durableRequest(8500, base, base)
+		req := durableRequest(8500, base+10, base+10)
 		if _, ok := reserveOK(r, "NA-9", sess.current().Store, req); !ok {
 			return
 		}
-		// Reopen the SAME backing identity with startup Now = base-1, one
-		// below the persisted high-water (base). A conforming store reports
-		// its public recovery-required failure on such an open; the hook
-		// translates that to 503 clock_unsafe. If the hook instead opens
-		// successfully, the store claimed its high-water is intact — prove
-		// it: the backward probe (Timestamp = Now = base-1) on the SAME
-		// original pair must fail closed with 503 clock_unsafe before any
-		// replay lookup; a store that lost its high-water accepts the sample
-		// and answers replay (or fresh if the pair was lost). The probe may
-		// fence/dirty the instance; no further use is made of it and its
-		// close error is not relied on. The factory must wrap an
-		// out-of-band-clock backend so the supplied startup sample actually
-		// reaches the store's open (DurableClockSync drives only Reserve).
-		handle, err := sess.reopenAt(base - 1)
+		handle, err := sess.reopenAt(base + 5)
 		if err != nil {
 			var cerr *closeError
 			if errors.As(err, &cerr) {
@@ -656,17 +717,17 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 				r.pass("NA-9") // fail-closed recovery-required at open
 				return
 			}
-			r.fail("NA-9", "reopen with startup sample %d failed (%v); want the hook-translated recovery-required refusal or a successful open", base-1, err)
+			r.fail("NA-9", "reopen with startup sample %d failed (%v); want the hook-translated recovery-required refusal or a successful open", base+5, err)
 			return
 		}
-		backward := sameRequest(req, base-1)
-		backward.Timestamp = base - 1
+		back := base + 5
+		backward := sameRequest(req, back) // Now reduced ALONE; Timestamp stays base+10
 		_, lease, rerr := handle.Store.Reserve(backward)
 		if lease != nil {
 			lease.Release()
 		}
 		if rerr == nil || rerr.HTTPStatus != 503 || rerr.Code != "clock_unsafe" {
-			r.fail("NA-9", "backward sample (Timestamp=Now=%d) after reopen at the same startup sample: got %s; want 503 clock_unsafe (high-water not preserved or not enforced)", base-1, refusalText(rerr))
+			r.fail("NA-9", "backward caller sample (Now=%d alone, Timestamp unchanged) after reopen: got %s; want 503 clock_unsafe (high-water not preserved or not enforced)", back, refusalText(rerr))
 			return
 		}
 		r.pass("NA-9")
@@ -688,9 +749,24 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 				return
 			}
 		}
-		// replayRefused reports the single diagnostic when the live pair was evicted.
+		// replayRefused reports the single diagnostic when a live pair was
+		// evicted. EVERY live reservation is rechecked, not only the first:
+		// an eviction of a LATER reservation is invisible to a probe that
+		// only revisits the first pair.
+		// Each recheck runs at ONE COMMON monotone Now=base+20: the interleaved
+		// reservations have already advanced the store's high-water, so a
+		// recheck at the pair's own original timestamp base+5*i is rejected as
+		// 503 clock_unsafe by the reference durable.Store before any replay
+		// verdict. Each ORIGINAL Timestamp stays untouched; only the Now sample
+		// moves to the common monotone point, inside every pair's window.
 		if !replayRefused(r, "NA-10", store, sameRequest(live, base+20)) {
 			return
+		}
+		for i := int64(1); i <= 3; i++ {
+			other := durableRequest(uint64(9000+i), base+5*i, base+5*i)
+			if !replayRefused(r, "NA-10", store, sameRequest(other, base+20)) {
+				return
+			}
 		}
 		r.pass("NA-10")
 	}()
@@ -718,39 +794,39 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 		} else if lease != nil {
 			lease.Release()
 		}
-	}()
-
-	// NA-11 (caller-clock half): a fresh store reserves at base (high-water
-	// base), then the SAME pair is re-presented with a BACKWARD sample
-	// (Timestamp = Now = base-1). A store that consults the caller clock
-	// must fail closed with 503 clock_unsafe; a wall-clock store sees the
-	// backward supplied sample only as metadata and answers replay/fresh
-	// instead. Runs on its own fresh store: the preceding NA-11 scenario
-	// never fenced it, and this oracle's failure path must not be masked by
-	// any earlier fence. Requires base >= 1 (Factory.Now() samples are
-	// normalized); all times are base+offset, never a wall clock.
-	func() {
+		// Forward half passed.
+		r.pass("NA-11")
+		// Caller-clock half: a DEDICATED fresh identity (seed 10100) is
+		// seeded at (Timestamp=base, Now=base) — the backward probe never
+		// runs on the forward store, whose late re-reserve already moved the
+		// pair to Timestamp=base+31 (a timestamp-only rollback there could
+		// masquerade as a clock verdict). The pair is then re-presented with
+		// a BACKWARD sample that reduces Now ALONE (Timestamp unchanged). A
+		// store that consults the caller clock must fail closed with 503
+		// clock_unsafe; a wall-clock store sees the backward supplied sample
+		// only as metadata and answers replay/fresh instead. Needs base >= 1
+		// (a smaller base cannot construct a strictly smaller backward
+		// sample): with base < 1 the forward half still passes and NA-11 is
+		// reported skipped for the unconstructable backward half alone.
 		if base < 1 {
-			r.fail("NA-11", "Factory.Now() sample %d is too small for the backward-sample oracle (need >= 1)", base)
+			r.skip("NA-11", "backward-sample oracle not constructable: Now cannot be reduced below a Factory.Now() sample < 1")
 			return
 		}
-		store := newStore(t)
-		req := durableRequest(10100, base, base)
-		if _, ok := reserveOK(r, "NA-11", store, req); !ok {
+		backStore := newStore(t)
+		backReq := durableRequest(10100, base, base)
+		if _, ok := reserveOK(r, "NA-11", backStore, backReq); !ok {
 			return
 		}
-		backward := sameRequest(req, base-1)
-		backward.Timestamp = base - 1
-		_, lease, err := store.Reserve(backward)
+		back := base - 1
+		backward := sameRequest(backReq, back) // Now reduced ALONE; Timestamp stays base
+		_, lease, err := backStore.Reserve(backward)
 		if lease != nil {
 			lease.Release()
 		}
 		if err == nil || err.HTTPStatus != 503 || err.Code != "clock_unsafe" {
-			r.fail("NA-11", "backward caller sample (Timestamp=Now=base-1) after a base reserve: got %s; want 503 clock_unsafe (caller clock not consulted)", refusalText(err))
+			r.fail("NA-11", "backward caller sample (Now=%d alone, Timestamp unchanged) after a base reserve: got %s; want 503 clock_unsafe (caller clock not consulted)", back, refusalText(err))
 			return
 		}
-		// Both halves belong to NA-11; it passes once, after this last check.
-		r.pass("NA-11")
 	}()
 
 	// NA-12: unknown outcome distinct from refusal — not black-box

@@ -129,6 +129,22 @@ type DurableNonceCap interface {
 	NewReopenableDurableNonceStore(t testing.TB) *Reopenable[DurableNonceStoreCloser] // nil = reopen opt-out; gates NA-8/9 only
 }
 
+// TrustClockControl is an OPTIONAL kit capability for the CTS lane: it lets
+// the kit retarget the injected trust clock mid-clause so CTS-10 can advance
+// the persisted guard clock INDEPENDENTLY of the snapshot (SetTrustClock to a
+// later sample, then CheckSnapshotClock with the just-committed snapshot
+// bytes — the snapshot bytes themselves stay unchanged) and observe, across
+// reopen, that the ADVANCED guard (not a guard re-derived from the snapshot
+// clock) persisted. The clock retargeted by SetTrustClock is the same clock
+// Factory.Now() supplies and every ordinary/reopen trust-store constructor
+// must sample. Absent capability: CTS-10's committed-reopen persistence and
+// guard-persistence halves still execute, and the guard-advance half is
+// reported skipped under the stable ID CTS-10 — conformance claims must
+// surface this as a skip, never as a pass.
+type TrustClockControl interface {
+	SetTrustClock(now int64)
+}
+
 // StateStoreReopenCap gates the state-store reopen clause SS-10 (SS-11 is
 // retired). Nil = EXPLICIT opt-out ("skipped (volatile)"); the kit never
 // infers persistence.

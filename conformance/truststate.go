@@ -101,7 +101,9 @@ func newKitAnchors() kitAnchors {
 // guard-unavailable/unsafe halves are reported skipped with the stable ID
 // CTS-6), CTS-7 (equal-high-water no-revision half; the lower/out-of-range
 // and Unsafe-latch halves are reported skipped with the stable ID CTS-7),
-// CTS-10 (reopen hook required). Skipped as not black-box
+// CTS-10 (reopen hook required; its guard-advance half additionally needs
+// the optional TrustClockControl capability, else that half is skipped).
+// Skipped as not black-box
 // observable: CTS-5, CTS-8, CTS-9 (see the package documentation).
 //
 // Every clause opens a fresh store from the factory and first asserts it is
@@ -247,7 +249,35 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-1", "fixture alt chain invalid: %v", err)
 			return
 		}
+		// Same-length half: alt1SameLen is a VALID snapshot with the SAME one-
+		// record alternate chain as the stored chain (its first wire differs) at
+		// the same record count, but with Revision = stored.Revision+1, so the
+		// desired-revision precondition passes and a revision-equality refusal
+		// cannot fire. Because desired does not strictly prefix-extend expected
+		// (it does not extend the stored records at all), only the
+		// extension/count element can refuse it — a length-only comparator that
+		// ignores extension order still accepts it.
+		alt1SameLen := alt1
+		alt1SameLen.Revision = stored.Revision + 1
+		alt1SameLen, err = rotation.ValidateTrustSnapshot(alt1SameLen, profile.Binding, profile.Window, profile.Checkpoint)
+		if err != nil {
+			r.fail("CTS-1", "fixture same-length alt chain invalid: %v", err)
+			return
+		}
+		if !fxCASRefused(r, "CTS-1", state, stored, alt1SameLen, guard1, "rotation_state_changed") {
+			return
+		}
 		if !fxCASRefused(r, "CTS-1", state, stored, alt2, guard1, "rotation_state_changed") {
+			return
+		}
+		// Revision-only expected-vs-stored half: alt1 is a VALID chain at the
+		// SAME revision as the stored snapshot (revision = records+1) but with
+		// different canonical bytes; alt2 strictly extends alt1, so
+		// expected.Revision matches the CURRENT stored revision and only a
+		// stored-bytes-vs-expected-encoding comparison can refuse. The previous
+		// probe never submitted a same-revision, different-byte expected, so a
+		// revision-only comparator passed it.
+		if !fxCASRefused(r, "CTS-1", state, alt1, alt2, guard1, "rotation_state_changed") {
 			return
 		}
 		// Stale-byte half: re-CAS with the pre-commit expected.
@@ -352,6 +382,33 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-3", "concurrent CAS: wins=%d refused=%d other=%d; want 1/%d/0", wins, refused, other, workers-1)
 			return
 		}
+		// The single winner must have committed the ENTIRE desired snapshot:
+		// records, head, keys (incl. KnownCutoff/NotBefore metadata), and the
+		// clock/revision — asserted via canonical EncodeTrustSnapshot equality,
+		// which covers every metadata field at once.
+		got, guardAfter, err := state.Snapshot()
+		if err != nil {
+			r.fail("CTS-3", "Snapshot after the winning CAS failed: %v", err)
+			return
+		}
+		gotBytes, encErr := rotation.EncodeTrustSnapshot(got, profile.Binding, profile.Window, profile.Checkpoint)
+		if encErr != nil {
+			r.fail("CTS-3", "committed snapshot encoding failed: %v", encErr)
+			return
+		}
+		wantBytes, encErr := rotation.EncodeTrustSnapshot(desired, profile.Binding, profile.Window, profile.Checkpoint)
+		if encErr != nil {
+			r.fail("CTS-3", "desired snapshot encoding failed: %v", encErr)
+			return
+		}
+		if !bytes.Equal(gotBytes, wantBytes) {
+			r.fail("CTS-3", "Snapshot after the single winning CAS does not canonically equal the fully committed desired snapshot (records/head/keys/clock drifted)")
+			return
+		}
+		if guardAfter != guard {
+			r.fail("CTS-3", "guard clock after the winning CAS = %+v; want the pre-CAS guard tuple exactly (clock/revision changed by the losing attempts)", guardAfter)
+			return
+		}
 		r.pass("CTS-3")
 	}()
 
@@ -374,15 +431,25 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-4", "Snapshot after commit failed: %v", err)
 			return
 		}
-		if got.Revision != desired.Revision || len(got.Records) != len(desired.Records) || got.Head != desired.Head {
-			r.fail("CTS-4", "Snapshot does not show the committed CAS (revision %d, %d records)", got.Revision, len(got.Records))
+		// Compare the ENTIRE desired committed state — Keys (incl. pointer
+		// KnownCutoff) and snapshot Clock included — via canonical
+		// EncodeTrustSnapshot byte equality.
+		gotBytes, encErr := rotation.EncodeTrustSnapshot(got, profile.Binding, profile.Window, profile.Checkpoint)
+		if encErr != nil {
+			// A snapshot with missing/dropped Keys fails canonical encoding
+			// BEFORE the byte comparison, so this refusal must still carry
+			// the canonical-equality reason for mutant pinning.
+			r.fail("CTS-4", "Snapshot does not canonically equal the committed desired snapshot: received snapshot encoding failed: %v", encErr)
 			return
 		}
-		for i := range desired.Records {
-			if got.Records[i] != desired.Records[i] {
-				r.fail("CTS-4", "committed record %d differs from the snapshot", i)
-				return
-			}
+		wantBytes, encErr := rotation.EncodeTrustSnapshot(desired, profile.Binding, profile.Window, profile.Checkpoint)
+		if encErr != nil {
+			r.fail("CTS-4", "desired snapshot encoding failed: %v", encErr)
+			return
+		}
+		if !bytes.Equal(gotBytes, wantBytes) {
+			r.fail("CTS-4", "Snapshot does not canonically equal the committed desired snapshot (revision %d, %d records, %d keys)", got.Revision, len(got.Records), len(got.Keys))
+			return
 		}
 		r.pass("CTS-4")
 	}()
@@ -409,6 +476,16 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-6", "fixture extension invalid: %v", err)
 			return
 		}
+		// Same-revision different-bytes half: alt1 is valid at the same length
+		// and revision as the post-commit stored snapshot (revision =
+		// records+1) with a different first wire, so a revision-only comparator
+		// would accept it; the stored-bytes-vs-expected-encoding comparison
+		// must refuse it.
+		alt1, err := extend(expected, record1Alt)
+		if err != nil {
+			r.fail("CTS-6", "fixture alt chain invalid: %v", err)
+			return
+		}
 		if !fxCASCommit(r, "CTS-6", state, expected, desired, guard) {
 			return
 		}
@@ -416,6 +493,10 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		var re *rotation.Error
 		if !errors.As(err, &re) || re.Code != "rotation_state_changed" {
 			r.fail("CTS-6", "stale CheckSnapshotClock = %v; want rotation_state_changed", err)
+			return
+		}
+		if _, err = state.CheckSnapshotClock(alt1); !errors.As(err, &re) || re.Code != "rotation_state_changed" {
+			r.fail("CTS-6", "same-revision different-bytes CheckSnapshotClock = %v; want rotation_state_changed", err)
 			return
 		}
 		r.pass("CTS-6")
@@ -508,6 +589,31 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		if !fxCASCommit(r, "CTS-10", state, expected, desired, guard) {
 			return
 		}
+		// Guard-advance half (OPTIONAL kit.TrustClockControl capability):
+		// retarget the injected trust clock past the committed guard and
+		// advance the persisted guard via CheckSnapshotClock with the
+		// just-committed snapshot bytes — the snapshot bytes stay unchanged —
+		// BEFORE close. A reopen that reconstructs/discards the independently
+		// advanced guard from the snapshot clock is then observable as an exact
+		// preclose-vs-reopened guard tuple mismatch below. Without the
+		// capability this half is reported skipped (capability absent); the
+		// committed-reopen persistence and guard-persistence halves still
+		// execute either way.
+		if ctl, hasCtl := f.(TrustClockControl); hasCtl {
+			ctl.SetTrustClock(baselineNow + 5)
+			if _, err := state.CheckSnapshotClock(desired); err != nil {
+				r.fail("CTS-10", "guard-advance CheckSnapshotClock refused the committed snapshot: %v", err)
+				return
+			}
+		}
+		// Guard persistence across reopen: capture the preclose guard, then
+		// compare it with the reopened guard — a guard that resets, re-derives,
+		// or drifts across reopen must be caught.
+		_, preGuard, err := state.Snapshot()
+		if err != nil {
+			r.fail("CTS-10", "preclose Snapshot failed: %v", err)
+			return
+		}
 		reopened, err := sess.reopen()
 		if err != nil {
 			r.fail("CTS-10", "%v", err)
@@ -526,6 +632,10 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-10", "guard state lost across reopen (clock latched Unsafe)")
 			return
 		}
+		if guard2 != preGuard {
+			r.fail("CTS-10", "reopened guard clock %+v; want the preclose guard tuple %+v exactly (guard state not persisted or re-derived across reopen)", guard2, preGuard)
+			return
+		}
 		// A further CAS continues from the reopened snapshot.
 		expected2, err := rotation.ValidateTrustSnapshot(got, profile.Binding, profile.Window, profile.Checkpoint)
 		if err != nil {
@@ -537,13 +647,27 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-10", "fixture extension invalid: %v", err)
 			return
 		}
+		// desired.Clock must carry the (possibly independently advanced)
+		// reopened guard tuple: the CAS precondition demands desired.Clock ==
+		// clock exactly.
+		desired2.Clock = guard2
+		desired2, err = rotation.ValidateTrustSnapshot(desired2, profile.Binding, profile.Window, profile.Checkpoint)
+		if err != nil {
+			r.fail("CTS-10", "fixture extension invalid: %v", err)
+			return
+		}
 		if !fxCASCommit(r, "CTS-10", reopened, expected2, desired2, guard2) {
 			return
 		}
-		// The uncertain-write recovery half (rotation_state_unknown) has no
-		// public fault-injection seam; report it skipped under the stable ID
-		// next to the pass of the executed persistence half.
-		r.skip("CTS-10", "uncertain-write recovery half has no public fault-injection seam; committed reopen persistence asserted")
+		// Skipped halves: (a) uncertain-write recovery (rotation_state_unknown)
+		// has no public fault-injection seam; (b) without the optional
+		// TrustClockControl capability the guard-advance half cannot retarget
+		// the clock mid-lane and is reported skipped instead.
+		if _, hasCtl := f.(TrustClockControl); hasCtl {
+			r.skip("CTS-10", "uncertain-write recovery half has no public fault-injection seam; committed reopen persistence, guard persistence, and the guard-advance (independent clock retarget) half asserted")
+		} else {
+			r.skip("CTS-10", "uncertain-write recovery half has no public fault-injection seam and the guard-advance half needs the optional TrustClockControl capability (SetTrustClock), which was not supplied; committed reopen persistence and guard persistence asserted")
+		}
 		r.pass("CTS-10")
 	}()
 }
