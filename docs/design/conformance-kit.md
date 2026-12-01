@@ -645,7 +645,7 @@ Implemented in `conformance/` (public kit) and `conformance/internal/mutants` (t
 
 ### 11.4 Known oracle gaps of the Go kit v1.0 (found by the final review, not yet closed)
 
-A pass means these probes found no violation; it does not prove conformance. Each gap is a defective implementation the current probes would still accept. They are closed together for all three SDKs, so clause meaning and IDs stay in parity (task #348, after the Rust and TypeScript kits land).
+A pass means these probes found no violation; it does not prove conformance. Each gap is a defective implementation the current probes would still accept. They are closed together for all three SDKs, so clause meaning and IDs stay in parity (a follow-up hardening task after the Rust and TypeScript kits land).
 
 1. NA-9: the persisted high-water is already on disk before the reserve, so a store that loses later advances still passes.
 2. CTS-10: the guard is never advanced independently of the snapshot and the reopened guard is not compared with the pre-close one.
