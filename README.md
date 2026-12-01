@@ -162,6 +162,7 @@ See also [docs/operations.md](docs/operations.md) and [docs/threat-model.md](doc
 | [docs/cross-language-conformance.md](docs/cross-language-conformance.md) | audit of what proves that Go, Rust and TypeScript behave identically: rules, shared vectors, interop coverage, gaps |
 | [SECURITY.md](SECURITY.md) | security policy |
 | [CHANGELOG.md](CHANGELOG.md) | repository history and unreleased changes |
+| [docs/conformance-kit.md](docs/conformance-kit.md) | user guide for the public conformance kit (Go `conformance/` package, Rust `conformance` Cargo feature, TypeScript `mcp-jack/conformance` subpath): slot coverage, minimal per-language usage and report interpretation for third-party implementors of the SDK's extension slots |
 | [docs/versioning.md](docs/versioning.md) | versioning policy |
 | [spec/README.md](spec/README.md) | contract specification and fixtures |
 | [docs/design/](docs/design/) | historical design documents |
