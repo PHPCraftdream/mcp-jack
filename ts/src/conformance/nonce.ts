@@ -1,11 +1,15 @@
 /**
  * Durable nonce admission lane (phase 1, family NA, durable tier): the
- * `DurableAdmission` slot drives NA-1..7, NA-10's durable half (a live
- * reservation is never evicted), NA-11 and NA-12; NA-8/9 run only when the
- * factory supplies that backend's reopen hook (`newReopenableDurableAdmission`),
- * NA-9's no-new-write half additionally needs `writeCount`, and NA-9's
- * startup-sample fail-closed half needs the optional `reopenAt` capability
- * (absent ⇒ that half skipped with a stable reason, never claimed). NA-12 is
+ * `DurableAdmission` slot drives NA-1..7, NA-10's durable half (live
+ * reservations are never evicted — including LATER INTERLEAVED ones), NA-11
+ * and NA-12; NA-8/9 run only when the factory supplies that backend's reopen
+ * hook (`newReopenableDurableAdmission`), NA-9's no-new-write replay half
+ * additionally needs `writeCount`, and NA-9's lowered-startup-sample
+ * fail-closed half needs the optional `reopenAt` capability (absent ⇒ that
+ * half skipped with a stable reason, never claimed). NA-1 is a PARTIAL
+ * clause: its first-use acceptance half executes, then its receipt-envelope
+ * half is skipped with {@link NA1_RECEIPT_ENVELOPE_SKIP_REASON} (the public
+ * outcome carries no receipt to inspect). NA-12 is
  * reported skipped as not checkable: the public `DurableAdmission` seam has
  * no mechanism to cause an unknown outcome (design section 11.3). NA-6 is
  * skipped as N/A: admission is synchronous and JS execution is
@@ -39,8 +43,23 @@ export const DURABLE_NONCE_WINDOW = 30;
 /** The deployment identity of the durable lane's configured profile; see {@link DURABLE_NONCE_WINDOW}. */
 export const DURABLE_NONCE_DEPLOYMENT_ID = "conformance-kit";
 
-/** Base of the kit's deterministic injected clock; every scenario time is BASE plus a small offset. */
+/** Default base of the kit's deterministic injected clock; every scenario time is base plus a small offset. */
 const BASE = 1000;
+
+/**
+ * Stable exact reason for NA-1's PARTIAL skip (kit contract: public channel,
+ * never a silent pass): after the ordinary first-use acceptance half passes,
+ * the receipt-envelope half is skipped because the public
+ * `DurableAdmissionOutcome` exposes no receipt at all — `Version`,
+ * `DeploymentID`, store/owner generations, `Signature` echo, `RequestHash`
+ * and `IntentID` binding (design section 11.4, item 6) are NOT observable
+ * through the kit seam. NA-1 stays EXECUTED for the first-use outcome and
+ * additionally appears in `skipped` with exactly this reason (a partial
+ * clause, like NA-9's/NA-11's half-skips). The kit never fabricates a
+ * receipt at the boundary.
+ */
+const NA1_RECEIPT_ENVELOPE_SKIP_REASON =
+  "skipped (receipt envelope half: Version/DeploymentID/generations/Signature/RequestHash/IntentID receipt fields are not observable through the public DurableAdmissionOutcome)";
 
 /** Mutable kit clock holder so clause scenarios can move time explicitly. */
 type KitClock = () => number;
@@ -154,9 +173,14 @@ function isUsableDurableReopenable(fixture: unknown): boolean {
  * skipped and none is passed. With the capability: NA-1..5, NA-7, NA-10
  * (durable half) and NA-11 execute; NA-6 is reported skipped as N/A for TS
  * (synchronous single-threaded admission); NA-8/9 need the reopen hook
- * (malformed ⇒ explicit skip, never thrown); NA-9's no-new-write half needs
- * `writeCount` and its startup-sample fail-closed half needs `reopenAt`
- * (absent ⇒ that half skipped with a stable reason, never claimed); NA-12 is
+ * (malformed ⇒ explicit skip, never thrown); NA-9's no-new-write replay half
+ * needs `writeCount` and its lowered-startup-sample fail-closed half (a
+ * SEPARATE identity reserved at base+10, then `reopenAt(base+5)` called
+ * DIRECTLY after a strict close) needs `reopenAt` (absent ⇒ that half
+ * skipped with a stable reason, never claimed); NA-1's receipt-envelope half
+ * is skipped AFTER its executed first-use half
+ * ({@link NA1_RECEIPT_ENVELOPE_SKIP_REASON} — the public outcome exposes no
+ * receipt), so NA-1 appears in BOTH executed and skipped; NA-12 is
  * always skipped as not checkable. On success resolves with the run's
  * {@link RunSummary} (also delivered via `opts.onSummary`); rejects naming
  * the failing clause ID on the first clause failure; a failed clause is
@@ -181,24 +205,45 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
   }
   const time = { now: BASE };
   const mutableClock: KitClock = () => time.now;
+  // Optional documented test clock input: the run's deterministic base. The
+  // getter is called AT MOST ONCE; the captured value must be a nonnegative
+  // safe integer, otherwise the default BASE stays. A zero-clock reference
+  // run supplies `initialNow` so every scenario time is 0 plus the usual
+  // offsets (NA-11's backwards half then has NO nonnegative lower sample and
+  // is half-skipped — see NA-11).
+  const initialNow = typeof f.initialNow === "function" ? f.initialNow() : undefined;
+  const base =
+    typeof initialNow === "number" && Number.isSafeInteger(initialNow) && initialNow >= 0
+      ? initialNow
+      : BASE;
 
   if (r.shouldRun("NA-1")) await runClause(r, "NA-1", async () => {
-    time.now = BASE; // scenario clock isolation: fresh store always starts at BASE
+    time.now = base; // scenario clock isolation: fresh store always starts at base
     await withDurable(f, mutableClock, async (admission) => {
-      await useOutcome(admission, durableRequest(1000, BASE), (outcome) => {
-        expectAccepted(r, "NA-1", t, outcome, BASE);
+      await useOutcome(admission, durableRequest(1000, base), (outcome) => {
+        expectAccepted(r, "NA-1", t, outcome, base);
       });
     });
+    // Receipt-envelope half: PARTIAL SKIP after the executed first-use half
+    // (plain skip, never skipClause — NA-1 stays recorded executed). The
+    // public `DurableAdmissionOutcome` carries no receipt, so Version,
+    // DeploymentID, store/owner generations, Signature echo, RequestHash and
+    // IntentID binding cannot be observed; the kit does NOT fabricate a
+    // receipt at the boundary (design section 11.4, item 6 documents the
+    // envelope as validated only where the SDK exposes it). Reported with
+    // the stable reason so public `onSkip` and the summary never claim the
+    // envelope check: NA-1 appears in BOTH executed and skipped.
+    r.skip("NA-1", NA1_RECEIPT_ENVELOPE_SKIP_REASON);
   });
 
   if (r.shouldRun("NA-2")) await runClause(r, "NA-2", async () => {
-    time.now = BASE; // scenario clock isolation
+    time.now = base; // scenario clock isolation
     await withDurable(f, mutableClock, async (admission) => {
-      const request = durableRequest(2000, BASE);
+      const request = durableRequest(2000, base);
       await useOutcome(admission, request, (outcome) => {
-        expectAccepted(r, "NA-2", t, outcome, BASE);
+        expectAccepted(r, "NA-2", t, outcome, base);
       });
-      time.now = BASE + 5;
+      time.now = base + 5;
       await useOutcome(admission, request, (outcome) => {
         expectReplayRefusal(r, "NA-2", t, outcome);
       });
@@ -206,33 +251,45 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
   });
 
   if (r.shouldRun("NA-3")) await runClause(r, "NA-3", async () => {
-    time.now = BASE; // scenario clock isolation
+    time.now = base; // scenario clock isolation
     await withDurable(f, mutableClock, async (admission) => {
-      const request = durableRequest(3000, BASE);
+      const request = durableRequest(3000, base);
       await useOutcome(admission, request, (outcome) => {
-        expectAccepted(r, "NA-3", t, outcome, BASE);
+        expectAccepted(r, "NA-3", t, outcome, base);
       });
       // Boundary inclusivity: at now == retainUntil the pair is still a replay.
-      time.now = BASE + DURABLE_NONCE_WINDOW;
+      time.now = base + DURABLE_NONCE_WINDOW;
       await useOutcome(admission, request, (outcome) => {
         expectReplayRefusal(r, "NA-3", t, outcome);
       });
-      // Past the boundary a fresh pair reserves normally (times stay per-window).
-      await useOutcome(admission, durableRequest(3002, BASE + DURABLE_NONCE_WINDOW), (outcome) => {
-        expectAccepted(r, "NA-3", t, outcome, BASE + DURABLE_NONCE_WINDOW);
+      // ORIGINAL-PAIR REQUIREMENT: past the boundary the SAME (kid, nonce)
+      // pair of the original request re-reserves as a fresh admission. The
+      // re-presented request is a CLONE of the original request with ONLY
+      // `timestamp` changed (to base + DURABLE_NONCE_WINDOW + 1) — signature,
+      // signingBytes, kid, nonce, window and caller stay unchanged — so the
+      // request stays inside the window at the shifted now; a different pair
+      // here would not prove that the expired original entry itself became
+      // re-reservable.
+      time.now = base + DURABLE_NONCE_WINDOW + 1;
+      const rePresented: DurableAdmissionRequest = {
+        ...request,
+        timestamp: base + DURABLE_NONCE_WINDOW + 1,
+      };
+      await useOutcome(admission, rePresented, (outcome) => {
+        expectAccepted(r, "NA-3", t, outcome, base + DURABLE_NONCE_WINDOW + 1);
       });
     });
   });
 
   if (r.shouldRun("NA-4")) await runClause(r, "NA-4", async () => {
-    time.now = BASE; // scenario clock isolation
+    time.now = base; // scenario clock isolation
     await withDurable(f, mutableClock, async (admission) => {
-      const request = durableRequest(4000, BASE);
+      const request = durableRequest(4000, base);
       await useOutcome(admission, request, (outcome) => {
-        expectAccepted(r, "NA-4", t, outcome, BASE);
+        expectAccepted(r, "NA-4", t, outcome, base);
       });
       // A replay must not extend retention.
-      time.now = BASE + 5;
+      time.now = base + 5;
       await useOutcome(admission, request, (outcome) => {
         expectReplayRefusal(r, "NA-4", t, outcome);
       });
@@ -241,9 +298,9 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
       // commits instead of refusing as a replay. ONLY a 401 replayed_nonce
       // is evidence of extended retention; any other refusal is reported
       // with its own reason so the NA-4 mutant mapping stays exact.
-      time.now = BASE + DURABLE_NONCE_WINDOW + 1;
+      time.now = base + DURABLE_NONCE_WINDOW + 1;
       const rePresented: DurableAdmissionRequest = {
-        ...durableRequest(4004, BASE + 1),
+        ...durableRequest(4004, base + 1),
         kid: request.kid,
         nonce: request.nonce,
       };
@@ -258,18 +315,18 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
   });
 
   if (r.shouldRun("NA-5")) await runClause(r, "NA-5", async () => {
-    time.now = BASE; // scenario clock isolation
+    time.now = base; // scenario clock isolation
     await withDurable(f, mutableClock, async (admission) => {
       const shared = kitB64(5001, 16);
       const requestA: DurableAdmissionRequest = {
         kid: kitB64(5000, 32), nonce: shared, signature: kitB64(5003, 64),
         signingBytes: "mcp-jack conformance kit signing bytes 5003",
-        timestamp: BASE, window: DURABLE_NONCE_WINDOW, caller: undefined,
+        timestamp: base, window: DURABLE_NONCE_WINDOW, caller: undefined,
       };
       const requestB: DurableAdmissionRequest = {
         kid: kitB64(5002, 32), nonce: shared, signature: kitB64(5005, 64),
         signingBytes: "mcp-jack conformance kit signing bytes 5005",
-        timestamp: BASE, window: DURABLE_NONCE_WINDOW, caller: undefined,
+        timestamp: base, window: DURABLE_NONCE_WINDOW, caller: undefined,
       };
       await useOutcome(admission, requestA, (outcome) => {
         expectAccepted(r, "NA-5", t, outcome);
@@ -278,7 +335,7 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
         if (outcome.accepted) return;
         r.fail("NA-5", `same nonce under a second kid collided: ${outcome.httpStatus} ${outcome.code}; kids are scoped independently`);
       });
-      time.now = BASE + 5;
+      time.now = base + 5;
       await useOutcome(admission, requestA, (outcome) => {
         expectReplayRefusal(r, "NA-5", t, outcome);
       });
@@ -296,9 +353,9 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
   }
 
   if (r.shouldRun("NA-7")) await runClause(r, "NA-7", async () => {
-    time.now = BASE; // scenario clock isolation
+    time.now = base; // scenario clock isolation
     await withDurable(f, mutableClock, async (admission) => {
-      const request = durableRequest(7000, BASE);
+      const request = durableRequest(7000, base);
       await useOutcome(admission, request, (outcome) => {
         expectAccepted(r, "NA-7", t, outcome);
       });
@@ -307,7 +364,7 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
         signature: kitB64(7005, 64),
         signingBytes: "mcp-jack conformance kit signing bytes 7005",
       };
-      time.now = BASE + 5;
+      time.now = base + 5;
       await useOutcome(admission, otherIdentity, (outcome) => {
         if (outcome.accepted) {
           r.fail("NA-7", "a second request identity colliding on the same (kid, nonce) also reserved");
@@ -317,36 +374,73 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
   });
 
   if (r.shouldRun("NA-10")) await runClause(r, "NA-10", async () => {
-    time.now = BASE; // scenario clock isolation
+    time.now = base; // scenario clock isolation
     await withDurable(f, mutableClock, async (admission) => {
-      const request = durableRequest(10000, BASE);
-      await useOutcome(admission, request, (outcome) => {
+      const first = durableRequest(10000, base);
+      await useOutcome(admission, first, (outcome) => {
         expectAccepted(r, "NA-10", t, outcome);
       });
-      // Strictly inside the retention interval the committed reservation must
-      // still be a replay: a live reservation is never evicted.
-      time.now = BASE + 10;
-      await useOutcome(admission, request, (outcome) => {
-        expectReplayRefusal(r, "NA-10", t, outcome);
+      // Later LIVE reservations are interleaved at strictly monotone times
+      // after the first commit (their timestamps equal their nows, so each
+      // request is inside its own window when reserved).
+      time.now = base + 3;
+      const second = durableRequest(10020, base + 3);
+      await useOutcome(admission, second, (outcome) => {
+        expectAccepted(r, "NA-10", t, outcome);
       });
+      time.now = base + 6;
+      const third = durableRequest(10040, base + 6);
+      await useOutcome(admission, third, (outcome) => {
+        expectAccepted(r, "NA-10", t, outcome);
+      });
+      // At ONE monotone point still inside EVERY pair's window, EVERY
+      // original pair (first, second and the later interleaved ones) must
+      // still replay-refuse: a live reservation is never evicted — including
+      // reservations committed after the first one. A single-pair probe
+      // never observes loss among the later interleaved entries.
+      time.now = base + 10;
+      for (const request of [first, second, third]) {
+        await useOutcome(admission, request, (outcome) => {
+          expectReplayRefusal(r, "NA-10", t, outcome);
+        });
+      }
     });
   });
 
   if (r.shouldRun("NA-11")) await runClause(r, "NA-11", async () => {
-    time.now = BASE; // scenario clock isolation
+    time.now = base; // scenario clock isolation; FRESH durable identity via withDurable
     await withDurable(f, mutableClock, async (admission) => {
-      await useOutcome(admission, durableRequest(11000, BASE), (outcome) => {
-        expectAccepted(r, "NA-11", t, outcome, BASE);
+      // Forward half: the caller-supplied sample drives the commit.
+      const request = durableRequest(11000, base);
+      await useOutcome(admission, request, (outcome) => {
+        expectAccepted(r, "NA-11", t, outcome, base);
       });
-      // A backwards caller-supplied sample must be honored: the store never
-      // reads any other clock.
-      time.now = BASE - 1;
-      await useOutcome(admission, durableRequest(11004, BASE - 1), (outcome) => {
+      // Backward-sample half: the SAME original pair/request is re-presented
+      // with ONLY the injected NOW decreased (Timestamp untouched). The
+      // durable backend's monotone persisted high-water REJECTS a backward
+      // sample with 503 clock_unsafe (store.ts sample(): now < highWater ⇒
+      // clock_unsafe) rather than clamping it; acceptance here would mean a
+      // clock regression was silently absorbed. The Go volatile clamp oracle
+      // does NOT apply: TypeScript has NO volatile plugin lane (NonceStore is
+      // a concrete reference class; design gap G-1).
+      if (base <= 0) {
+        // At a zero clock base no NONNEGATIVE lower sample exists, so the
+        // re-presentation cannot be built; half-skipped with a stable reason
+        // (NA-11 stays executed via its forward half), never claimed.
+        r.skip("NA-11", "skipped (no nonnegative lower clock sample exists at clock base 0; the backwards-sample half needs a positive base)");
+        return;
+      }
+      time.now = base - 1;
+      await useOutcome(admission, request, (outcome) => {
         if (outcome.accepted) {
           r.fail("NA-11", "backwards caller sample was ignored (accepted); decisions must use the injected clock only");
-        } else {
-          t.equal(outcome.httpStatus, 503, "NA-11: backwards-sample refusal HTTP status");
-          t.equal(outcome.code, "clock_unsafe", "NA-11: backwards-sample refusal code; want 503 clock_unsafe");
+        } else if (outcome.httpStatus !== 503 || outcome.code !== "clock_unsafe") {
+          // A single explicit reporter diagnostic (never an assert-callback
+          // throw): a refusal that is not 503 clock_unsafe — e.g. a mutant
+          // answering 401 — must land in the harness's failMessages as
+          // EXACTLY ONE pinned-reason diagnostic, not as an uncounted
+          // assertion error.
+          r.fail("NA-11", `backwards-sample refusal HTTP status = ${outcome.httpStatus} ${outcome.code}; want 503 clock_unsafe`);
         }
       });
     });
@@ -357,7 +451,7 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
       r.skip("NA-8", "volatile (no durable reopen hook supplied)");
     } else {
       await runClause(r, "NA-8", async () => {
-        time.now = BASE; // scenario clock isolation: reopen fixture initializes its store at BASE
+        time.now = base; // scenario clock isolation: reopen fixture initializes its store at base
         const fixture = f.newReopenableDurableAdmission!(mutableClock);
         // Malformed initial fixture: dispose if callable, then skip-abort so
         // NA-8 is never recorded executed.
@@ -365,11 +459,11 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
           await disposeIfCallable(fixture);
           r.skipClause("NA-8", "incomplete durable reopen capability supplied (malformed fixture)");
         }
-        const request = durableRequest(8000, BASE);
+        const request = durableRequest(8000, base);
         let fixtureClosed = false;
         try {
           await useOutcome(fixture, request, (outcome) => {
-            expectAccepted(r, "NA-8", t, outcome, BASE);
+            expectAccepted(r, "NA-8", t, outcome, base);
           });
           // ONE strict close is the required reopen transition: on failure
           // NA-8 fails and reopen never runs; the finalizer retries once.
@@ -388,7 +482,7 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
           }
           const reopened = reopenedUnknown as ReopenableInstance<DurableAdmissionInstance>;
           try {
-            time.now = BASE + 5;
+            time.now = base + 5;
             await useOutcome(reopened, request, (outcome) => {
               expectReplayRefusal(r, "NA-8", t, outcome);
             });
@@ -409,7 +503,10 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
       r.skip("NA-9", "volatile (no durable reopen hook supplied)");
     } else {
       await runClause(r, "NA-9", async () => {
-        time.now = BASE; // scenario clock isolation: fixture init AND reopen both sample BASE (the stored high-water)
+        time.now = base; // scenario clock isolation
+        // (a) Replay persistence + optional no-new-write half on its OWN
+        // identity with an ordinary reopen and (if present) the write
+        // observer. This identity is never reopenAt'd.
         const fixture = f.newReopenableDurableAdmission!(mutableClock);
         // Malformed initial fixture: dispose if callable, then skip-abort so
         // NA-9 is never recorded executed.
@@ -417,12 +514,11 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
           await disposeIfCallable(fixture);
           r.skipClause("NA-9", "incomplete durable reopen capability supplied (malformed fixture)");
         }
-        const request = durableRequest(9000, BASE);
+        const request = durableRequest(9000, base);
         let fixtureClosed = false;
-        let reopenedDisposed = false;
         try {
           await useOutcome(fixture, request, (outcome) => {
-            expectAccepted(r, "NA-9", t, outcome, BASE);
+            expectAccepted(r, "NA-9", t, outcome, base);
           });
           // ONE strict close is the regular reopen transition: on failure
           // NA-9 fails and reopen never runs; the finalizer retries once.
@@ -433,23 +529,18 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
             r.fail("NA-9", `close before reopen failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`);
           }
           const reopenedUnknown: unknown = await fixture.reopen();
-          // Validate the returned value fully BEFORE the replay half (this
-          // malformed case precedes replay, so skip-abort is correct); a
+          // Validate the returned value fully BEFORE the replay half; a
           // malformed return is disposed-if-callable and aborts as skipped.
           if (!isUsableDurableReopenable(reopenedUnknown)) {
             await disposeIfCallable(reopenedUnknown);
             r.skipClause("NA-9", "skipped (reopen returned a malformed fixture)");
           }
           const reopened = reopenedUnknown as ReopenableInstance<DurableAdmissionInstance>;
-          // OWNERSHIP: `reopened` stays live (and is cleaned up retry-once in
-          // the outer finally on EVERY exit path) until a STRICT dispose
-          // succeeds; only then is the handle marked disposed and reopenAt
-          // invoked.
           try {
             const writeObserver = observerOf(reopened);
             const writesBefore = writeObserver === undefined ? 0 : writeObserver();
-            // (a) Replay persistence: the same pair re-presented at exactly
-            // the stored clock high-water is still a replay. The optional
+            // Replay persistence: the same pair re-presented at exactly the
+            // stored clock high-water is still a replay. The optional
             // no-new-write delta is measured ONLY around this admission.
             await useOutcome(reopened, request, (outcome) => {
               expectReplayRefusal(r, "NA-9", t, outcome);
@@ -464,82 +555,99 @@ export async function runNonceDurable(f: Factory, t: ConformanceAssert, opts: Ru
                 r.fail("NA-9", `re-admission after reopen wrote ${delta} times; want no new write`);
               }
             }
-            // ONE strict close is the reopenAt transition: a failed close
-            // must never be misreported as the persistence oracle's outcome;
-            // it fails NA-9 and reopenAt never runs (the outer finally
-            // retries cleanup).
-            try {
-              await reopened.dispose();
-              reopenedDisposed = true;
-            } catch (closeError) {
-              r.fail("NA-9", `close before reopen-at failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`);
-            }
-            // (b) Startup-sample fail-closed half (Go §11.1 parity): reopen
-            // the SAME identity with a startup clock sample BELOW the
-            // persisted high-water (BASE-1 < BASE) — the store must refuse to
-            // start with 503 clock_unsafe (DurableNonceStore.open →
-            // startupClock samples the injected now; a sample below the
-            // persisted high-water latches unsafe, commits the latch and
-            // throws 503 clock_unsafe, store.ts:264-314). A reset high-water
-            // would let the store start, which this oracle rejects. Called on
-            // the CURRENT reopened handle AFTER its strict close; optional
-            // (absent/malformed ⇒ this half skipped with a stable reason,
-            // replay half stays executed).
-            time.now = BASE - 1;
-            const reopenAt = (reopened as { reopenAt?: unknown }).reopenAt;
-            if (typeof reopenAt !== "function") {
-              // The replay handle is already strictly disposed (flag above):
-              // no cleanup needed for this exit.
-              r.skip("NA-9", "skipped (no reopen-at capability; startup-sample fail-closed oracle not checkable)");
-              return;
-            }
-            let attempted: unknown;
-            try {
-              attempted = await (reopenAt as (n: number) => Promise<unknown>).call(reopened, BASE - 1);
-            } catch (error) {
-              // Own KitFailure (from r.fail/assert inside reopenAt
-              // implementations or earlier in this clause) must NEVER be
-              // swallowed by the rejection interpreter below.
-              if (error instanceof KitFailure) throw error;
-              // ONLY an unambiguous structured 503 clock_unsafe counts as the
-              // expected fail-closed startup (the SDK open failure path
-              // fences AND closes the owner internally, so no handle leaks
-              // here); owner-close/recovery failures do not count.
-              const status = (error as { httpStatus?: unknown }).httpStatus;
-              const code = (error as { code?: unknown }).code;
-              if (status !== 503 || code !== "clock_unsafe") {
-                r.fail("NA-9", `reopen at a startup sample below the persisted high-water failed with ${error instanceof Error ? error.message : String(error)}; want fail-closed 503 clock_unsafe`);
-              }
-              return; // fail-closed confirmed; the clause passes (replay half executed above)
-            }
-            // Validate the resolved value fully; a malformed result proves
-            // nothing either way — skip ONLY this half (replay stays
-            // executed), disposing the malformed object if possible.
-            const attemptedRecord = attempted as Record<string, unknown> | undefined | null;
-            if (
-              typeof attemptedRecord !== "object" || attemptedRecord === null ||
-              typeof attemptedRecord.reserveForVerify !== "function" ||
-              typeof attemptedRecord.dispose !== "function" ||
-              typeof attemptedRecord.reopen !== "function"
-            ) {
-              await disposeIfCallable(attempted);
-              r.skip("NA-9", "skipped (reopen-at returned a malformed fixture)");
-              return;
-            }
-            // A resolved reopenAt means the store STARTED below its persisted
-            // high-water: the high-water was not preserved. Dispose the live
-            // handle BEFORE failing so the diagnostic is the last effect
-            // (close-failure reasons above stay distinct).
-            await disposeQuietly(attempted as ReopenableInstance<DurableAdmissionInstance>);
-            r.fail("NA-9", "reopen at a startup sample below the persisted high-water did not fail closed; the stored high-water was not preserved");
           } finally {
-            if (!reopenedDisposed) {
-              await disposeQuietly(reopened); // retry-once cleanup on EVERY exit path
-            }
+            await disposeQuietly(reopened); // ordinary cleanup on EVERY exit path
           }
         } finally {
           if (!fixtureClosed) {
             await disposeQuietly(fixture); // retry-once cleanup on every exit path
+          }
+        }
+        // (b) Lowered-startup-sample fail-closed half on a SEPARATE dedicated
+        // fresh identity (design section 11.1 parity): at the base clock
+        // reserve with Timestamp = Now = base+10 (strictly above the base
+        // startup sample), strictly close, then call reopenAt(base+5) DIRECTLY
+        // on that same just-closed backing identity — NO ordinary reopen on
+        // this identity. The persisted ADVANCE (base → base+10) must be
+        // preserved: a startup sample of base+5 is below it, so the store must
+        // refuse to start with 503 clock_unsafe (DurableNonceStore.open →
+        // startupClock samples the injected now; store.ts:264-314). A reset or
+        // lost advance would let the store start, which this oracle rejects.
+        // Optional capability (absent/malformed ⇒ this half skipped with a
+        // stable reason, the replay half stays executed).
+        time.now = base;
+        const fixtureB = f.newReopenableDurableAdmission!(mutableClock);
+        if (!isUsableDurableReopenable(fixtureB)) {
+          await disposeIfCallable(fixtureB);
+          r.skip("NA-9", "skipped (startup-sample identity: incomplete durable reopen capability supplied)");
+          return;
+        }
+        const lateRequest = durableRequest(9050, base + 10);
+        let fixtureBClosed = false;
+        try {
+          time.now = base + 10;
+          await useOutcome(fixtureB, lateRequest, (outcome) => {
+            expectAccepted(r, "NA-9", t, outcome, base + 10);
+          });
+          // ONE strict close is the reopenAt transition: a failed close must
+          // never be misreported as the persistence oracle's outcome; it fails
+          // NA-9 and reopenAt never runs (the finalizer retries cleanup).
+          try {
+            await fixtureB.dispose();
+            fixtureBClosed = true;
+          } catch (closeError) {
+            r.fail("NA-9", `close before reopen-at failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`);
+          }
+          const reopenAt = (fixtureB as { reopenAt?: unknown }).reopenAt;
+          if (typeof reopenAt !== "function") {
+            // The identity is already strictly disposed (flag above): no
+            // cleanup needed for this exit.
+            r.skip("NA-9", "skipped (no reopen-at capability; startup-sample fail-closed oracle not checkable)");
+            return;
+          }
+          time.now = base + 5; // monotone point strictly between base and the base+10 advance
+          let attempted: unknown;
+          try {
+            attempted = await (reopenAt as (n: number) => Promise<unknown>).call(fixtureB, base + 5);
+          } catch (error) {
+            // Own KitFailure (from r.fail/assert inside reopenAt
+            // implementations or earlier in this clause) must NEVER be
+            // swallowed by the rejection interpreter below.
+            if (error instanceof KitFailure) throw error;
+            // ONLY an unambiguous structured 503 clock_unsafe counts as the
+            // expected fail-closed startup (the SDK open failure path fences
+            // AND closes the owner internally, so no handle leaks here);
+            // owner-close/recovery failures do not count.
+            const status = (error as { httpStatus?: unknown }).httpStatus;
+            const code = (error as { code?: unknown }).code;
+            if (status !== 503 || code !== "clock_unsafe") {
+              r.fail("NA-9", `direct reopen-at at a startup sample below the persisted high-water failed with ${error instanceof Error ? error.message : String(error)}; want fail-closed 503 clock_unsafe`);
+            }
+            return; // fail-closed confirmed; the clause passes (both halves ran)
+          }
+          // Validate the resolved value fully; a malformed result proves
+          // nothing either way — skip ONLY this half (replay stays executed),
+          // disposing the malformed object if possible.
+          const attemptedRecord = attempted as Record<string, unknown> | undefined | null;
+          if (
+            typeof attemptedRecord !== "object" || attemptedRecord === null ||
+            typeof attemptedRecord.reserveForVerify !== "function" ||
+            typeof attemptedRecord.dispose !== "function" ||
+            typeof attemptedRecord.reopen !== "function"
+          ) {
+            await disposeIfCallable(attempted);
+            r.skip("NA-9", "skipped (reopen-at returned a malformed fixture)");
+            return;
+          }
+          // A resolved reopenAt means the store STARTED at a sample below the
+          // persisted advance: the advanced high-water was not preserved.
+          // Dispose the live handle BEFORE failing so the diagnostic is the
+          // last effect (close-failure reasons above stay distinct).
+          await disposeQuietly(attempted as ReopenableInstance<DurableAdmissionInstance>);
+          r.fail("NA-9", "direct reopen-at below the persisted high-water did not fail closed; the advanced high-water was not preserved");
+        } finally {
+          if (!fixtureBClosed) {
+            await disposeQuietly(fixtureB); // retry-once cleanup on EVERY exit path
           }
         }
       });

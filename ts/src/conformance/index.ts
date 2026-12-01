@@ -14,7 +14,11 @@ import type { StateStore, DurableAdmission } from "../index.js";
 import { KIT_CONTRACT_VERSION } from "./clauses.js";
 
 export { runStateStore } from "./state.js";
-export { runNonceDurable, DURABLE_NONCE_WINDOW, DURABLE_NONCE_DEPLOYMENT_ID } from "./nonce.js";
+export {
+  runNonceDurable,
+  DURABLE_NONCE_WINDOW,
+  DURABLE_NONCE_DEPLOYMENT_ID,
+} from "./nonce.js";
 export { KIT_CONTRACT_VERSION } from "./clauses.js";
 
 /** The kit clause contract version every run reports (design section 7). */
@@ -70,6 +74,16 @@ export type ReopenableInstance<S extends object> = S & {
  * clock.
  */
 export interface Factory {
+  /**
+   * OPTIONAL, source-compatible TEST clock input: the deterministic clock
+   * BASE for `runNonceDurable` only (default: the kit's fixed BASE = 1000);
+   * `runStateStore` runs on its own zero-state clock and ignores it. Only a
+   * documented reference fixture (e.g. a zero-clock durable run) supplies
+   * it; it moves the durable lane's base, it never weakens any oracle. Scenario
+   * times stay `base + offset`; at base 0 the NA-11 backwards-sample half
+   * is half-skipped (no nonnegative lower sample exists).
+   */
+  initialNow?(): number;
   /** A fresh, empty StateStore instance; called once per clause. */
   newStateStore(clock: () => number): StateStoreInstance;
   /** Reopen hook for the state-store lane; omitting it opts SS-10 out as `skipped (volatile)`. */
