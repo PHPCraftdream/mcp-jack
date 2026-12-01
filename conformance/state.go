@@ -293,7 +293,7 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		// The exact set of n unique generated keys, sorted, no duplicates or
 		// missing IDs.
 		got := keysOf(view)
-		seen := kidsOf(view)
+		seen := kidsOf(view.Keys)
 		for i := 0; i < n; i++ {
 			kid := fmt.Sprintf("ss8-kid-%d", i)
 			if !seen[kid] {
