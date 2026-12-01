@@ -684,10 +684,10 @@ Verified closed (one-line probe summary):
 15. Lifecycle, nil `Reopen`: a nil `Reopen` is not an error; `hookless` (`conformance/kit.go:247-253`) opens a plain session, the clause skip-reports, and the session still owns the supplied handle's cleanup close.
 16. Lifecycle, failed `Close`: a failed `Close` is intentionally retried once at cleanup per the lifecycle contract (owner-releases-ownership, retry at teardown); the successful-close path closes exactly once. This is distinct from duplicate close of two independently owned handles, which the kit never performs.
 
-TypeScript verified closed (one-line probe summary; probes in `ts/src/conformance/nonce.ts` / `ts/src/conformance/state.ts`, test-only mutants in `ts/test/conformance/kit/mutants.ts`):
+TypeScript strengthened probes (one-line summary; probes in `ts/src/conformance/nonce.ts` / `ts/src/conformance/state.ts`, test-only mutants in `ts/test/conformance/kit/mutants.ts`):
 
-1. SS-5: exact committed key set with no omissions/duplicates on the returned store view (the exact comparison runs on the view, not inside the key callback) (`SS-5-dup-view` duplicate-view mutant).
-2. SS-9: full metadata-bearing key/invite callback view (`SS-9-metadata` metadata-stripping mutant).
+1. SS-5: three keys in ONE edit in an unsorted insertion order; each key is read back by `lookup` (kid and name) and the view must be the exact sorted set with no omissions or duplicates (`SS-5-dup-view` duplicate-view mutant).
+2. SS-9: full metadata-bearing key/invite callback view, compared field by field regardless of property order against arrays sorted by `kid` (`SS-9-metadata` metadata-stripping mutant).
 3. SS-10: reopen generation serves the same records with metadata intact (`SS-10` abandon-fresh-file and `SS-10-metadata-loss` mutants).
 4. SS-12: callback invocation counters pin mutating update callbacks (the TS probe is deliberately sequential; no concurrency claim) (`SS-12-mutating` repeat-callback mutant).
 5. NA-3 (`nonce.ts:266-280`): past `retainUntil` the ORIGINAL `(kid, nonce)` pair is re-presented by cloning the original request with only `Timestamp` changed (signature, signingBytes, kid, nonce, window, caller unchanged), so only an entry-level re-reservability fault passes.

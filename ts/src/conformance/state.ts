@@ -75,6 +75,14 @@ function putInvite(
   store.update((edit) => edit.putInvite({ inviteId, createdBy, createdAt: 1, expiresAt: 2 }));
 }
 
+/** JSON with sorted property names: record equality must not depend on property order. */
+function stable(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v !== null && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : v);
+}
+
 /** Full logical state comparison for SS-6 (views are already sorted deep copies). */
 function viewJson(store: StateStoreInstance): string {
   return JSON.stringify(store.view());
@@ -157,15 +165,20 @@ export async function runStateStore(f: Factory, t: ConformanceAssert, opts: RunO
         [SS10_KID, "checked"],
         [SS5_EXTRA_KID, "extra"],
       ]);
-      for (const kid of sorted.filter((k) => k !== checked)) {
-        putKey(store, kid, names.get(kid)!);
-      }
-      putKey(store, checked, "checked");
+      // ONE edit carrying all three keys, inserted in a deliberately unsorted
+      // order with the checked key last: a store that loses keys only on a
+      // batched write, or that keeps insertion order in view(), is caught.
+      const insertion = sorted.filter((k) => k !== checked).reverse().concat(checked);
+      store.update((edit) => {
+        for (const kid of insertion) {
+          edit.putKey({ kid, publicKey: encodeBase64URL(publicKeyFor(kid)), name: names.get(kid)! });
+        }
+      });
       // EVERY seeded key must be visible via lookup with its committed name,
       // not just via the view.
       for (const kid of sorted) {
         const entry = store.lookup(kid);
-        if (entry === undefined || entry.name !== names.get(kid)) {
+        if (entry === undefined || entry.kid !== kid || entry.name !== names.get(kid)) {
           r.fail("SS-5", `committed key invisible via lookup: ${kid}`);
         }
       }
@@ -277,14 +290,14 @@ export async function runStateStore(f: Factory, t: ConformanceAssert, opts: RunO
         createdAt: 2,
         expiresAt: 200,
       };
-      const wantPost = JSON.stringify({ keys: [keyA, keyB], invites: [inviteB] });
+      const wantPost = stable({ keys: [keyA, keyB].sort((a, b) => (a.kid < b.kid ? -1 : a.kid > b.kid ? 1 : 0)), invites: [inviteB] });
       let consistent = true;
       let detail = "";
       store.update((edit) => {
         // The callback must observe the committed pre-state VERBATIM (full
         // entries, invites included), never an ID-only or filtered shadow.
-        const pre = JSON.stringify({ keys: edit.keys(), invites: edit.invites() });
-        const wantPre = JSON.stringify({ keys: [keyA], invites: [inviteA] });
+        const pre = stable({ keys: edit.keys(), invites: edit.invites() });
+        const wantPre = stable({ keys: [keyA], invites: [inviteA] });
         if (pre !== wantPre) {
           consistent = false;
           detail = `pre-state metadata mismatch: callback observed ${pre}; want the committed pre-state ${wantPre}`;
@@ -293,7 +306,7 @@ export async function runStateStore(f: Factory, t: ConformanceAssert, opts: RunO
         edit.putKey(keyB);
         edit.putInvite(inviteB);
         edit.removeInvite("conformance-ss9-invite-a");
-        const post = JSON.stringify({ keys: edit.keys(), invites: edit.invites() });
+        const post = stable({ keys: edit.keys(), invites: edit.invites() });
         if (post !== wantPost) {
           consistent = false;
           detail = `callback's own edit not visible inside the callback: observed ${post}; want ${wantPost}`;
@@ -303,7 +316,7 @@ export async function runStateStore(f: Factory, t: ConformanceAssert, opts: RunO
         r.fail("SS-9", `callback edit was ${detail}`);
       }
       // The full committed post-state must match what the callback built.
-      const committed = JSON.stringify({ keys: store.view().keys, invites: store.view().invites });
+      const committed = stable({ keys: store.view().keys, invites: store.view().invites });
       if (committed !== wantPost) {
         r.fail("SS-9", `committed post-state was ${committed}; want ${wantPost}`);
       }
