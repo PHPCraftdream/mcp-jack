@@ -67,10 +67,14 @@ export interface ClauseVerdict {
  * `executed` lists clause IDs that ran and passed, in execution order;
  * `skipped` lists every explicitly skipped ID with its reason (capability
  * opt-outs, N/A declarations, absent reopen hooks). IDs excluded by `only`
- * appear in NEITHER list. Exception: NA-9's replay half may EXECUTE while
- * its optional no-new-write half is skipped for lack of a write observer —
- * in that case NA-9 appears in BOTH `executed` and `skipped` (the skip is
- * the half, never a silent pass).
+ * appear in NEITHER list. Exceptions: NA-9's replay half, NA-11's forward
+ * half and NA-1's first-use half may EXECUTE while an optional/partial half
+ * is skipped for lack of a capability, for lack of any nonnegative lower
+ * sample (NA-11 at clock base 0) or because the receipt envelope is not
+ * observable through the public seam (NA-1, stable reason
+ * `NA1_RECEIPT_ENVELOPE_SKIP_REASON`) — in that case the clause ID appears
+ * in BOTH `executed` and `skipped` (the skip
+ * is the half, never a silent pass).
  */
 export interface RunSummary {
   /** Kit clause contract version (design section 7). */
@@ -79,7 +83,7 @@ export interface RunSummary {
   tier: "core" | "durable";
   /** Clause IDs that ran and passed, in execution order. */
   executed: string[];
-  /** Explicitly skipped clause IDs with reasons (including NA-9's optional half, which may coexist with an executed entry). */
+  /** Explicitly skipped clause IDs with reasons (including NA-1's receipt-envelope, NA-9's/NA-11's optional-half skips, which may coexist with an executed entry). */
   skipped: ClauseVerdict[];
 }
 
@@ -134,7 +138,7 @@ export class Reporter {
     this.executedIds.push(clauseID);
   }
 
-  /** Builds the run summary (tier "core" or "durable"); NA-9 may legitimately appear in both lists. */
+  /** Builds the run summary (tier "core" or "durable"); NA-1/NA-9/NA-11 may legitimately appear in both lists. */
   summary(tier: "core" | "durable"): RunSummary {
     return {
       kitContract: KIT_CONTRACT_VERSION,

@@ -684,6 +684,20 @@ Verified closed (one-line probe summary):
 15. Lifecycle, nil `Reopen`: a nil `Reopen` is not an error; `hookless` (`conformance/kit.go:247-253`) opens a plain session, the clause skip-reports, and the session still owns the supplied handle's cleanup close.
 16. Lifecycle, failed `Close`: a failed `Close` is intentionally retried once at cleanup per the lifecycle contract (owner-releases-ownership, retry at teardown); the successful-close path closes exactly once. This is distinct from duplicate close of two independently owned handles, which the kit never performs.
 
+TypeScript verified closed (one-line probe summary; probes in `ts/src/conformance/nonce.ts` / `ts/src/conformance/state.ts`, test-only mutants in `ts/test/conformance/kit/mutants.ts`):
+
+1. SS-5: exact committed key set with no omissions/duplicates on the returned store view (the exact comparison runs on the view, not inside the key callback) (`SS-5-dup-view` duplicate-view mutant).
+2. SS-9: full metadata-bearing key/invite callback view (`SS-9-metadata` metadata-stripping mutant).
+3. SS-10: reopen generation serves the same records with metadata intact (`SS-10` abandon-fresh-file and `SS-10-metadata-loss` mutants).
+4. SS-12: callback invocation counters pin mutating update callbacks (the TS probe is deliberately sequential; no concurrency claim) (`SS-12-mutating` repeat-callback mutant).
+5. NA-3 (`nonce.ts:266-280`): past `retainUntil` the ORIGINAL `(kid, nonce)` pair is re-presented by cloning the original request with only `Timestamp` changed (signature, signingBytes, kid, nonce, window, caller unchanged), so only an entry-level re-reservability fault passes.
+6. NA-5 (`nonce.ts:317-344`): kid A's original pair is rechecked after kid B commits on the shared nonce — this recheck ALREADY existed in the old TS probe; the targeted `NA-5-lost-A` mutant pins and re-tests that existing check, it is not a newly closed previously missed TS defect.
+7. NA-9 (`nonce.ts:505-660`): the lowered-startup-sample half is a DIRECT path on a fresh dedicated identity — `reserve` at `base+10` (Timestamp = Now), ONE strict close, then `reopenAt(base+5)` with NO ordinary reopen on that identity; the separate first identity keeps the ordinary replay/write-observer half, and NA-8 remains its own fixture. `NA-9-advance-loss` mutant (accepts the lowered reopen) fails.
+8. NA-10 (`nonce.ts:376-408`): later interleaved live reservations (second, third) are re-represented at one in-window point together with the first pair, so loss among interleaved entries is observed (`NA-10-interleaved` mutant).
+9. NA-11 (`nonce.ts:410-446`): durable-only lowered-`now` with `Timestamp` kept is closed — the backward half re-presents the SAME pair with only the injected now decreased and requires 503 `clock_unsafe`. The Go volatile clamp case is NOT APPLICABLE: TypeScript has no volatile plugin lane.
+10. NA-1 observability disposition: the receipt envelope is NOT observable — the public `DurableAdmissionOutcome` exposes no envelope fields, and the envelope half is explicitly skip-reported with a stable reason; no mutant is claimed and none exists.
+11. Fixed clock zero: with an injected clock of 0, NA-8 and NA-9 (including the direct `reopenAt` path) execute, NA-11's forward half runs while its backward half explicitly skip-reports (no nonnegative lower sample); no false failures.
+
 Still open (with reasons):
 
 1. Volatile NA-1 executed-summary accuracy: `conformance/nonce.go:44` calls `checkAndRecord` and still runs `r.pass("NA-1")` when the result is false, while `checkAndRecord` (`conformance/nonce.go:264-270`) reports `CheckAndRecord` errors only via `t.Errorf` and then returns the replay flag. So when an adapter returns `(false, err)`, the clause fails via `t.Errorf` yet the public summary still reports NA-1 as a passed volatile check — the executed summary does not match observed behavior. Remains uncorrected (no code change here); the public summary may still include a failed volatile NA-1.
@@ -693,7 +707,7 @@ Still open (with reasons):
 5. CTS-5, CTS-8, CTS-9 and the remaining skipped CTS halves (guard-unavailable/unsafe precedence halves of CTS-6, remaining halves of CTS-7, `TrustClockCompatible` half of CTS-2): no public seam injects these states.
 6. CTS-2, stored-guard-equality half: the public seam exists (pass a wrong/below-guard clock as the `clock` argument, which trips stored-guard equality identically) and a fixture for it has been drafted, but the fixture is NOT implemented: `conformance/truststate.go:291-301` still skip-reports the half as masked by snapshot validation. Open as fixture-not-implemented, not a missing seam.
 
-TypeScript-only gaps (kit v1.0): NA-9 runs its lowered-sample reopen after an ordinary reopen of the same identity (use a fresh identity as Go does); NA-3 probes a different pair after the window instead of the original pair; NA-10 inserts no interleaved reservation; no `finish()` handle exists when `reserveForVerify` itself throws.
+TypeScript-only gaps (kit v1.0): no `finish()` outcome handle exists when `reserveForVerify` itself throws — the thrown error propagates without a reservable outcome to finish. (The NA-1 receipt envelope is not observable on the public `DurableAdmissionOutcome` and is skip-reported, and the durable-only NA-11 lowered-`now` case is closed with the volatile clamp case N/A — both are applicability/skipped dispositions listed above, not remaining kit defects.)
 
 Rust kit (`rust/src/conformance/`, feature `conformance`):
 
