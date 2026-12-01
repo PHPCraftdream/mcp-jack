@@ -892,11 +892,27 @@ fn factory_panic_is_classified_as_fixture_error() {
             report,
         )
     });
-    single_failure(&results, &summary, "SS-1", "factory panicked");
-    let failed = results
+    // Not single_failure: that helper rejects factory panics by design.
+    let failures: Vec<&CheckResult> = results
         .iter()
-        .find(|r| r.outcome == CheckOutcome::Failed)
-        .unwrap();
+        .filter(|r| r.outcome == CheckOutcome::Failed)
+        .collect();
+    assert_eq!(
+        failures.len(),
+        1,
+        "exactly one clause must fail: {failures:?}"
+    );
+    let failed = failures[0];
+    assert_eq!(failed.clause_id, "SS-1");
+    assert!(
+        failed.detail.contains(super::STAGE_FACTORY),
+        "SS-1: a factory panic must carry the factory marker, got: {}",
+        failed.detail
+    );
+    assert!(
+        !summary.executed.contains(&"SS-1"),
+        "SS-1: a failed clause must not be listed as executed"
+    );
     assert!(
         !failed.detail.contains("checked implementation panicked"),
         "SS-1: a factory panic must not carry the method-panic marker, got: {}",
