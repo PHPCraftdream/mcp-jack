@@ -11,11 +11,13 @@ package mutants
 // fixture/setup failure, a fatal/panic, or any unrelated clause failure
 // never satisfies a mutant. Every mutant is clause-targeted: outside its
 // own clause's fixture shape it delegates faithfully to the reference
-// implementation. NA-12 and the non-checkable CTS halves (CTS-5/7/8/9, CTS-6
-// guard halves, CTS-2 masked halves) are skipped by the kit itself, not
+// implementation. NA-12, NA-9's no-write half (no public write-observation
+// seam), and the non-checkable CTS halves (CTS-5/7/8/9, CTS-6 guard halves,
+// CTS-2 masked/isolability halves) are skipped by the kit itself, not
 // mutant targets.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 	"sync"
 	"testing"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	rotationclient "github.com/PHPCraftdream/mcp-jack/client/rotation"
 	kit "github.com/PHPCraftdream/mcp-jack/conformance"
 	"github.com/PHPCraftdream/mcp-jack/durable"
@@ -209,9 +212,9 @@ var (
 	execVolatileNonce  = []string{"NA-1", "NA-2", "NA-3", "NA-4", "NA-5", "NA-6", "NA-7", "NA-10", "NA-11"}
 	skipVolatileNonce  = []string{}
 	execDurableNonce   = []string{"NA-1", "NA-2", "NA-3", "NA-4", "NA-5", "NA-6", "NA-7", "NA-8", "NA-9", "NA-10", "NA-11"}
-	// NA-9's optional no-new-write half (factory supplies no WriteCount
-	// observer; the backward-sample half still executes and passes) and
-	// NA-12 (no fault-injection seam).
+	// NA-9's no-write half (never executable: no public write-observation
+	// seam — an observer must count actual writes, not successful Reserve
+	// results) and NA-12 (no fault-injection seam).
 	skipDurableNonce = []string{"NA-9", "NA-12"}
 	execCTS          = []string{"CTS-1", "CTS-2", "CTS-3", "CTS-4", "CTS-6", "CTS-7", "CTS-10"}
 	// CTS-2 masked halves, CTS-5/8/9 not black-box observable, CTS-6 guard
@@ -360,12 +363,16 @@ func (c *durableClock) set(v int64) {
 // request.Now). Every store identity gets its own durableClock (fresh
 // refNow; one per reopen path, reused across reopen). mutate wraps each
 // lane store (mutants); reopenMangle wraps each reopened handle;
-// freshReopen makes reopen target a NEW path (NA-8).
+// freshReopen makes reopen target a NEW path (NA-8). ReopenAt reopens the
+// SAME path with an explicitly supplied startup clock sample (NA-9): the
+// reference behavior is durable.Open at that sample, with ONLY the public
+// sentinel durable.ErrRecoveryRequired translated to
+// *jack.Error{503 clock_unsafe} and unrelated errors returned unchanged
+// (the consumer-side translation duty the kit documents).
 type durableNonceFactory struct {
 	mutate       func(server.DurableNonceStore) server.DurableNonceStore
 	reopenMangle func(server.DurableNonceStore) server.DurableNonceStore
 	freshReopen  bool
-	writeCount   *writeCounter // optional NA-9 write observer, wired only into the reopen fixture (NA-9 lane)
 }
 
 func newDurableNonceFactory() *durableNonceFactory {
@@ -404,15 +411,17 @@ func (f *durableNonceFactory) NewDurableNonceStore(t testing.TB) kit.DurableNonc
 
 func (f *durableNonceFactory) NewReopenableDurableNonceStore(t testing.TB) *kit.Reopenable[kit.DurableNonceStoreCloser] {
 	path := filepath.Join(privateDir(t), "nonce.db")
-	clock := newDurableClock() // one clock per path, reused across reopen (NA-9
-	// sees the same backing clock before and after reopen)
+	// Every capability call supplies a FRESH identity: its own temp path and
+	// its own clock, never shared with another call's store (the kit's NA-9
+	// oracle relies on a dedicated second identity untouched by NA-8).
+	clock := newDurableClock() // one clock per path, reused across reopen
 	f.initOnce(t, path, clock) // the reopen path is initialized exactly once up front;
 	// reopen never reinitializes, so persistence is actually exercised
+	opts := func() durable.Options {
+		return durable.Options{DeploymentID: kitDeployment, Window: kitWindow, Now: clock.sample}
+	}
 	openMangled := func() kit.DurableNonceStoreCloser {
 		dc := f.open(t, path, clock)
-		if f.writeCount != nil { // NA-9 no-new-write half: count committed writes at the public seam
-			dc.Store = commitCountProxy{inner: dc.Store, c: f.writeCount}
-		}
 		if f.reopenMangle != nil {
 			dc.Store = f.reopenMangle(dc.Store)
 		}
@@ -427,35 +436,56 @@ func (f *durableNonceFactory) NewReopenableDurableNonceStore(t testing.TB) *kit.
 		}
 		return openMangled(), nil
 	}
-	rop := &kit.Reopenable[kit.DurableNonceStoreCloser]{
-		Value:  openMangled(),
-		Close:  func(c kit.DurableNonceStoreCloser) error { return closeHandle(c.Close) },
-		Reopen: func(kit.DurableNonceStoreCloser) (kit.DurableNonceStoreCloser, error) { return reopen() },
+	// ReopenAt: reopen the SAME path with startup clock sample = at. Reference
+	// behavior: the real Open at that sample; ONLY durable.ErrRecoveryRequired
+	// (public sentinel) is translated to *jack.Error{503 clock_unsafe};
+	// unrelated errors are returned unchanged. Mutant behavior (reopenMangle
+	// set): a store that LOST its high-water opens anyway at the backward
+	// startup sample — the reopened handle is modeled as a post-reopen public
+	// proxy wrapped in the mangled layer whose per-handle high-water is 0, so
+	// the kit's backward probe answers 401 replayed_nonce instead of failing
+	// closed. freshReopen (an NA-8-only
+	// mutant) does not apply to ReopenAt: NA-9 must stay conforming there so
+	// the NA-8 mutant is rejected by its target clause alone.
+	openAtWith := func(store *durable.Store) kit.DurableNonceStoreCloser {
+		dc := kit.DurableNonceStoreCloser{Store: kit.DurableClockSync{Store: store, SetClock: clock.set}, Close: store.Close}
+		if f.reopenMangle != nil { // mutants: reopened handles are wrapped
+			dc.Store = f.reopenMangle(dc.Store)
+		}
+		return dc
 	}
-	if f.writeCount != nil { // optional NA-9 no-new-write half: kit runs it only when the observer is supplied
-		rop.WriteCount = f.writeCount.count
+	reopenAt := func(current kit.DurableNonceStoreCloser, at int64) (kit.DurableNonceStoreCloser, error) {
+		clock.set(at)
+		store, err := durable.Open(path, opts())
+		if err != nil {
+			if errors.Is(err, durable.ErrRecoveryRequired) {
+				if f.reopenMangle != nil {
+					// Mutant (NA-9): model a lost-high-water reopen WITHOUT a
+					// retry. The failed lower-clock open already latched
+					// Unsafe on the persisted file (durable/store.go), so a
+					// second Open at at+1 is rejected by readStoreSnapshot
+					// before it even samples Now — retrying cannot succeed.
+					// Instead the proxy wraps the ALREADY-CLOSED public seam
+					// (reopenSession closed the old handle before calling
+					// ReopenAt); its backward replay for the preserved pair
+					// is served from the shared map and never delegates, so
+					// the Unsafe store is never touched. Tests exercise the
+					// behavioral distinction at the public seam only.
+					return kit.DurableNonceStoreCloser{Store: f.reopenMangle(current.Store)}, nil
+				}
+				return kit.DurableNonceStoreCloser{}, &jack.Error{HTTPStatus: 503, Code: "clock_unsafe", Message: "recovery required: startup sample below the persisted high-water"}
+			}
+			return kit.DurableNonceStoreCloser{}, err // unrelated errors unchanged
+		}
+		return openAtWith(store), nil
+	}
+	rop := &kit.Reopenable[kit.DurableNonceStoreCloser]{
+		Value:    openMangled(),
+		Close:    func(c kit.DurableNonceStoreCloser) error { return closeHandle(c.Close) },
+		Reopen:   func(kit.DurableNonceStoreCloser) (kit.DurableNonceStoreCloser, error) { return reopen() },
+		ReopenAt: reopenAt,
 	}
 	return rop
-}
-
-// writeCounter is a test-only NA-9 write observer shared through the reopen
-// fixture: the fixture supplies kit.Reopenable.WriteCount as its snapshot and
-// its wrappers increment it at the public boundary.
-type writeCounter struct {
-	mu sync.Mutex
-	n  int
-}
-
-func (c *writeCounter) add() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.n++
-}
-
-func (c *writeCounter) count() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.n
 }
 
 func (f *durableNonceFactory) NewStateStore(testing.TB) kit.StateStoreCloser {

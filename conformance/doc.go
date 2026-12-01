@@ -20,7 +20,9 @@
 //   - RunNonceDurable: needs DurableNonceCap (the genuine third-party
 //     server.DurableNonceStore slot). NA-8/NA-9 additionally need the
 //     reopen hook (NewReopenableDurableNonceStore returning non-nil);
-//     NA-9's no-new-write half additionally needs Reopenable.WriteCount.
+//     NA-9's lost-high-water half additionally needs Reopenable.ReopenAt
+//     (a startup-sample-controlled reopen); NA-9's no-write half is never
+//     executable (no public write-observation seam) and is always skipped.
 //   - RunClientTrustState: needs ClientTrustStateCap; CTS-10 additionally
 //     needs the reopen hook.
 //
@@ -45,19 +47,27 @@
 // half executed — workers are released through a channel barrier, which
 // improves contention but does not mathematically prove scheduling overlap;
 // the WithAdmission mutual-exclusion half skipped — it cannot be asserted
-// without elapsed time through this interface), NA-9 (only the optional
-// no-new-write half is skipped, and only without Reopenable.WriteCount),
+// without elapsed time through this interface), NA-9 (the no-write half is
+// ALWAYS skipped — the public interface exposes no write-observation seam;
+// an observer extension must count ACTUAL backend writes, never successful
+// Reserve results — and the lost-high-water half additionally needs
+// Reopenable.ReopenAt, skipped when absent because an ordinary same-base
+// reopen re-derives the high-water from the startup clock sample),
 // CTS-6 (snapshot-mismatch half executed; guard-unavailable/unsafe halves
 // skipped — no guard-clock injection seam), CTS-7 (equal-high-water
 // no-revision half executed: with the Factory.Now() sample unchanged,
 // CheckSnapshotClock must return the pre-call guard tuple exactly — no
 // high-water advance, no revision bump, no unsafe latch — and leave the
-// snapshot untouched; the lower/out-of-range sample and Unsafe-latch halves
-// skipped — no guard-clock injection seam), CTS-2 (revision, desired-clock,
-// fenced-desired, and compatibility precondition halves executed;
-// expected.Revision==MaxOrdinal, fenced-expected, and stored-guard
-// equality/unsafe halves skipped — building those fixtures trips
-// ValidateTrustSnapshot bytes/compatibility checks first), CTS-10 (committed
+// snapshot and stored guard untouched; the lower/out-of-range sample and
+// Unsafe-latch halves skipped — no guard-clock injection seam), CTS-2
+// (next-revision, desired-clock-equality, and fenced-desired precondition
+// halves executed; expected.Revision==MaxOrdinal, fenced-expected, and
+// stored-guard equality/unsafe halves skipped — building those fixtures
+// trips ValidateTrustSnapshot bytes/compatibility checks first; the
+// TrustClockCompatible half is also skipped because it is NOT isolable — a
+// below-guard supplied clock fails the stored-guard-equality precondition
+// identically and both refusals are the same rotation_state_changed),
+// CTS-10 (committed
 // reopen-persistence and continued-CAS halves executed; uncertain-write
 // recovery half skipped — no public fault-injection seam). The skip reason
 // states precisely which half was skipped.
@@ -114,19 +124,29 @@
 //     documented unknown-outcome error cannot be elicited black-box. Fence
 //     makes later Reserves fail with definite refusals; it does not model
 //     an uncertain write. Always skipped ("no fault injection seam").
-//   - NA-9: fully asserted when the factory supplies the reopen hook.
-//     High-water persistence is black-box observable: after reopen the ONLY
-//     operations before the probe are replays of the original NA-8 pair at
-//     the same base sample (no fresh reservation, so the high-water cannot
-//     be legitimately re-initialized), then the kit re-presents the pair
-//     with a backward sample (Timestamp = Now = base-1); a store preserving
-//     its high-water must fail closed with 503 clock_unsafe, a store that
-//     reset it answers replay/fresh instead. That probe may fence/dirty the instance, so it runs last and the run
-//     never relies on that instance's close succeeding. The optional
-//     no-new-write half needs Reopenable.WriteCount; without it that half is
-//     reported skipped with the stable ID NA-9. The factory must wrap an
-//     out-of-band-clock backend in DurableClockSync so supplied samples
-//     drive the store.
+//   - NA-9: a partial clause when the factory supplies the reopen hook.
+//     The no-write half is ALWAYS reported skipped: the public
+//     server.DurableNonceStore interface exposes no write-observation seam,
+//     and counting successful Reserve results is NOT a write observer
+//     (refused calls can still perform backend writes). A consumer MAY keep
+//     an observer extension, but it must count actual backend writes and
+//     the kit never labels a Reserve count one.
+//     High-water persistence is black-box observable ONLY through
+//     Reopenable.ReopenAt (an explicitly supplied startup-sample reopen):
+//     the kit reserves the pair at base on its own store instance, closes,
+//     and reopens the SAME backing identity with startup Now = base-1. A
+//     conforming store reports its public recovery-required failure on
+//     that open (the hook translates the durable.ErrRecoveryRequired-class
+//     refusal to 503 clock_unsafe and passes NA-9); a store that opens
+//     anyway must answer the backward probe (Timestamp = Now = base-1 on
+//     the SAME original pair) with 503 clock_unsafe — a store that lost its
+//     high-water answers replay/fresh instead and fails NA-9. Without
+//     ReopenAt the half is reported skipped with the stable ID NA-9: an
+//     ordinary same-base reopen re-derives the high-water from the startup
+//     sample (the reference durable.Store samples Options.Now at open,
+//     durable/store.go:188-197) and cannot detect a lost one. That probe
+//     may fence/dirty the instance, so it runs last and the run never
+//     relies on that instance's close succeeding.
 //   - CTS-5 (Snapshot fails closed on corrupt/incompatible stored bytes):
 //     corrupt bytes cannot be injected through client rotation's
 //     ClientTrustState interface. Always skipped ("no corrupt-state
@@ -159,9 +179,9 @@
 //   - SS-8 WithAdmission mutual-exclusion half: cannot be asserted without
 //     elapsed time through the public interface; reported skipped with the
 //     stable ID SS-8 while the concurrent-update half executes.
-//   - NA-9 optional no-new-write half: needs Reopenable.WriteCount; without
-//     it that half is reported skipped with the stable ID NA-9 while the
-//     replay/high-water half executes.
+//   - NA-9 no-write half: never executable — no public write-observation
+//     seam; always reported skipped with the stable ID NA-9 while the
+//     lost-high-water half (ReopenAt-gated) executes.
 //
 // Phase-2 lanes (SG, RK, AS) are deliberately absent from this package.
 package conformance

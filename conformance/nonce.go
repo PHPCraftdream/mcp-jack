@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -93,8 +94,16 @@ func RunNonceVolatileReference(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("NA-4", "live pair not detected as replay")
 			return
 		}
+		// The expired pair is re-presented INSIDE the request-window constraints
+		// (|now - ts| <= W) so a conforming store answers with a fresh admission;
+		// an error is only evidence of a retention extension if it is precisely
+		// the replay refusal — any other error is an unexpected NA-4 failure.
 		if replay, err := n.CheckAndRecord("NA-4", "n", retain+1, retain+11); err != nil || replay {
-			r.fail("NA-4", "entry expired at original retainUntil: replay=%v err=%v (retention was extended)", replay, err)
+			if replay {
+				r.fail("NA-4", "entry expired at original retainUntil: still reported replay (retention was extended)")
+			} else {
+				r.fail("NA-4", "unexpected error on the expired pair at now=%d: %v; want a fresh admission (an error alone is not evidence of a retention extension)", retain+1, err)
+			}
 			return
 		}
 		r.pass("NA-4")
@@ -353,9 +362,15 @@ func replayRefused(r *reporter, id string, store server.DurableNonceStore, req s
 // absent, EVERY durable-lane ID (NA-1..7, NA-10..12 and NA-8/9) is reported
 // skipped and none is passed. With the capability, NA-1..7, NA-10 (never
 // evict a live reservation), NA-11 execute; NA-12 is always skipped (no
-// fault-injection seam); NA-8/9 run only with a non-nil reopen hook; NA-9's
-// no-new-write half additionally needs Reopenable.WriteCount and is reported
-// skipped with the stable ID NA-9 when absent.
+// fault-injection seam). NA-8 and NA-9 share one Reopenable/reopenSession
+// lifecycle; each stable ID is reported exactly once per lane execution:
+// NA-8 runs only with a non-nil reopen hook; NA-9 runs as a partial clause:
+// its no-write half is ALWAYS reported skipped exactly once (the public
+// interface exposes no write-observation seam; the kit never treats a
+// successful-Reserve count as a write observer) and its lost-high-water half
+// additionally needs Reopenable.ReopenAt (an explicit startup-sample reopen)
+// — with no reopen hook, a failed NA-8 setup, or no ReopenAt, NA-9 is
+// skipped exactly once with a combined reason instead of running.
 //
 // All lane times derive from Factory.Now(): one deterministic base sample,
 // with request timestamps and caller-supplied Now samples advancing in a
@@ -458,7 +473,11 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 			lease.Release()
 		}
 		if err != nil {
-			r.fail("NA-4", "pair still live past the original retainUntil (%d %s): retention was extended", httpStatus(err), err.Code)
+			if err.HTTPStatus == 401 && err.Code == jack.CodeReplayedNonce {
+				r.fail("NA-4", "pair still live past the original retainUntil (%d %s): retention was extended", httpStatus(err), err.Code)
+			} else {
+				r.fail("NA-4", "unexpected refusal on the expired pair at now=%d (%d %s); want a fresh admission (an error alone is not evidence of a retention extension)", base+DurableNonceWindow+1, httpStatus(err), err.Code)
+			}
 			return
 		}
 		r.pass("NA-4")
@@ -546,80 +565,111 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 		r.pass("NA-7")
 	}()
 
-	// NA-8/NA-9 need the durable reopen hook. All re-admission times stay
-	// at the monotone base sample so no store clock goes backwards, except
-	// the NA-9 high-water oracle, which deliberately presents a backward
-	// sample (base-1) and expects the store to fail closed.
+	// NA-8: ordinary reopen persistence, on its OWN reopenable identity —
+	// one close/reopen at the same startup sample, then the same-base replay.
+	// NA-8 deliberately does NOT touch NA-9's fixture: an ordinary same-base
+	// reopen re-derives (and persists) the high-water from the startup sample
+	// (durable/store.go:190-197), which would mask a backend that loses its
+	// high-water on restart but re-derives it from the startup Now.
 	func() {
 		rop := capable.NewReopenableDurableNonceStore(t)
 		if rop == nil {
 			r.skip("NA-8", "no reopen hook")
-			r.skip("NA-9", "no reopen hook")
-			return
-		}
-		if base < 1 {
-			r.fail("NA-9", "Factory.Now() sample %d is too small for the backward-sample oracle (need >= 1)", base)
 			return
 		}
 		sess := newReopenSession(t, rop)
+		if base < 1 {
+			r.fail("NA-8", "Factory.Now() sample %d is too small for the reopen clauses (need >= 1)", base)
+			return
+		}
 		store := sess.current().Store
 		req := durableRequest(8000, base, base)
 		if _, ok := reserveOK(r, "NA-8", store, req); !ok {
-			r.skip("NA-9", "NA-8 setup failed")
 			return
 		}
 		reopened, err := sess.reopen()
 		if err != nil {
 			r.fail("NA-8", "%v", err)
-			r.skip("NA-9", "reopen failed")
 			return
 		}
-		// NA-8: the pair committed before close is still a replay within its
-		// retention after reopen. This replay at Now = base does NOT write and
-		// does NOT advance the store's high-water.
 		if replayRefused(r, "NA-8", reopened.Store, sameRequest(req, base)) {
 			r.pass("NA-8")
 		}
+	}()
 
-		// NA-9 oracle: the ONLY operations between reopen and the backward
-		// probe are replays of the ORIGINAL NA-8 pair at the SAME base sample —
-		// no fresh reservation is ever committed, so the high-water cannot be
-		// legitimately re-initialized. A store that preserved its high-water
-		// (>= base) must fail closed with 503 clock_unsafe on the backward
-		// sample (Timestamp = Now = base-1) before any replay lookup; a store
-		// that reset its high-water to 0 accepts the sample and answers replay
-		// (or fresh if the pair was lost). This may fence/dirty the instance;
-		// no further use is made of it and its close error is not relied on.
-		// The factory must wrap an out-of-band-clock backend in
-		// DurableClockSync so this supplied sample actually drives the store.
-		func() {
-			// Optional no-new-write half: measures only a same-base replay of the
-			// original pair (already proven 401 under NA-8; re-asserted here so
-			// the write-count delta is anchored to this exact call).
-			if rop.WriteCount == nil {
-				r.skip("NA-9", "no write observer: optional no-new-write half not asserted")
-			} else {
-				before := rop.WriteCount()
-				if !replayRefused(r, "NA-9", reopened.Store, sameRequest(req, base)) {
-					return // replay oracle failed; the delta would be meaningless
-				}
-				if after := rop.WriteCount(); after != before {
-					r.fail("NA-9", "replay check performed %d new write(s)", after-before)
-					return
-				}
-			}
-			backward := sameRequest(req, base-1)
-			backward.Timestamp = base - 1
-			_, lease, err := reopened.Store.Reserve(backward)
-			if lease != nil {
-				lease.Release()
-			}
-			if err == nil || err.HTTPStatus != 503 || err.Code != "clock_unsafe" {
-				r.fail("NA-9", "backward sample after reopen: got %s; want 503 clock_unsafe (high-water not preserved or not enforced)", refusalText(err))
+	// NA-9: lost-high-water oracle, on a SEPARATE fresh reopenable identity
+	// (each NewReopenableDurableNonceStore call supplies a fresh backing
+	// path/identity — never shared with NA-8's). The original pair is
+	// reserved at base and then the SAME path is closed/reopened DIRECTLY
+	// with startup Now = base-1: no prior ordinary same-base reopen and no
+	// fresh Reserve intervene, so a backend that drops its high-water at
+	// restart and re-derives it from the startup sample cannot mask the
+	// loss. The no-write half is never executable and is reported skipped
+	// exactly once under the stable ID NA-9 (every opt-out path reports NA-9
+	// at most once; this block owns all NA-9 reporting).
+	const noWriteSkip = "no-write half not observable: the public interface exposes no write-observation seam (an observer extension must count actual backend writes, never successful Reserve results)"
+	func() {
+		rop := capable.NewReopenableDurableNonceStore(t)
+		if rop == nil {
+			r.skip("NA-9", "no reopen hook; "+noWriteSkip)
+			return
+		}
+		// Own the handle (and its final close) before any opt-out return.
+		sess := newReopenSession(t, rop)
+		if base < 1 {
+			r.skip("NA-9", "Factory.Now() sample too small for the backward-sample oracle; "+noWriteSkip)
+			return
+		}
+		if rop.ReopenAt == nil {
+			r.skip("NA-9", "no ReopenAt hook: a lost high-water is not assertable without a startup-sample-controlled reopen (same-base reopen re-derives it); "+noWriteSkip)
+			return
+		}
+		// The no-write half is ALWAYS skipped, exactly once, under the
+		// stable ID NA-9; the high-water half runs below.
+		r.skip("NA-9", noWriteSkip)
+		req := durableRequest(8500, base, base)
+		if _, ok := reserveOK(r, "NA-9", sess.current().Store, req); !ok {
+			return
+		}
+		// Reopen the SAME backing identity with startup Now = base-1, one
+		// below the persisted high-water (base). A conforming store reports
+		// its public recovery-required failure on such an open; the hook
+		// translates that to 503 clock_unsafe. If the hook instead opens
+		// successfully, the store claimed its high-water is intact — prove
+		// it: the backward probe (Timestamp = Now = base-1) on the SAME
+		// original pair must fail closed with 503 clock_unsafe before any
+		// replay lookup; a store that lost its high-water accepts the sample
+		// and answers replay (or fresh if the pair was lost). The probe may
+		// fence/dirty the instance; no further use is made of it and its
+		// close error is not relied on. The factory must wrap an
+		// out-of-band-clock backend so the supplied startup sample actually
+		// reaches the store's open (DurableClockSync drives only Reserve).
+		handle, err := sess.reopenAt(base - 1)
+		if err != nil {
+			var cerr *closeError
+			if errors.As(err, &cerr) {
+				r.fail("NA-9", "closing the first handle failed before the reopen: %v", err)
 				return
 			}
-			r.pass("NA-9")
-		}()
+			var jerr *jack.Error
+			if errors.As(err, &jerr) && jerr.HTTPStatus == 503 && jerr.Code == "clock_unsafe" {
+				r.pass("NA-9") // fail-closed recovery-required at open
+				return
+			}
+			r.fail("NA-9", "reopen with startup sample %d failed (%v); want the hook-translated recovery-required refusal or a successful open", base-1, err)
+			return
+		}
+		backward := sameRequest(req, base-1)
+		backward.Timestamp = base - 1
+		_, lease, rerr := handle.Store.Reserve(backward)
+		if lease != nil {
+			lease.Release()
+		}
+		if rerr == nil || rerr.HTTPStatus != 503 || rerr.Code != "clock_unsafe" {
+			r.fail("NA-9", "backward sample (Timestamp=Now=%d) after reopen at the same startup sample: got %s; want 503 clock_unsafe (high-water not preserved or not enforced)", base-1, refusalText(rerr))
+			return
+		}
+		r.pass("NA-9")
 	}()
 
 	// NA-10 (durable half): a live reservation is never evicted. The

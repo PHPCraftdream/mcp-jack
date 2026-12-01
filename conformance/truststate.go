@@ -94,8 +94,10 @@ func newKitAnchors() kitAnchors {
 // RunClientTrustState runs the Go-only ClientTrustState lane. Requires
 // ClientTrustStateCap; absent, every CTS ID is reported skipped and none is
 // passed. Executed: CTS-1..4 (CTS-2 partially: the MaxOrdinal-expected,
-// fenced-expected, and stored-guard equality/unsafe halves are reported
-// skipped with the stable ID CTS-2), CTS-6 (snapshot-mismatch half; the
+// fenced-expected, stored-guard equality/unsafe, and TrustClockCompatible
+// halves are reported skipped with the stable ID CTS-2 — a below-guard
+// clock trips stored-guard equality identically, so compatibility is not
+// isolable), CTS-6 (snapshot-mismatch half; the
 // guard-unavailable/unsafe halves are reported skipped with the stable ID
 // CTS-6), CTS-7 (equal-high-water no-revision half; the lower/out-of-range
 // and Unsafe-latch halves are reported skipped with the stable ID CTS-7),
@@ -255,14 +257,18 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		r.pass("CTS-1")
 	}()
 
-	// CTS-2: CAS precondition checks. The observable preconditions
-	// (next-revision, desired-clock, fenced, compatibility) execute; the
+	// CTS-2: CAS precondition checks. The isolable preconditions
+	// (next-revision, desired-clock equality, fenced-desired) execute. The
 	// remaining halves — expected.Revision at the MaxOrdinal, a fenced
-	// expected, and stored-guard equality/unsafe with a byte-identical
-	// expected — cannot be built without tripping ValidateTrustSnapshot
-	// bytes/compatibility checks first, so they are masked and reported
-	// skipped under the same stable ID.
-	r.skip("CTS-2", "expected.Revision==MaxOrdinal, fenced-expected, and stored-guard equality/unsafe halves are masked by snapshot validation; only the observable precondition halves execute")
+	// expected, and stored-guard equality/unsafe — cannot be built without
+	// tripping ValidateTrustSnapshot bytes/compatibility checks first. The
+	// TrustClockCompatible half is additionally NOT isolable from the
+	// stored-guard check: supplying a below-guard clock also fails the
+	// stored-guard-equality precondition, and both refusals are the same
+	// rotation_state_changed, so the compatibility element cannot be
+	// distinguished and is conservatively reported skipped (never claimed as
+	// tested) under the same stable ID.
+	r.skip("CTS-2", "expected.Revision==MaxOrdinal, fenced-expected, and stored-guard equality/unsafe halves are masked by snapshot validation; the TrustClockCompatible half is not isolable (a below-guard clock fails stored-guard equality identically); only the next-revision, desired-clock-equality, and fenced-desired halves execute")
 	func() {
 		state, expected, guard, ok := open("CTS-2")
 		if !ok {
@@ -296,18 +302,9 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 		if !fxCASRefused(r, "CTS-2", state, expected, fenced, guard, "rotation_state_changed") {
 			return
 		}
-		// TrustClockCompatible(expected, clock) must hold: a clock below the
-		// stored guard clock is refused. desired.Clock is set to the SAME
-		// below-sample so the desired-clock-equality precondition passes and
-		// ONLY the compatibility check can refuse; the baseline high-water is
-		// guarded at 1000, so the subtraction stays valid.
-		below := guard
-		below.HighWater = guard.HighWater - 1
-		belowDesired := desired
-		belowDesired.Clock = below
-		if !fxCASRefused(r, "CTS-2", state, expected, belowDesired, below, "rotation_state_changed") {
-			return
-		}
+		// NOTE: the TrustClockCompatible half is NOT exercised — see the skip
+		// reason above: a below-guard supplied clock also fails the stored-guard
+		// precondition and the two refusals are indistinguishable.
 		r.pass("CTS-2")
 	}()
 
@@ -450,9 +447,13 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("CTS-7", "CheckSnapshotClock returned %+v; want the pre-call guard tuple exactly (high-water advanced, revision bumped, or unsafe latched)", got)
 			return
 		}
-		after, _, err := state.Snapshot()
+		after, guardAfter, err := state.Snapshot()
 		if err != nil {
 			r.fail("CTS-7", "post-call Snapshot failed: %v", err)
+			return
+		}
+		if guardAfter != guard {
+			r.fail("CTS-7", "post-call guard clock %+v; want the pre-call guard tuple exactly (stored guard state changed)", guardAfter)
 			return
 		}
 		if after.Revision != before.Revision || after.Head != before.Head || after.Clock != before.Clock ||

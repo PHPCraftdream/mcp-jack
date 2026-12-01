@@ -36,11 +36,26 @@ type SkipReport func(clauseID, reason string)
 // cleanup still runs, the clause fails. Volatile implementations must NOT
 // supply a hook (nil *Reopenable). Kit-owned struct so func-typed-Close
 // fixtures and ClientTrustState need no Close() method.
+//
+// ReopenAt is an OPTIONAL second reopen hook for the NA-9 lost-high-water
+// oracle: it reopens the SAME backing identity as Reopen, but with an
+// explicitly supplied STARTUP clock sample instead of the instance's own
+// clock state. A backend whose open samples a startup clock and fences a
+// sample below the persisted high-water (the reference durable.Store does,
+// durable/store.go:190-195) must report its public recovery-required failure
+// on such an open; a consumer hook translates that known sentinel to
+// *jack.Error{HTTPStatus: 503, Code: "clock_unsafe"} and returns unrelated
+// errors unchanged. Without ReopenAt, a same-base ordinary reopen re-derives
+// its high-water from the startup sample and can silently re-establish a
+// lost high-water, so the kit reports NA-9's high-water half skipped. There
+// is no write-observation hook: the public interface exposes no write seam
+// and the kit never treats a successful-Reserve count as a write observer
+// (NA-9's no-write half is always reported skipped).
 type Reopenable[T any] struct {
-	Value      T
-	Close      func(T) error      // closes the handle passed as argument; nil = no-op
-	Reopen     func(T) (T, error) // receives the just-closed handle; returns the NEXT handle; closes nothing
-	WriteCount func() int         // optional write observer (NA-9 no-new-write half); nil = that half reported skipped
+	Value    T
+	Close    func(T) error             // closes the handle passed as argument; nil = no-op
+	Reopen   func(T) (T, error)        // receives the just-closed handle; returns the NEXT handle; closes nothing
+	ReopenAt func(T, int64) (T, error) // reopen with an explicit startup clock sample; nil = NA-9 high-water half skipped
 }
 
 // StateStoreCloser couples a store instance with optional explicit cleanup;
@@ -99,7 +114,11 @@ type VolatileNonceCap interface {
 // implementable) plus an OPTIONAL reopen hook. A nil *Reopenable from
 // NewReopenableDurableNonceStore is the explicit reopen opt-out: NA-8/9
 // skipped (persistence clauses); NA-1..7,10,11 still execute (NA-12 is
-// always skipped — see the package documentation). Capability absent
+// always skipped — see the package documentation). NA-9's lost-high-water
+// half additionally needs Reopenable.ReopenAt (an ordinary same-base reopen
+// re-derives the high-water from the startup sample and cannot detect a
+// lost one); NA-9's no-write half is never executable (no public
+// write-observation seam) and is always reported skipped. Capability absent
 // entirely: RunNonceDurable reports every durable-lane ID skipped, never a
 // pass. The durable runner's configured profile (DurableNonceWindow = 30,
 // DurableNonceDeploymentID = "conformance-kit") is normative for Reserve
@@ -215,6 +234,36 @@ func (s *reopenSession[T]) reopen() (T, error) {
 	next, err := s.rop.Reopen(s.cur)
 	if err != nil {
 		return s.cur, fmt.Errorf("reopen: %w", err)
+	}
+	s.cur = next
+	s.curLive = true
+	return s.cur, nil
+}
+
+// closeError marks a failed Close so a runner never mistakes it for the
+// outcome of the reopen itself, even when the error looks like a refusal.
+type closeError struct{ err error }
+
+func (e *closeError) Error() string { return "close: " + e.err.Error() }
+func (e *closeError) Unwrap() error { return e.err }
+
+// reopenAt closes the current handle and adopts the next one reopened with
+// the supplied startup clock sample (ReopenAt). The hook's error is returned
+// UNWRAPPED so a translated recovery-required (*jack.Error 503 clock_unsafe)
+// stays recognizable to the caller; only close failures are wrapped.
+func (s *reopenSession[T]) reopenAt(at int64) (T, error) {
+	if s.rop.ReopenAt == nil {
+		return s.cur, fmt.Errorf("reopenAt: no ReopenAt hook")
+	}
+	if s.rop.Close != nil {
+		if err := s.rop.Close(s.cur); err != nil {
+			return s.cur, &closeError{err}
+		}
+	}
+	s.curLive = false // closed (or closing was delegated); never close twice
+	next, err := s.rop.ReopenAt(s.cur, at)
+	if err != nil {
+		return s.cur, err
 	}
 	s.cur = next
 	s.curLive = true

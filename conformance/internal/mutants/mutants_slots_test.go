@@ -256,14 +256,15 @@ func (w *dWallClock) Fence() { w.inner.Fence() }
 // post-reopen fence for backward samples the model has not accepted yet
 // (not exercised by the lane; included for model completeness).
 //
-// What the NA-9 oracle can and cannot prove through this proxy: it proves
-// the kit rejects a reopened store whose high-water fencing is gone — the
-// backward Timestamp=Now=base-1 sample is accepted and answered
-// 401 replayed_nonce from the preserved records instead of failing closed
-// with 503 clock_unsafe. It cannot prove anything about bolt-level
-// persistence internals: the record-preservation side is emulated from
-// observed commits at the public seam, not read from the backing file (no
-// SDK internals are touched).
+// What the NA-9 oracle can and cannot prove through this proxy: with the
+// factory's ReopenAt mutant (below) the reopen at startup sample base-1 is
+// FABRICATED as successful despite the lost high-water, so the kit falls
+// through to the backward Timestamp=Now=base-1 probe on the original pair;
+// the proxy answers 401 replayed_nonce from the preserved records instead of
+// failing closed with 503 clock_unsafe, and the kit rejects the mutant at
+// NA-9. It cannot prove anything about bolt-level persistence internals:
+// the record-preservation side is emulated from observed commits at the
+// public seam, not read from the backing file (no SDK internals are touched).
 type resetHighWaterProxy struct {
 	inner  server.DurableNonceStore
 	shared *resetShared
@@ -353,7 +354,7 @@ func TestMutantNA6Durable(t *testing.T) {
 	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore {
 		return &dConcurrentBothWin{inner: next, count: map[string]int{}}
 	}
-	durableMutant(t, "NA-6", "want 1/1/0", f)
+	durableMutant(t, "NA-6", "accepted=2 replayed=0 other=0; want 1/1/0", f)
 }
 
 func TestMutantNA7Durable(t *testing.T) {
@@ -377,76 +378,12 @@ func TestMutantNA9Durable(t *testing.T) {
 	durableMutant(t, "NA-9", "want 503 clock_unsafe", f)
 }
 
-// commitCountProxy: NA-9 write observer for the reopen fixture — counts only
-// SUCCESSFUL durable Reserve commits (err == nil) at the public
-// DurableNonceStore seam.
-//
-// Counting limitation: refused Reserve calls may still perform backend write
-// transactions internally (the reference durable.Store opens a bolt tx even
-// to answer a replay lookup). Those transactions are not observable through
-// the public DurableNonceStore interface, so this observer proves "no new
-// committed write", not "no backend transaction at all"; the kit's NA-9
-// no-new-write oracle is asserted at exactly this public-boundary level.
-type commitCountProxy struct {
-	inner server.DurableNonceStore
-	c     *writeCounter
-}
-
-func (w commitCountProxy) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	receipt, lease, err := w.inner.Reserve(req)
-	if err == nil { // committed fresh reserve: a real write at the public boundary
-		w.c.add()
-	}
-	return receipt, lease, err
-}
-func (w commitCountProxy) Fence() { w.inner.Fence() }
-
-// TestReferenceDurableNonceWriteObserver: the reference durable lane with the
-// NA-9 no-new-write half ENABLED — the observer counts committed reserves and
-// the same-base replay writes none, so NA-9 fully executes and the expected
-// skip set drops NA-9 (NA-12 stays skipped: no fault-injection seam).
-func TestReferenceDurableNonceWriteObserver(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.writeCount = &writeCounter{}
-	requireClean(t, runKit(t, "reference-durable-observer", f, kit.RunNonceDurable),
-		"kit.RunNonceDurable (durable reference with NA-9 write observer; NA-9 no-new-write half executes, not skipped)",
-		"nonce-durable", execDurableNonce, []string{"NA-12"})
-}
-
-// replayWritesProxy: NA-9 no-write mutant — the same-base replay of the
-// original NA-8 fixture pair still returns the backend's genuine
-// 401 replayed_nonce (it delegates untouched), but the shared observer counts
-// one write for that call, modeling a replay check that performs a new
-// write. The backend refuses normally, so NA-8 still passes and the kit's
-// NA-9 write half is the detecting clause ("replay check performed 1 new
-// write(s)"). Gated to the NA-8/NA-9 fixture KID so every other lane is
-// unaffected.
-type replayWritesProxy struct {
-	inner server.DurableNonceStore
-	c     *writeCounter
-}
-
-func (w *replayWritesProxy) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	if req.KID == laneKID(8000) { // NA-8/NA-9 fixture pair only
-		w.c.add()
-	}
-	return w.inner.Reserve(req)
-}
-func (w *replayWritesProxy) Fence() { w.inner.Fence() }
-
-// TestMutantNA9NoWriteDurable: the NA-9 no-new-write mutant is rejected
-// specifically by the no-new-write half's stable reason; the replayRefused
-// anchor still passes, so the counted delta is exactly the mutant's one
-// fabricated write.
-func TestMutantNA9NoWriteDurable(t *testing.T) {
-	f := newDurableNonceFactory()
-	c := &writeCounter{}
-	f.writeCount = c
-	f.reopenMangle = func(next server.DurableNonceStore) server.DurableNonceStore {
-		return &replayWritesProxy{inner: next, c: c}
-	}
-	durableMutant(t, "NA-9", "replay check performed 1 new write(s)", f)
-}
+// NA-9 has NO write-observation mutant and the reference lane has NO write
+// observer: the public server.DurableNonceStore interface exposes no write
+// seam, and counting successful Reserve results is not a write observer
+// (refused calls can still write internally). NA-9's no-write half is
+// therefore always kit-reported skipped under the stable ID NA-9; only the
+// lost-high-water half above is mutant-tested.
 
 func TestMutantNA10Durable(t *testing.T) {
 	f := newDurableNonceFactory()
@@ -675,34 +612,46 @@ func TestMutantCTS6(t *testing.T) {
 }
 
 // casEqualSampleRevisionBump: CTS-7 — the equal-high-water no-revision half:
-// CheckSnapshotClock at an unchanged sample bumps the returned guard
-// revision instead of returning the pre-call tuple exactly. To keep every
-// other clause's store faithful, the bump fires only on an instance that
-// served TWO OR MORE Snapshot calls before its CheckSnapshotClock: the
-// CTS-7 clause is the only one with that shape (CTS-6's instance serves
-// exactly one Snapshot before its first CheckSnapshotClock; CTS-1/CTS-4
-// call Snapshot twice but never CheckSnapshotClock; CTS-10's initial handle
-// never CheckSnapshotClocks). CTS-5/8/9 remain kit-reported skips.
+// a CheckSnapshotClock at an unchanged sample mutates the STORED guard
+// state: the returned tuple stays faithful (so the runner's immediate
+// return-value check passes) but every subsequent Snapshot reports a guard
+// tuple with a bumped Revision — modeling real persisted/observable guard
+// drift. To keep every other clause's store faithful, the bump fires only
+// on an instance that served TWO OR MORE Snapshot calls before its
+// CheckSnapshotClock: the CTS-7 clause is the only one with that shape
+// (CTS-6's instance serves exactly one Snapshot before its first
+// CheckSnapshotClock; CTS-1/CTS-4 call Snapshot twice but never
+// CheckSnapshotClock; CTS-10's initial handle never CheckSnapshotClocks).
+// CTS-5/8/9 remain kit-reported skips.
 type casEqualSampleRevisionBump struct {
-	inner rotationclient.ClientTrustState
-	mu    sync.Mutex
-	snaps int
+	inner  rotationclient.ClientTrustState
+	mu     sync.Mutex
+	snaps  int
+	bumped bool
 }
 
 func (w *casEqualSampleRevisionBump) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
 	w.mu.Lock()
 	w.snaps++
 	w.mu.Unlock()
-	return w.inner.Snapshot()
+	snapshot, guard, err := w.inner.Snapshot()
+	w.mu.Lock()
+	bumped := w.bumped
+	w.mu.Unlock()
+	if bumped { // mutant: the guard revision is durably/observably advanced
+		guard.Revision++
+	}
+	return snapshot, guard, err
 }
 func (w *casEqualSampleRevisionBump) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
 	tuple, err := w.inner.CheckSnapshotClock(e)
 	w.mu.Lock()
-	bump := w.snaps >= 2
+	// mutant: the equal-sample check silently advances the STORED guard
+	// revision; the returned tuple itself stays faithful, so the runner
+	// reaches the subsequent Snapshot and fails at the persisted-guard
+	// comparison ("post-call guard clock"), not at the return-value check.
+	w.bumped = w.bumped || (err == nil && w.snaps >= 2)
 	w.mu.Unlock()
-	if err == nil && bump { // mutant: equal-sample guard revision bumped
-		tuple.Revision++
-	}
 	return tuple, err
 }
 func (w *casEqualSampleRevisionBump) RawClock() (int64, error) { return w.inner.RawClock() }
@@ -714,7 +663,7 @@ func TestMutantCTS7(t *testing.T) {
 	f := &trustFactory{mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
 		return &casEqualSampleRevisionBump{inner: next}
 	}}
-	ctsMutant(t, "CTS-7", "want the pre-call guard tuple exactly", f)
+	ctsMutant(t, "CTS-7", "post-call guard clock", f)
 }
 
 // brokenReopenSnapshot: CTS-10 — reopened handle loses guard state
