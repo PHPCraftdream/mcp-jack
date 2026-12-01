@@ -142,12 +142,34 @@ pub(crate) fn na5(
             "NA-5: the admission key is (kid, nonce): the same nonce under a second kid must record fresh".to_owned(),
         );
     }
-    for kid in ["kid-na5-a", "kid-na5-b"] {
-        if admit(&*store, kid, "shared-na5", t(base, 10), t(base, 60))? != NonceDecision::Replay {
-            return Err(format!(
-                "NA-5: {kid} must see its own recorded pair as a replay"
-            ));
-        }
+    // Recheck kid A's ORIGINAL pair after kid B was admitted on the shared
+    // nonce: a store that keyed on the nonce alone would report B's fresh
+    // admission as a replay, so this A recheck is a second, independent
+    // witness that kid scoping holds even once both records coexist.
+    if admit(&*store, "kid-na5-a", "shared-na5", t(base, 10), t(base, 60))? != NonceDecision::Replay
+    {
+        return Err(
+            "NA-5: rechecking kid A's original pair after kid B admitted the shared nonce must be a Replay"
+                .to_owned(),
+        );
+    }
+    if admit(&*store, "kid-na5-b", "shared-na5", t(base, 10), t(base, 60))? != NonceDecision::Replay
+    {
+        return Err("NA-5: kid B must see its own recorded pair as a replay".to_owned());
+    }
+    // Final check: replay kid A's ORIGINAL pair AGAIN, now after kid B's own
+    // replay call has run. This models a real old-blind defect class: a store
+    // that loses OTHER kids' records for the shared nonce as a side effect of
+    // a LIVE REPLAY (not of admission). The old probe ordering (A then B,
+    // then B's replay as the last call) never re-examined A after B's replay,
+    // so record loss triggered by B's replay slipped through; only this
+    // final recheck of A rejects it.
+    if admit(&*store, "kid-na5-a", "shared-na5", t(base, 10), t(base, 60))? != NonceDecision::Replay
+    {
+        return Err(
+            "NA-5: kid A's original pair after kid B's replay must still be a Replay: a live replay of one kid must not destroy other kids' records of the same nonce"
+                .to_owned(),
+        );
     }
     Ok(())
 }
@@ -217,27 +239,47 @@ pub(crate) fn na10(
     factory: &mut dyn FnMut() -> Box<dyn NonceAdmission>,
 ) -> Result<(), String> {
     let store = factory();
-    if admit(&*store, "kid-na10", "nonce-na10", base, t(base, 900))? != NonceDecision::Recorded {
-        return Err("NA-10: setup: the live pair must record fresh".to_owned());
-    }
-    for i in 0..5 {
-        let kid = format!("kid-na10-other-{i}");
-        if admit(&*store, &kid, "nonce-na10", t(base, 50), t(base, 100))? != NonceDecision::Recorded
+    // Five interleaved unique live reservations at strictly increasing `now`
+    // offsets (never absolute clock values, so fixed-clock-zero runs stay
+    // valid), each with its own retention window. The trait half of NA-10
+    // has no purge-count input, so the oracle is behavioral only.
+    const COUNT: i64 = 5;
+    for i in 0..COUNT {
+        let kid = format!("kid-na10-p{i}");
+        let nonce = format!("nonce-na10-p{i}");
+        if admit(
+            &*store,
+            &kid,
+            &nonce,
+            t(base, 10 * i),
+            t(base, 10 * i + 900),
+        )? != NonceDecision::Recorded
         {
-            return Err("NA-10: setup: pressure admission must record fresh".to_owned());
+            return Err("NA-10: setup: every interleaved reservation must record fresh".to_owned());
         }
     }
-    if admit(
-        &*store,
-        "kid-na10",
-        "nonce-na10",
-        t(base, 50),
-        t(base, 1900),
-    )? != NonceDecision::Replay
-    {
-        return Err(
-            "NA-10: no live entry may be evicted: the pair was evicted while retain_until had not passed".to_owned(),
-        );
+    // Recheck EVERY reservation at its own live supplied `now`, not only the
+    // oldest: the evict-later mutant keeps the oldest pair intact and drops
+    // a later interleaved reservation, which only a per-pair recheck sees.
+    for i in 0..COUNT {
+        let kid = format!("kid-na10-p{i}");
+        let nonce = format!("nonce-na10-p{i}");
+        if admit(
+            &*store,
+            &kid,
+            &nonce,
+            t(base, 10 * i),
+            t(base, 10 * i + 900),
+        )? != NonceDecision::Replay
+        {
+            return Err(if i == 0 {
+                "NA-10: no live entry may be evicted: the oldest reservation was judged fresh at a now at which its retention was still live".to_owned()
+            } else {
+                format!(
+                    "NA-10: an interleaved live reservation was dropped while still live: pair {i} was judged fresh at its own live now"
+                )
+            });
+        }
     }
     Ok(())
 }
@@ -249,36 +291,44 @@ pub(crate) fn na11(
     factory: &mut dyn FnMut() -> Box<dyn NonceAdmission>,
 ) -> Result<(), String> {
     let store = factory();
-    if admit(&*store, "kid-na11", "nonce-na11", base, t(base, 60))? != NonceDecision::Recorded {
+    // First pair: created at base+10 with deadline base+40, then sampled at
+    // base+5 (still live).
+    if admit(&*store, "kid-na11", "nonce-na11", t(base, 10), t(base, 40))?
+        != NonceDecision::Recorded
+    {
         return Err("NA-11: setup: first use must record fresh".to_owned());
     }
-    if admit(&*store, "kid-na11", "nonce-na11", t(base, 1), t(base, 100))? != NonceDecision::Replay
-    {
+    if admit(&*store, "kid-na11", "nonce-na11", t(base, 5), t(base, 40))? != NonceDecision::Replay {
         return Err(
             "NA-11: decisions must use the caller-supplied now: the live pair was judged expired"
                 .to_owned(),
         );
     }
+    // Second pair: created at base+5 with deadline base+7 — strictly between
+    // the two samples above — so a store that clamps `now` to the prior
+    // maximum (base+10) judges it expired and reports `Recorded` on the
+    // probe below.
     if admit(
         &*store,
         "kid-na11-b",
         "nonce-na11-b",
-        t(base, 1900),
-        t(base, 1960),
+        t(base, 5),
+        t(base, 7),
     )? != NonceDecision::Recorded
     {
-        return Err("NA-11: setup: second pair must record fresh".to_owned());
+        return Err("NA-11: setup: the second pair must record fresh".to_owned());
     }
     if admit(
         &*store,
         "kid-na11-b",
         "nonce-na11-b",
-        t(base, 1400),
-        t(base, 1460),
+        t(base, 5),
+        t(base, 7),
     )? != NonceDecision::Replay
     {
         return Err(
-            "NA-11: a backwards caller-supplied now must not turn a live pair fresh".to_owned(),
+            "NA-11: a store that clamps the caller-supplied now to a prior maximum judges the second pair expired: the backwards now must still see it live"
+                .to_owned(),
         );
     }
     Ok(())

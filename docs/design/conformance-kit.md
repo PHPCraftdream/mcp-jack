@@ -694,3 +694,27 @@ Still open (with reasons):
 6. CTS-2, stored-guard-equality half: the public seam exists (pass a wrong/below-guard clock as the `clock` argument, which trips stored-guard equality identically) and a fixture for it has been drafted, but the fixture is NOT implemented: `conformance/truststate.go:291-301` still skip-reports the half as masked by snapshot validation. Open as fixture-not-implemented, not a missing seam.
 
 TypeScript-only gaps (kit v1.0): NA-9 runs its lowered-sample reopen after an ordinary reopen of the same identity (use a fresh identity as Go does); NA-3 probes a different pair after the window instead of the original pair; NA-10 inserts no interleaved reservation; no `finish()` handle exists when `reserveForVerify` itself throws.
+
+Rust-specific gaps (kit v1.0, `rust/src/conformance/`, feature `conformance`):
+
+Verified closed (one-line probe summary):
+
+1. SS-5: the exact sorted multikey set is asserted (mutant-specific rejection, including a reversed-view ordering mutant analogous to Go's reversed multi-key view — the old single-key probe could not observe sorting).
+2. SS-8: the exact concurrent update identity set is asserted (mutant-specific rejection).
+3. SS-9: the full metadata-bearing callback view — keys and invites — is compared (mutant-specific rejection).
+4. SS-12: mutating callback invocation counters are asserted (exactly-once half).
+5. SS-10: every persisted record field is rechecked after reopen (with the reopen hook; skipped under its ID without it).
+6. NA-3: the original `(kid, nonce)` pair is rechecked after expiration.
+7. NA-5: kid A's original pair is rechecked after kid B's admission commits.
+8. NA-10: every interleaved live reservation is rechecked (volatile; no eviction).
+9. NA-11: the between-samples deadline is stricter than the shared form (second pair with retention strictly between the two samples).
+10. Fixed zero clock: the reference self-check scenarios are defined at injected bases `0` and `7_000_000_000`.
+
+Not applicable / open in Rust:
+
+1. NA-10 purge-count half: N/A — the `NonceAdmission` trait has no purge.
+2. Durable lane: not implemented — the Rust durable backend is a concrete reference-only type (G-2), so the NA-1 receipt-envelope check, durable no-eviction, NA-8, NA-9 and NA-12 are out of scope / unimplemented.
+3. CTS: N/A — no `ClientTrustState` trait or lane exists in Rust.
+4. SS-3 and SS-7: N/A — by-value return types make aliasing unobservable.
+5. SS-12 reentry half: not observable through the Rust trait (stays unimplemented).
+6. SS-11: retired.
