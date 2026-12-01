@@ -643,6 +643,16 @@ Implemented in `conformance/` (public kit) and `conformance/internal/mutants` (t
 5. `ClientTrustState`: the fixture is a deterministic baseline (`TrustProfile`); CTS-1 uses a valid two-record alternate chain. Executed: CTS-1, CTS-3, CTS-4, CTS-6 (mismatch half), CTS-7 (equal-high-water half), CTS-10 (reopen persistence), CTS-2 (next-revision, desired-clock equality, fenced desired). Skipped under their IDs: CTS-5, CTS-8, CTS-9, the guard halves of CTS-6, the remaining halves of CTS-7, the uncertain-write half of CTS-10, and the `TrustClockCompatible` half of CTS-2. A reviewer found a fixture that isolates the stored-guard-equality half of CTS-2 (pass the wrong guard clock as the `clock` argument); not applied yet. SS-8: the `WithAdmission` mutual-exclusion half is skipped under SS-8.
 6. Self-check: reference runs assert the exact executed and skipped ID sets; a mutant must produce exactly one failure carrying the target clause ID and a pinned reason, so a fixture error cannot count as a rejection. The self-check runs in the SDK CI on Linux, macOS and Windows; durable stores there need a directory owned by the test user with mode 0700 under a 0700 parent (strict Linux profile).
 
+### 11.2 Rust resolutions (#344)
+
+Implemented in `rust/src/conformance/` behind the cargo feature `conformance` (off by default, no new dependency); the mutants and self-checks are test-only (`#[cfg(all(test, feature = "conformance"))]`).
+
+1. Executed: SS-1, SS-2, SS-4, SS-5, SS-6, SS-8, SS-9, SS-12 (exactly-once half only), the optional SS-10 (skipped under its ID without the reopen hook), NA-1..7, NA-10 (no live entry is evicted; `NonceAdmission` has no purge) and NA-11.
+2. Not checkable through the Rust trait: SS-3 and SS-7 (`lookup` and `view` return owned values, so a consumer cannot alias store data) and the no-reentry half of SS-12. SS-11 stays retired.
+3. No durable lane: the Rust durable backend is a concrete type (G-2), so NA-8, NA-9, NA-12 and the durable half of NA-10 are not implemented in Rust.
+4. API: `run_state_store` and `run_nonce_admission` are synchronous functions taking factories, an injected clock and a report callback; every failure detail starts with its clause ID; `RunSummary` carries the kit contract `1.0` and the executed and skipped IDs.
+5. Self-check: reference runs over `MemoryState`, `FileState` (a fresh path per factory call) and `NonceStore`; every implemented clause has a test-only mutant that must be rejected by exactly the targeted clause and reason.
+
 ### 11.4 Known oracle gaps of the Go kit v1.0 (found by the final review, not yet closed)
 
 A pass means these probes found no violation; it does not prove conformance. Each gap is a defective implementation the current probes would still accept. They are closed together for all three SDKs, so clause meaning and IDs stay in parity (a follow-up hardening task after the Rust and TypeScript kits land).
