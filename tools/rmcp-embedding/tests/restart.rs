@@ -41,12 +41,17 @@ struct DataDir(PathBuf);
 
 impl DataDir {
     fn new() -> Self {
+        // Tests run in parallel threads of one process: the clock alone can repeat, a counter cannot.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after the epoch")
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("jack-rmcp-restart-{}-{nanos}", std::process::id()));
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "jack-rmcp-restart-{}-{nanos}-{serial}",
+            std::process::id()
+        ));
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
