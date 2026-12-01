@@ -1,6 +1,6 @@
 # Third-party implementor conformance kit (design)
 
-Status: design draft; nothing here is implemented, run, or measured. It settles the scope and contract for the follow-up tasks #343 (Go), #344 (Rust), #345 (TS), #346 (docs). Every source claim cites repo-relative `file:line` read on 2026-11-30; anything not read is marked UNVERIFIED. Section 11 lists the points that review found still open in the sketches; each SDK task resolves its own points when it compiles the sketch against the real code, and the owner questions in section 10 decide the scope.
+Status: design draft, and this document remains the design source; the Go phase-1 kit package (`conformance/`) and its internal test-only self-check suite are implemented as of #343, and its self-checks run in the SDK CI. The Rust (#344), TypeScript (#345), and docs (#346) kits remain pending. It settles the scope and contract for the follow-up tasks #343 (Go), #344 (Rust), #345 (TS), #346 (docs). Every source claim cites repo-relative `file:line` read on 2026-11-30; anything not read is marked UNVERIFIED. Section 11 lists the points that review found still open in the sketches; each SDK task resolves its own points when it compiles the sketch against the real code, and the owner questions in section 10 decide the scope.
 
 Relationship to `docs/cross-language-conformance.md`: that document audits wire-level protocol behavior (signing bytes, header grammar, verify order, error precedence) proven by shared fixtures and the interop matrix. This kit is a different thing: a black-box test kit that a *third-party implementor of the SDK extension slots* (state stores, nonce admission, signers, response-key providers, audit sinks) runs against their own implementation. It does not duplicate any wire check; clause IDs here are disjoint from wire-fixture case IDs.
 
@@ -631,3 +631,29 @@ The last independent review of this draft found the following points still open 
 2. TypeScript `SS-9`: the sequential scenario checks state after `update` returns, not visibility during the callback; `MemoryState.update` has no re-entrancy guard (`ts/src/server/registry/state.ts:303`), and Go forbids calling back into the store from the callback (`server/internal/state/state.go:154`), so no common observation method exists. Decide the TypeScript form (or restrict `SS-9`) when writing #345.
 3. `AS-3` (recorded event content): Go and Rust `AuditEvent` are fixed SDK types, so a mutant sink cannot add a field to them; decide whether `AS-3` checks only the fields the contract names. `AS-2` (sink failure): the Rust factory must build the same implementation with failure injected; the JSONL sinks return write errors in Go and Rust, the TypeScript one does not catch a throwing `write`.
 4. Lifecycle: the TypeScript runners are declared `void` while `reopen` and `dispose` may be asynchronous; the Rust sketch promises `Drop` but a clean reopen needs an explicit successful `close()`; an admission lease must be released before closing (Go `Close` waits for it, TypeScript `close` refuses with an active lease). `NA-9` (no record written) needs a write observer that the TypeScript seam does not return.
+
+### 11.1 Go resolutions (#343)
+
+Implemented in `conformance/` (public kit) and `conformance/internal/mutants` (test-only self-checks, not importable by consumers).
+
+1. Durable lane: NA-1..7, NA-10 (never-evict half only; the durable interface has no `Purge`), NA-11, and NA-8/9 gated on the reopen hook. NA-12 is always skipped: no public fault-injection seam yields an unknown outcome.
+2. SS-9 in Go: the callback edit equals the committed pre-state plus its own edits. The TypeScript form is decided in #345.
+3. AS clauses: not in Go phase 1.
+4. Lifecycle: the kit owns reopen (`Reopenable[T]` and `reopenSession`); a handle is closed once on success (a failed close is retried once at cleanup) and leases are released before close. NA-9 checks the persisted high-water through the optional `ReopenAt` hook: reserve a pair at `base`, reopen the same backing identity with startup sample `base-1`; a conforming store refuses (the hook maps `durable.ErrRecoveryRequired` to `503 clock_unsafe`) or, if it opens, answers the backward probe with `503 clock_unsafe`. A plain same-base reopen cannot detect a lost high-water because the reference store re-derives it from the startup sample (`durable/store.go:188-197`). A failed `Close` is never accepted as that refusal. The no-write half of NA-9 is never executable (no write-observation seam) and is reported skipped under NA-9; without `ReopenAt` the whole check is skipped.
+5. `ClientTrustState`: the fixture is a deterministic baseline (`TrustProfile`); CTS-1 uses a valid two-record alternate chain. Executed: CTS-1, CTS-3, CTS-4, CTS-6 (mismatch half), CTS-7 (equal-high-water half), CTS-10 (reopen persistence), CTS-2 (next-revision, desired-clock equality, fenced desired). Skipped under their IDs: CTS-5, CTS-8, CTS-9, the guard halves of CTS-6, the remaining halves of CTS-7, the uncertain-write half of CTS-10, and the `TrustClockCompatible` half of CTS-2. A reviewer found a fixture that isolates the stored-guard-equality half of CTS-2 (pass the wrong guard clock as the `clock` argument); not applied yet. SS-8: the `WithAdmission` mutual-exclusion half is skipped under SS-8.
+6. Self-check: reference runs assert the exact executed and skipped ID sets; a mutant must produce exactly one failure carrying the target clause ID and a pinned reason, so a fixture error cannot count as a rejection. The self-check runs in the SDK CI on Linux, macOS and Windows; durable stores there need a directory owned by the test user with mode 0700 under a 0700 parent (strict Linux profile).
+
+### 11.4 Known oracle gaps of the Go kit v1.0 (found by the final review, not yet closed)
+
+A pass means these probes found no violation; it does not prove conformance. Each gap is a defective implementation the current probes would still accept. They are closed together for all three SDKs, so clause meaning and IDs stay in parity (a follow-up hardening task after the Rust and TypeScript kits land).
+
+1. NA-9: the persisted high-water is already on disk before the reserve, so a store that loses later advances still passes.
+2. CTS-10: the guard is never advanced independently of the snapshot and the reopened guard is not compared with the pre-close one.
+3. CTS-1, CTS-6: the stale probes use only an older revision; a revision-only comparison passes. CTS-1 has no same-length non-extending desired snapshot.
+4. CTS-3 counts replies, not commits (the state is not read back). CTS-4 does not compare `Keys` or the clock of the committed snapshot.
+5. NA-11: volatile clamping of a backward sample is not distinguished; the durable probe lowers `Timestamp` and `Now` together.
+6. NA-10: the volatile purge deletion and the inclusive boundary are not established; the durable probe rechecks only the oldest reservation. Durable NA-5 does not recheck kid A after kid B.
+7. NA-1: receipt fields (`Signature`, `RequestHash`, generations) are not validated as the SDK verifier does.
+8. SS-5, SS-8, SS-9, SS-12: multi-key view order, metadata of the callback edit and callback invocation counts are not checked.
+9. A fixed injected clock of 0 makes NA-8 and NA-11 fail instead of skipping.
+10. Two mutants are rejected for a nearby reason: the volatile NA-11 mutant (wrong retention deadline) and the CTS-10 mutant (generic `Snapshot` error).
