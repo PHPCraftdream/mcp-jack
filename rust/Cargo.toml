@@ -15,6 +15,7 @@ name = "mcp_jack"
 
 [features]
 default = []
+conformance = []
 http = ["dep:http", "dep:bytes", "dep:http-body-util", "dep:tower-service", "dep:tower-layer"]
 client-http = ["dep:http", "dep:bytes", "dep:http-body-util", "dep:hyper", "hyper/client", "dep:hyper-util", "dep:tokio", "tokio/rt", "tokio/time", "tokio/io-util", "dep:tokio-rustls", "dep:webpki-roots", "dep:hickory-resolver", "dep:hickory-net", "dep:hickory-proto"]
 

@@ -7,6 +7,8 @@
 
 pub mod auth_header;
 pub mod client;
+#[cfg(feature = "conformance")]
+pub mod conformance;
 pub mod ed25519;
 pub mod encoding;
 pub mod error;
