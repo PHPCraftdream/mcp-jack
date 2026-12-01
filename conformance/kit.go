@@ -158,6 +158,7 @@ type reporter struct {
 	lane     string
 	executed []string
 	skipped  []string
+	failed   map[string]bool
 }
 
 func newReporter(t testing.TB, lane string, onSkip SkipReport) *reporter {
@@ -165,6 +166,9 @@ func newReporter(t testing.TB, lane string, onSkip SkipReport) *reporter {
 }
 
 func (r *reporter) pass(id string) {
+	if r.failed[id] {
+		return
+	}
 	r.executed = append(r.executed, id)
 	r.t.Logf("%s: PASS", id)
 }
@@ -180,6 +184,17 @@ func (r *reporter) skip(id, reason string) {
 // fail records a clause failure; the caller should return after it.
 func (r *reporter) fail(id, format string, args ...any) {
 	r.t.Helper()
+	if r.failed == nil {
+		r.failed = map[string]bool{}
+	}
+	r.failed[id] = true
+	kept := r.executed[:0]
+	for _, e := range r.executed {
+		if e != id {
+			kept = append(kept, e)
+		}
+	}
+	r.executed = kept
 	r.t.Errorf("%s: %s", id, fmt.Sprintf(format, args...))
 }
 
@@ -208,6 +223,19 @@ type reopenSession[T any] struct {
 	rop     *Reopenable[T]
 	cur     T
 	curLive bool
+}
+
+// hookless reports whether the consumer supplied no usable ordinary Reopen
+// hook; a handle it did supply still gets its final close at cleanup.
+func hookless[T any](t testing.TB, rop *Reopenable[T]) bool {
+	if rop == nil {
+		return true
+	}
+	if rop.Reopen == nil {
+		newReopenSession(t, rop)
+		return true
+	}
+	return false
 }
 
 func newReopenSession[T any](t testing.TB, rop *Reopenable[T]) *reopenSession[T] {

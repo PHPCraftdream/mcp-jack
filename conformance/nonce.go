@@ -362,8 +362,8 @@ func replayRefused(r *reporter, id string, store server.DurableNonceStore, req s
 // absent, EVERY durable-lane ID (NA-1..7, NA-10..12 and NA-8/9) is reported
 // skipped and none is passed. With the capability, NA-1..7, NA-10 (never
 // evict a live reservation), NA-11 execute; NA-12 is always skipped (no
-// fault-injection seam). NA-8 and NA-9 share one Reopenable/reopenSession
-// lifecycle; each stable ID is reported exactly once per lane execution:
+// fault-injection seam). NA-8 and NA-9 each take their OWN reopenable
+// identity (the factory is called once per clause); each stable ID is reported exactly once per lane execution:
 // NA-8 runs only with a non-nil reopen hook; NA-9 runs as a partial clause:
 // its no-write half is ALWAYS reported skipped exactly once (the public
 // interface exposes no write-observation seam; the kit never treats a
@@ -573,7 +573,7 @@ func RunNonceDurable(t testing.TB, f Factory, onSkip SkipReport) {
 	// high-water on restart but re-derives it from the startup Now.
 	func() {
 		rop := capable.NewReopenableDurableNonceStore(t)
-		if rop == nil {
+		if hookless(t, rop) {
 			r.skip("NA-8", "no reopen hook")
 			return
 		}

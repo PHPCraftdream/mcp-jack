@@ -321,7 +321,7 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 			return
 		}
 		rop := stateReopenCap.NewReopenableStateStore(t)
-		if rop == nil {
+		if hookless(t, rop) {
 			r.skip("SS-10", "volatile")
 			return
 		}

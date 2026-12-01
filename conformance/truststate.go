@@ -491,7 +491,7 @@ func RunClientTrustState(t testing.TB, f Factory, onSkip SkipReport) {
 	// continues from the reopened snapshot.
 	func() {
 		rop := capable.NewReopenableClientTrustState(t)
-		if rop == nil {
+		if hookless(t, rop) {
 			r.skip("CTS-10", "no reopen hook")
 			return
 		}
