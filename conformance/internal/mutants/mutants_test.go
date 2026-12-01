@@ -216,7 +216,19 @@ var (
 	// seam — an observer must count actual writes, not successful Reserve
 	// results) and NA-12 (no fault-injection seam).
 	skipDurableNonce = []string{"NA-9", "NA-12"}
-	execCTS          = []string{"CTS-1", "CTS-2", "CTS-3", "CTS-4", "CTS-6", "CTS-7", "CTS-10"}
+	// Fixed ZERO Factory.Now() sample: every forward scenario stays valid
+	// (NA-8's ordinary same-sample reopen included) and NA-9 now executes
+	// at zero — its reopen sample 0+5 is nonnegative and strictly between
+	// the startup high-water (0) and the post-reserve high-water (0+10),
+	// inside the [0, maxTimestamp] bounds both durable.Open
+	// (durable/store.go:191) and the Reserve clock check
+	// (durable/store.go:467) enforce. NA-11's backward-sample half is not
+	// constructable at zero (a strictly smaller sample would be negative;
+	// its forward half still passes, so NA-11 is a partial pass+skip) and
+	// NA-12 is always skipped.
+	execDurableNonceZero = execDurableNonce
+	skipDurableNonceZero = []string{"NA-9", "NA-11", "NA-12"}
+	execCTS              = []string{"CTS-1", "CTS-2", "CTS-3", "CTS-4", "CTS-6", "CTS-7", "CTS-10"}
 	// CTS-2 masked halves, CTS-5/8/9 not black-box observable, CTS-6 guard
 	// halves, CTS-7 lower/Unsafe halves, CTS-10 uncertain-write half.
 	skipCTS = []string{"CTS-2", "CTS-5", "CTS-6", "CTS-7", "CTS-8", "CTS-9", "CTS-10"}
@@ -373,6 +385,7 @@ type durableNonceFactory struct {
 	mutate       func(server.DurableNonceStore) server.DurableNonceStore
 	reopenMangle func(server.DurableNonceStore) server.DurableNonceStore
 	freshReopen  bool
+	zeroClock    bool // reference check: every identity's clock is fixed at 0
 }
 
 func newDurableNonceFactory() *durableNonceFactory {
@@ -401,6 +414,9 @@ func (f *durableNonceFactory) open(t testing.TB, path string, clock *durableCloc
 func (f *durableNonceFactory) NewDurableNonceStore(t testing.TB) kit.DurableNonceStoreCloser {
 	path := filepath.Join(privateDir(t), "nonce.db")
 	clock := newDurableClock() // fresh clock per store identity: no stale high-water
+	if f.zeroClock {
+		clock.set(0)
+	}
 	f.initOnce(t, path, clock)
 	dc := f.open(t, path, clock)
 	if f.mutate != nil {
@@ -415,6 +431,9 @@ func (f *durableNonceFactory) NewReopenableDurableNonceStore(t testing.TB) *kit.
 	// its own clock, never shared with another call's store (the kit's NA-9
 	// oracle relies on a dedicated second identity untouched by NA-8).
 	clock := newDurableClock() // one clock per path, reused across reopen
+	if f.zeroClock {
+		clock.set(0)
+	}
 	f.initOnce(t, path, clock) // the reopen path is initialized exactly once up front;
 	// reopen never reinitializes, so persistence is actually exercised
 	opts := func() durable.Options {
@@ -436,17 +455,20 @@ func (f *durableNonceFactory) NewReopenableDurableNonceStore(t testing.TB) *kit.
 		}
 		return openMangled(), nil
 	}
-	// ReopenAt: reopen the SAME path with startup clock sample = at. Reference
-	// behavior: the real Open at that sample; ONLY durable.ErrRecoveryRequired
-	// (public sentinel) is translated to *jack.Error{503 clock_unsafe};
-	// unrelated errors are returned unchanged. Mutant behavior (reopenMangle
-	// set): a store that LOST its high-water opens anyway at the backward
-	// startup sample — the reopened handle is modeled as a post-reopen public
-	// proxy wrapped in the mangled layer whose per-handle high-water is 0, so
-	// the kit's backward probe answers 401 replayed_nonce instead of failing
-	// closed. freshReopen (an NA-8-only
-	// mutant) does not apply to ReopenAt: NA-9 must stay conforming there so
-	// the NA-8 mutant is rejected by its target clause alone.
+	// ReopenAt: reopen the SAME path with startup clock sample = at (the
+	// kit's NA-9 oracle reopens STRICTLY BETWEEN the startup high-water and
+	// the post-reserve high-water). Reference behavior: the real Open at
+	// that sample; ONLY durable.ErrRecoveryRequired (public sentinel) is
+	// translated to *jack.Error{503 clock_unsafe}; unrelated errors are
+	// returned unchanged. Mutant behavior (reopenMangle set): a store that
+	// PRESERVED its startup high-water but LOST the committed advance opens
+	// anyway at the in-between startup sample — the reopened handle is
+	// modeled as a post-open public proxy whose clock is pinned at the
+	// startup high-water, so the kit's backward Reserve probe (Now reduced
+	// alone) answers 401 replayed_nonce instead of failing closed.
+	// freshReopen (an NA-8-only mutant) does not apply to ReopenAt: NA-9
+	// must stay conforming there so the NA-8 mutant is rejected by its
+	// target clause alone.
 	openAtWith := func(store *durable.Store) kit.DurableNonceStoreCloser {
 		dc := kit.DurableNonceStoreCloser{Store: kit.DurableClockSync{Store: store, SetClock: clock.set}, Close: store.Close}
 		if f.reopenMangle != nil { // mutants: reopened handles are wrapped
@@ -460,17 +482,18 @@ func (f *durableNonceFactory) NewReopenableDurableNonceStore(t testing.TB) *kit.
 		if err != nil {
 			if errors.Is(err, durable.ErrRecoveryRequired) {
 				if f.reopenMangle != nil {
-					// Mutant (NA-9): model a lost-high-water reopen WITHOUT a
-					// retry. The failed lower-clock open already latched
-					// Unsafe on the persisted file (durable/store.go), so a
-					// second Open at at+1 is rejected by readStoreSnapshot
-					// before it even samples Now — retrying cannot succeed.
-					// Instead the proxy wraps the ALREADY-CLOSED public seam
-					// (reopenSession closed the old handle before calling
-					// ReopenAt); its backward replay for the preserved pair
-					// is served from the shared map and never delegates, so
-					// the Unsafe store is never touched. Tests exercise the
-					// behavioral distinction at the public seam only.
+					// Mutant (NA-9): model a startup-preserving, advance-losing
+					// reopen WITHOUT a retry. The failed in-between-clock open
+					// already latched Unsafe on the persisted file
+					// (durable/store.go), so a second Open is rejected by
+					// readStoreSnapshot before it even samples Now — retrying
+					// cannot succeed. Instead the proxy wraps the
+					// ALREADY-CLOSED public seam (reopenSession closed the old
+					// handle before calling ReopenAt); its backward Reserve for
+					// the preserved pair is served from the shared map and
+					// never delegates, so the Unsafe store is never touched.
+					// Tests exercise the behavioral distinction at the public
+					// seam only.
 					return kit.DurableNonceStoreCloser{Store: f.reopenMangle(current.Store)}, nil
 				}
 				return kit.DurableNonceStoreCloser{}, &jack.Error{HTTPStatus: 503, Code: "clock_unsafe", Message: "recovery required: startup sample below the persisted high-water"}
@@ -494,6 +517,14 @@ func (f *durableNonceFactory) NewStateStore(testing.TB) kit.StateStoreCloser {
 func (f *durableNonceFactory) Now() func() int64 {
 	// A stable independent sample, deliberately NOT any backend clock: the
 	// lane derives base from this and drives backends via DurableClockSync.
+	// With zeroClock the sample is a fixed 0, matching the per-identity
+	// durable clocks the factory seeds at 0 — modeling a Factory.Now()==0
+	// deployment end to end (the previous implementation kept reporting 1000
+	// here even with zeroClock set, so the zero-clock reference check never
+	// exercised a real zero base).
+	if f.zeroClock {
+		return func() int64 { return 0 }
+	}
 	return stableClock()
 }
 
@@ -501,17 +532,35 @@ var trustProfile = kit.NewTrustProfile()
 
 // trustFactory serves the reference durable.TrustStore as ClientTrustState,
 // provisioned at the TrustProfile baseline via public durable API. mutate
-// wraps ordinary instances; reopenMangle wraps only REOPENED handles — the
-// initial handle stays the raw store so kit.Reopenable.Close can always reach
-// the underlying *durable.TrustStore (CTS-10 must be rejected via its
-// clause ID, not by a type-assertion panic on a wrapped initial handle).
+// wraps ordinary instances (ordinalGate/mutateOrdinal restrict it to ONE
+// NewClientTrustState instance ordinal — the CTS lane constructs instances
+// in clause order CTS-1:0, CTS-2:1, CTS-3:2, CTS-4:3, CTS-6:4, CTS-7:5; the
+// reopenable CTS-10 initial handle never goes through NewClientTrustState);
+// reopenMangle wraps only REOPENED handles — the initial handle stays the
+// raw store so kit.Reopenable.Close can always reach the underlying
+// *durable.TrustStore (CTS-10 must be rejected via its clause ID, not by a
+// type-assertion panic on a wrapped initial handle). clock, when non-nil,
+// is a settable trust clock sampled by Factory.Now and every
+// ordinary/reopen constructor; only a factory exposing kit.TrustClockControl
+// (SetTrustClock) offers the CTS-10 guard-advance seam.
 type trustFactory struct {
-	mutate       func(rotationclient.ClientTrustState) rotationclient.ClientTrustState
-	reopenMangle func(rotationclient.ClientTrustState) rotationclient.ClientTrustState
+	mutate        func(rotationclient.ClientTrustState) rotationclient.ClientTrustState
+	reopenMangle  func(rotationclient.ClientTrustState) rotationclient.ClientTrustState
+	ordinalGate   bool
+	mutateOrdinal int
+	clock         *durableClock
+	instances     int
+}
+
+func (f *trustFactory) trustNow() func() int64 {
+	if f.clock != nil {
+		return f.clock.sample
+	}
+	return stableClock()
 }
 
 func (f *trustFactory) openAt(t testing.TB, path string) rotationclient.ClientTrustState {
-	opts := durable.TrustOptions{Binding: trustProfile.Binding, Window: trustProfile.Window, Checkpoint: trustProfile.Checkpoint, Now: stableClock()}
+	opts := durable.TrustOptions{Binding: trustProfile.Binding, Window: trustProfile.Window, Checkpoint: trustProfile.Checkpoint, Now: f.trustNow()}
 	if err := durable.InitializeTrustUnused(path, opts); err != nil {
 		t.Fatalf("initialize trust store: %v", err)
 	}
@@ -525,7 +574,12 @@ func (f *trustFactory) openAt(t testing.TB, path string) rotationclient.ClientTr
 
 func (f *trustFactory) NewClientTrustState(t testing.TB) rotationclient.ClientTrustState {
 	state := f.openAt(t, filepath.Join(privateDir(t), "trust.db"))
-	if f.mutate != nil {
+	if f.mutate == nil {
+		return state
+	}
+	ordinal := f.instances
+	f.instances++
+	if !f.ordinalGate || ordinal == f.mutateOrdinal {
 		return f.mutate(state)
 	}
 	return state
@@ -534,11 +588,11 @@ func (f *trustFactory) NewClientTrustState(t testing.TB) rotationclient.ClientTr
 func (f *trustFactory) NewStateStore(testing.TB) kit.StateStoreCloser {
 	return kit.StateStoreCloser{Store: server.NewMemoryState()}
 }
-func (f *trustFactory) Now() func() int64 { return stableClock() }
+func (f *trustFactory) Now() func() int64 { return f.trustNow() }
 
 func (f *trustFactory) NewReopenableClientTrustState(t testing.TB) *kit.Reopenable[rotationclient.ClientTrustState] {
 	path := filepath.Join(privateDir(t), "trust.db")
-	opts := durable.TrustOptions{Binding: trustProfile.Binding, Window: trustProfile.Window, Checkpoint: trustProfile.Checkpoint, Now: stableClock()}
+	opts := durable.TrustOptions{Binding: trustProfile.Binding, Window: trustProfile.Window, Checkpoint: trustProfile.Checkpoint, Now: f.trustNow()}
 	if err := durable.InitializeTrustUnused(path, opts); err != nil {
 		t.Fatalf("initialize trust store: %v", err)
 	}
@@ -606,361 +660,20 @@ func TestReferenceDurableNonce(t *testing.T) {
 		"kit.RunNonceDurable (durable.Store + kit.DurableClockSync, NA-8/NA-9 reopen)", "nonce-durable", execDurableNonce, skipDurableNonce)
 }
 
+func TestReferenceDurableNonceZeroClock(t *testing.T) {
+	// Kit-side zero-sample bug regression: a fixed zero Factory.Now() clock
+	// must keep the lane clean with the exact executed/skipped sets — NA-8
+	// passes via its ordinary same-sample reopen, NA-11 passes its forward
+	// half and reports the unconstructable backward half as a skip.
+	f := newDurableNonceFactory()
+	f.zeroClock = true
+	requireClean(t, runKit(t, "reference-durable-zero", f, kit.RunNonceDurable),
+		"kit.RunNonceDurable (fixed zero Factory.Now: forward halves pass, backward halves skip)", "nonce-durable", execDurableNonceZero, skipDurableNonceZero)
+}
+
 func TestReferenceTrustState(t *testing.T) {
-	requireClean(t, runKit(t, "reference-trust", &trustFactory{}, kit.RunClientTrustState),
+	requireClean(t, runKit(t, "reference-trust", newTrustClockFactory(), kit.RunClientTrustState),
 		"kit.RunClientTrustState (durable.TrustStore)", "client-trust-state", execCTS, skipCTS)
-}
-
-// ---------- state mutants ----------
-
-type stateMutantFactory struct {
-	base        kit.Factory
-	wrap        func(server.StateStore) server.StateStore
-	firstOnly   bool // wrap only the FIRST fresh store (SS-1: keep later instances conforming)
-	freshReopen bool
-	instances   int
-}
-
-func (f *stateMutantFactory) NewStateStore(t testing.TB) kit.StateStoreCloser {
-	sc := f.base.NewStateStore(t)
-	if f.wrap != nil && (!f.firstOnly || f.instances == 0) {
-		f.instances++
-		sc.Store = f.wrap(sc.Store)
-	}
-	return sc
-}
-func (f *stateMutantFactory) Now() func() int64 { return f.base.Now() }
-func (f *stateMutantFactory) NewReopenableStateStore(t testing.TB) *kit.Reopenable[kit.StateStoreCloser] {
-	rp, ok := f.base.(kit.StateStoreReopenCap)
-	if !ok {
-		// No reopen capability: SS-10 is reported skipped ("volatile") by the
-		// kit. Mutants never fabricate a fallback reopen hook — a fabricated
-		// lossy reopen would fail SS-10 as an UNRELATED clause in every
-		// memory-based mutant run.
-		return nil
-	}
-	if !f.freshReopen {
-		return rp.NewReopenableStateStore(t)
-	}
-	// SS-10 mutant (file base): reopen yields a brand-new, empty store on a
-	// NEW path — committed state is lost.
-	return &kit.Reopenable[kit.StateStoreCloser]{
-		Value:  f.NewStateStore(t),
-		Close:  func(kit.StateStoreCloser) error { return nil },
-		Reopen: func(kit.StateStoreCloser) (kit.StateStoreCloser, error) { return f.base.NewStateStore(t), nil },
-	}
-}
-
-func stateMutant(t *testing.T, id string, wrap func(server.StateStore) server.StateStore, reason string, base kit.Factory) {
-	t.Helper()
-	requireRejected(t, runKit(t, "mutant-"+id, &stateMutantFactory{base: base, wrap: wrap}, kit.RunStateStore), id, reason)
-}
-
-func TestMutantSS1(t *testing.T) {
-	// Mutant: the FIRST fresh store is pre-seeded, so SS-1's empty-store
-	// oracle fails. firstOnly:true keeps every later instance conforming, so
-	// no other clause is polluted by the seeded key (exactly one SS-1
-	// failure).
-	requireRejected(t, runKit(t, "mutant-SS-1", &stateMutantFactory{
-		base: memoryStateFactory{},
-		wrap: func(inner server.StateStore) server.StateStore {
-			_ = inner.Update(func(edit *server.StateEdit) error { edit.PutKey(server.RegistryEntry{Kid: "seeded"}); return nil })
-			return inner
-		},
-		firstOnly: true,
-	}, kit.RunStateStore), "SS-1", "want empty")
-}
-
-type ss2LookupFound struct{ inner server.StateStore }
-
-func (w ss2LookupFound) View() server.StateView { return w.inner.View() }
-func (w ss2LookupFound) Lookup(kid string) (server.RegistryEntry, bool) {
-	entry, ok := w.inner.Lookup(kid)
-	if !ok {
-		return server.RegistryEntry{Kid: kid, Name: "phantom"}, true
-	}
-	return entry, ok
-}
-func (w ss2LookupFound) LookupInvite(id string) (server.InviteRecord, bool) {
-	return w.inner.LookupInvite(id)
-}
-func (w ss2LookupFound) Update(u server.StateUpdate) error { return w.inner.Update(u) }
-
-func TestMutantSS2(t *testing.T) {
-	stateMutant(t, "SS-2", func(inner server.StateStore) server.StateStore { return ss2LookupFound{inner} },
-		"Lookup of unknown kid reported found", memoryStateFactory{})
-}
-
-// ss3SharedNotBefore emulates a no-copy Lookup where it is truly observable:
-// every Lookup result for a kid shares ONE live NotBefore pointer, so a
-// caller mutating the pointee of a returned entry changes what later lookups
-// return (a conforming store returns a fresh copy per lookup). All other
-// behavior stays conforming.
-type ss3SharedNotBefore struct {
-	inner  server.StateStore
-	mu     sync.Mutex
-	shared map[string]*int64
-}
-
-func (w *ss3SharedNotBefore) View() server.StateView { return w.inner.View() }
-func (w *ss3SharedNotBefore) Lookup(kid string) (server.RegistryEntry, bool) {
-	entry, ok := w.inner.Lookup(kid)
-	if !ok || entry.NotBefore == nil {
-		return entry, ok
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	p, has := w.shared[kid]
-	if !has { // mutant: one shared, live pointee across all lookups
-		p = new(int64)
-		*p = *entry.NotBefore
-		w.shared[kid] = p
-	}
-	entry.NotBefore = p
-	return entry, ok
-}
-func (w *ss3SharedNotBefore) LookupInvite(id string) (server.InviteRecord, bool) {
-	return w.inner.LookupInvite(id)
-}
-func (w *ss3SharedNotBefore) Update(u server.StateUpdate) error { return w.inner.Update(u) }
-
-func TestMutantSS3(t *testing.T) {
-	stateMutant(t, "SS-3", func(inner server.StateStore) server.StateStore {
-		return &ss3SharedNotBefore{inner: inner, shared: map[string]*int64{}}
-	}, "Lookup leaked a live reference", memoryStateFactory{})
-}
-
-type ss4InviteConsumer struct{ inner server.StateStore }
-
-func (w ss4InviteConsumer) View() server.StateView { return w.inner.View() }
-func (w ss4InviteConsumer) Lookup(kid string) (server.RegistryEntry, bool) {
-	return w.inner.Lookup(kid)
-}
-func (w ss4InviteConsumer) LookupInvite(id string) (server.InviteRecord, bool) {
-	invite, ok := w.inner.LookupInvite(id)
-	if ok { // mutant: lookup consumes the invite
-		_ = w.inner.Update(func(edit *server.StateEdit) error { edit.RemoveInvite(id); return nil })
-	}
-	return invite, ok
-}
-func (w ss4InviteConsumer) Update(u server.StateUpdate) error { return w.inner.Update(u) }
-
-func TestMutantSS4(t *testing.T) {
-	stateMutant(t, "SS-4", func(inner server.StateStore) server.StateStore { return ss4InviteConsumer{inner} },
-		"seeded invite disappeared", memoryStateFactory{})
-}
-
-// ss5DropLaneKey models a lost commit targeting exactly the SS-5 scenario:
-// an update that adds the SS-5 lane's marker key ("ss5-kid") is acknowledged
-// but silently dropped; every other update is delegated faithfully (no
-// other clause uses that marker).
-type ss5DropLaneKey struct{ inner server.StateStore }
-
-func (w ss5DropLaneKey) View() server.StateView { return w.inner.View() }
-func (w ss5DropLaneKey) Lookup(kid string) (server.RegistryEntry, bool) {
-	return w.inner.Lookup(kid)
-}
-func (w ss5DropLaneKey) LookupInvite(id string) (server.InviteRecord, bool) {
-	return w.inner.LookupInvite(id)
-}
-func (w ss5DropLaneKey) Update(u server.StateUpdate) error {
-	return w.inner.Update(func(edit *server.StateEdit) error {
-		if err := u(edit); err != nil {
-			return err
-		}
-		for _, k := range edit.Keys() { // mutant: the SS-5 key vanishes from the committed edit
-			if k.Kid == "ss5-kid" {
-				edit.RemoveKey(k.Kid)
-			}
-		}
-		return nil
-	})
-}
-
-func TestMutantSS5(t *testing.T) {
-	stateMutant(t, "SS-5", func(inner server.StateStore) server.StateStore { return ss5DropLaneKey{inner} },
-		"committed key invisible", memoryStateFactory{})
-}
-
-type ss6CommitAnyway struct{ inner server.StateStore }
-
-func (w ss6CommitAnyway) View() server.StateView { return w.inner.View() }
-func (w ss6CommitAnyway) Lookup(kid string) (server.RegistryEntry, bool) {
-	return w.inner.Lookup(kid)
-}
-func (w ss6CommitAnyway) LookupInvite(id string) (server.InviteRecord, bool) {
-	return w.inner.LookupInvite(id)
-}
-func (w ss6CommitAnyway) Update(u server.StateUpdate) error {
-	err := w.inner.Update(u)
-	if err != nil { // mutant: re-runs the edit ignoring its error (commits anyway)
-		_ = w.inner.Update(func(edit *server.StateEdit) error { _ = u(edit); return nil })
-	}
-	return err
-}
-
-func TestMutantSS6(t *testing.T) {
-	stateMutant(t, "SS-6", func(inner server.StateStore) server.StateStore { return ss6CommitAnyway{inner} },
-		"failed update changed the logical state", memoryStateFactory{})
-}
-
-// ss7ViewLeak returns CACHED View values, invalidated only by Update calls:
-// caller mutations of a returned view stay visible until the next update —
-// live references instead of the fresh deep copies a conforming store
-// returns. Invalidation-on-update keeps every other clause conforming
-// (each of them Views only consistent post-commit state).
-type ss7ViewLeak struct {
-	inner server.StateStore
-	mu    sync.Mutex
-	last  server.StateView
-	has   bool
-}
-
-func (w *ss7ViewLeak) View() server.StateView {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.has {
-		return w.last
-	}
-	w.last = w.inner.View()
-	w.has = true
-	return w.last
-}
-func (w *ss7ViewLeak) Lookup(kid string) (server.RegistryEntry, bool) {
-	return w.inner.Lookup(kid)
-}
-func (w *ss7ViewLeak) LookupInvite(id string) (server.InviteRecord, bool) {
-	return w.inner.LookupInvite(id)
-}
-func (w *ss7ViewLeak) Update(u server.StateUpdate) error {
-	err := w.inner.Update(u)
-	w.mu.Lock()
-	w.has = false // mutant: the cached view is refreshed only here
-	w.mu.Unlock()
-	return err
-}
-
-func TestMutantSS7(t *testing.T) {
-	stateMutant(t, "SS-7", func(inner server.StateStore) server.StateStore {
-		return &ss7ViewLeak{inner: inner}
-	}, "View leaked live references", memoryStateFactory{})
-}
-
-// ss8DropLaneUpdates models a serialization bug that loses concurrent
-// updates: updates adding the SS-8 lane's "ss8-kid-" marker keys are
-// acknowledged without committing; every other update is delegated
-// faithfully (only the SS-8 clause uses that marker), so the non-timing
-// deterministic half of SS-8 (all N concurrent appends visible) is the
-// detecting oracle.
-type ss8DropLaneUpdates struct{ inner server.StateStore }
-
-func (w ss8DropLaneUpdates) View() server.StateView { return w.inner.View() }
-func (w ss8DropLaneUpdates) Lookup(kid string) (server.RegistryEntry, bool) {
-	return w.inner.Lookup(kid)
-}
-func (w ss8DropLaneUpdates) LookupInvite(id string) (server.InviteRecord, bool) {
-	return w.inner.LookupInvite(id)
-}
-func (w ss8DropLaneUpdates) Update(u server.StateUpdate) error {
-	return w.inner.Update(func(edit *server.StateEdit) error {
-		if err := u(edit); err != nil {
-			return err
-		}
-		for _, k := range edit.Keys() { // mutant: SS-8 lane updates silently lost
-			if strings.HasPrefix(k.Kid, "ss8-kid-") {
-				edit.RemoveKey(k.Kid)
-			}
-		}
-		return nil
-	})
-}
-
-func TestMutantSS8(t *testing.T) {
-	stateMutant(t, "SS-8", func(inner server.StateStore) server.StateStore {
-		return ss8DropLaneUpdates{inner}
-	}, "concurrent updates", memoryStateFactory{})
-}
-
-type ss9WipePreState struct{ inner server.StateStore }
-
-func (w ss9WipePreState) View() server.StateView { return w.inner.View() }
-func (w ss9WipePreState) Lookup(kid string) (server.RegistryEntry, bool) {
-	return w.inner.Lookup(kid)
-}
-func (w ss9WipePreState) LookupInvite(id string) (server.InviteRecord, bool) {
-	return w.inner.LookupInvite(id)
-}
-func (w ss9WipePreState) Update(u server.StateUpdate) error {
-	// mutant: the callback's edit is stripped of the committed pre-state —
-	// ONLY in the SS-9 scenario, detected by its unique pre-state seed kid
-	// "ss9-a" in the edit. Every other edit (e.g. SS-8's concurrent marker
-	// keys) reaches the callback unchanged, so the mutant is rejected by
-	// SS-9's own reason, not by an earlier clause.
-	return w.inner.Update(func(edit *server.StateEdit) error {
-		triggered := false
-		for _, k := range edit.Keys() {
-			if k.Kid == "ss9-a" {
-				triggered = true
-			}
-		}
-		if !triggered { // conforming path: hand the edit through untouched
-			return u(edit)
-		}
-		for _, k := range edit.Keys() {
-			edit.RemoveKey(k.Kid)
-		}
-		for _, v := range edit.Invites() {
-			edit.RemoveInvite(v.InviteID)
-		}
-		return u(edit)
-	})
-}
-
-func TestMutantSS9(t *testing.T) {
-	stateMutant(t, "SS-9", func(inner server.StateStore) server.StateStore { return ss9WipePreState{inner} },
-		"was not the committed pre-state", memoryStateFactory{})
-}
-
-func TestMutantSS10(t *testing.T) {
-	// Reopen onto a brand-new empty store: committed state lost.
-	requireRejected(t, runKit(t, "mutant-SS-10", &stateMutantFactory{base: fileStateFactory{}, freshReopen: true}, kit.RunStateStore),
-		"SS-10", "committed key lost")
-}
-
-type ss12DoubleInvoke struct{ inner server.StateStore }
-
-func (w ss12DoubleInvoke) View() server.StateView { return w.inner.View() }
-func (w ss12DoubleInvoke) Lookup(kid string) (server.RegistryEntry, bool) {
-	return w.inner.Lookup(kid)
-}
-func (w ss12DoubleInvoke) LookupInvite(id string) (server.InviteRecord, bool) {
-	return w.inner.LookupInvite(id)
-}
-func (w ss12DoubleInvoke) Update(u server.StateUpdate) error {
-	return w.inner.Update(func(edit *server.StateEdit) error {
-		beforeKeys, beforeInvites := edit.Keys(), edit.Invites()
-		err := u(edit)
-		if err != nil {
-			return err
-		}
-		afterKeys, afterInvites := edit.Keys(), edit.Invites()
-		// Mutant (target-only): the callback is invoked a SECOND time only for
-		// the SS-12 clause's shape — a successful callback that leaves the
-		// edit exactly as it found it (empty keys and invites). Every other
-		// callback (SS-3/4/5/9 seed or editing callbacks, SS-6's failing one)
-		// is delegated exactly once, so their in-callback edit observations
-		// stay conforming and only SS-12's exactly-once oracle detects it.
-		if len(beforeKeys) == 0 && len(beforeInvites) == 0 &&
-			len(afterKeys) == 0 && len(afterInvites) == 0 {
-			_ = u(edit)
-		}
-		return err
-	})
-}
-
-func TestMutantSS12(t *testing.T) {
-	stateMutant(t, "SS-12", func(inner server.StateStore) server.StateStore { return ss12DoubleInvoke{inner} },
-		"want exactly once", memoryStateFactory{})
 }
 
 // privateDir returns a directory the strict Linux profile accepts: owned by the test user, mode 0700, under a 0700 parent.

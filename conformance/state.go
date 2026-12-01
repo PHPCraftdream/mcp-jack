@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"testing"
 
@@ -126,31 +127,52 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		r.pass("SS-4")
 	}()
 
-	// SS-5: a single added key is visible as exactly one key via Lookup and
-	// View, sorted by kid.
+	// SS-5: several distinct keys added in one update are each visible
+	// exactly once via Lookup and View, as the exact sorted kid set with no
+	// duplicate or missing IDs.
 	func() {
 		sc := f.NewStateStore(t)
 		t.Cleanup(func() { _ = closeHandle(sc.Close) })
+		wantKids := []string{"ss5-a", "ss5-b", "ss5-c"}
 		if err := sc.Store.Update(func(edit *server.StateEdit) error {
-			edit.PutKey(server.RegistryEntry{Kid: "ss5-kid"})
+			// Deliberately out of sorted order: the committed view must sort.
+			edit.PutKey(server.RegistryEntry{Kid: "ss5-b", Name: "b"})
+			edit.PutKey(server.RegistryEntry{Kid: "ss5-a", Name: "a", NotBefore: ptrInt64(1)})
+			edit.PutKey(server.RegistryEntry{Kid: "ss5-c", Name: "c", NotAfter: ptrInt64(2)})
 			return nil
 		}); err != nil {
 			r.fail("SS-5", "update failed: %v", err)
 			return
 		}
-		entry, ok := sc.Store.Lookup("ss5-kid")
-		if !ok {
-			r.fail("SS-5", "committed key invisible via Lookup")
-			return
-		}
-		if entry.Kid != "ss5-kid" {
-			r.fail("SS-5", "Lookup returned wrong entry %q", entry.Kid)
-			return
+		for _, kid := range wantKids {
+			entry, ok := sc.Store.Lookup(kid)
+			if !ok {
+				r.fail("SS-5", "committed key %q invisible via Lookup", kid)
+				return
+			}
+			if entry.Kid != kid {
+				r.fail("SS-5", "Lookup(%q) returned entry %q", kid, entry.Kid)
+				return
+			}
 		}
 		view := sc.Store.View()
-		if len(view.Keys) != 1 || view.Keys[0].Kid != "ss5-kid" {
-			r.fail("SS-5", "View keys %v; want exactly [ss5-kid]", keysOf(view))
+		got := keysOf(view)
+		if len(got) != len(wantKids) {
+			r.fail("SS-5", "View holds %d keys %v; want exactly %d", len(got), got, len(wantKids))
 			return
+		}
+		seen := kidsOf(view.Keys)
+		for _, kid := range wantKids {
+			if !seen[kid] {
+				r.fail("SS-5", "View keys %v; missing %q", got, kid)
+				return
+			}
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i-1] >= got[i] {
+				r.fail("SS-5", "View keys %v not strictly sorted by kid (duplicate or out of order)", got)
+				return
+			}
 		}
 		if len(view.Invites) != 0 {
 			r.fail("SS-5", "unexpected invites in view")
@@ -268,6 +290,23 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 			r.fail("SS-8", "lost %d of %d concurrent updates", n-len(view.Keys), n)
 			return
 		}
+		// The exact set of n unique generated keys, sorted, no duplicates or
+		// missing IDs.
+		got := keysOf(view)
+		seen := kidsOf(view.Keys)
+		for i := 0; i < n; i++ {
+			kid := fmt.Sprintf("ss8-kid-%d", i)
+			if !seen[kid] {
+				r.fail("SS-8", "View keys %v; missing %q", got, kid)
+				return
+			}
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i-1] >= got[i] {
+				r.fail("SS-8", "View keys %v not strictly sorted by kid (duplicate or out of order)", got)
+				return
+			}
+		}
 		if _, isAdmission := sc.Store.(server.AdmissionStateStore); isAdmission {
 			r.skip("SS-8", "WithAdmission mutual-exclusion half not observable without wall-clock waits")
 		}
@@ -275,27 +314,54 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 	}()
 
 	// SS-9: an Update callback observes a consistent snapshot — the edit is
-	// exactly the committed pre-state, then the callback's own edits.
+	// exactly the committed pre-state (full metadata-bearing keys and invites
+	// with pointer fields, compared logically), then the callback's own edits.
 	func() {
 		sc := f.NewStateStore(t)
 		t.Cleanup(func() { _ = closeHandle(sc.Close) })
+		// Seed only values that survive the public FileState load validation
+		// (server/internal/state/statefile.go validateKeys/validateRawInvites):
+		// named keys carrying valid base64url Ed25519 public keys whose kids
+		// are base64url(SHA-256(public_key)) (via jack.KeyID), derived from
+		// fixed deterministic seeds so the fixtures are stable.
+		seededPub := ed25519.NewKeyFromSeed(kitBytes(941, 32)).Public().(ed25519.PublicKey)
+		addedPub := ed25519.NewKeyFromSeed(kitBytes(942, 32)).Public().(ed25519.PublicKey)
+		seededKey := server.RegistryEntry{Kid: jack.KeyID(seededPub), PublicKey: jack.EncodeBase64URL(seededPub), Name: "ss9-alpha", Admin: true, NotBefore: ptrInt64(10), NotAfter: ptrInt64(20)}
+		seededInvite := server.InviteRecord{InviteID: "ss9-inv-1", Admin: true, CreatedBy: "kit", CreatedAt: 1, ExpiresAt: 40}
 		if err := sc.Store.Update(func(edit *server.StateEdit) error {
-			edit.PutKey(server.RegistryEntry{Kid: "ss9-a"})
+			edit.PutKey(seededKey)
+			edit.PutInvite(seededInvite)
+			edit.PutInvite(server.InviteRecord{InviteID: "ss9-inv-2", Admin: false, CreatedBy: "kit", CreatedAt: 5, ExpiresAt: 50, KeyTTLSeconds: ptrInt64(60)})
 			return nil
 		}); err != nil {
 			r.fail("SS-9", "seed update failed: %v", err)
 			return
 		}
-		consistent := true
+		pre := sc.Store.View()
+		addedKey := server.RegistryEntry{Kid: jack.KeyID(addedPub), PublicKey: jack.EncodeBase64URL(addedPub), Name: "ss9-beta", NotBefore: ptrInt64(30)}
+		addedInvite := server.InviteRecord{InviteID: "ss9-inv-3", Admin: true, CreatedBy: "kit", CreatedAt: 7, ExpiresAt: 70, KeyTTLSeconds: ptrInt64(90)}
+		// The expected committed post-state: pre plus the callback's own edits.
+		// Constructed and sorted here by Kid / InviteID (the order the edit
+		// getters return), so it is correct regardless of the lexicographic
+		// ordering of the generated kids.
+		wantPost := server.StateView{
+			Keys:    append(append([]server.RegistryEntry(nil), pre.Keys...), addedKey),
+			Invites: append(append([]server.InviteRecord(nil), pre.Invites...), addedInvite),
+		}
+		sort.Slice(wantPost.Keys, func(i, j int) bool { return wantPost.Keys[i].Kid < wantPost.Keys[j].Kid })
+		sort.Slice(wantPost.Invites, func(i, j int) bool { return wantPost.Invites[i].InviteID < wantPost.Invites[j].InviteID })
+		consistent, detail := true, ""
 		err := sc.Store.Update(func(edit *server.StateEdit) error {
-			seen := kidsOf(edit.Keys())
-			if len(seen) != 1 || !seen["ss9-a"] {
-				consistent = false // pre-state missing or polluted
+			// The edit must start as exactly the committed pre-state, compared
+			// logically (pointer fields by pointee, not address).
+			if v := (server.StateView{Keys: edit.Keys(), Invites: edit.Invites()}); !sameView(v, pre) {
+				consistent, detail = false, "callback edit != committed pre-state"
 			}
-			edit.PutKey(server.RegistryEntry{Kid: "ss9-b"})
-			seen = kidsOf(edit.Keys())
-			if len(seen) != 2 || !seen["ss9-a"] || !seen["ss9-b"] {
-				consistent = false // own edit not visible inside the callback
+			edit.PutKey(addedKey)
+			edit.PutInvite(addedInvite)
+			// The callback's own edits must be visible inside the callback.
+			if v := (server.StateView{Keys: edit.Keys(), Invites: edit.Invites()}); !sameView(v, wantPost) {
+				consistent, detail = false, "callback edit != pre-state plus its own edits"
 			}
 			return nil
 		})
@@ -304,11 +370,11 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 			return
 		}
 		if !consistent {
-			r.fail("SS-9", "callback edit was not the committed pre-state plus its own edit (half-applied or omitted state)")
+			r.fail("SS-9", "%s (half-applied, omitted, or reordered state)", detail)
 			return
 		}
-		if _, ok := sc.Store.Lookup("ss9-b"); !ok {
-			r.fail("SS-9", "committed key invisible after update")
+		if after := sc.Store.View(); !sameView(after, wantPost) {
+			r.fail("SS-9", "committed state != callback's final edit")
 			return
 		}
 		r.pass("SS-9")
@@ -361,7 +427,14 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		r.pass("SS-10")
 	}()
 
-	// SS-12: the Update callback runs exactly once per successful Update.
+	// SS-12: the Update callback runs exactly once per successful Update —
+	// including concurrent DISTINCT mutating updates, each with its own
+	// per-call counter. A store that retries a mutating callback after a
+	// commit conflict re-runs that callback and pushes its counter past one;
+	// the counters are read only after every worker has joined, so the check
+	// is deterministic (no timing, ordering, or barrier assumptions — the
+	// start channel only releases workers, it never waits on callback
+	// progress, so serialized stores cannot deadlock).
 	func() {
 		sc := f.NewStateStore(t)
 		t.Cleanup(func() { _ = closeHandle(sc.Close) })
@@ -376,6 +449,37 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		if calls != 1 {
 			r.fail("SS-12", "callback invoked %d times; want exactly once", calls)
 			return
+		}
+		const n = 6
+		counters := make([]int, n)
+		var wg sync.WaitGroup
+		errs := make([]error, n)
+		start := make(chan struct{}) // release all workers at once
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				errs[i] = sc.Store.Update(func(edit *server.StateEdit) error {
+					counters[i]++ // distinct index per update: safe under any serialization
+					edit.PutKey(server.RegistryEntry{Kid: fmt.Sprintf("ss12-kid-%d", i), Name: "once"})
+					return nil
+				})
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				r.fail("SS-12", "concurrent mutating update %d failed: %v", i, err)
+				return
+			}
+		}
+		for i, c := range counters {
+			if c != 1 {
+				r.fail("SS-12", "callback for update %d invoked %d times; want exactly once (a commit-conflict retry re-runs the callback)", i, c)
+				return
+			}
 		}
 		r.pass("SS-12")
 	}()

@@ -661,19 +661,36 @@ Implemented in `ts/src/conformance/` as the subpath export `mcp-jack/conformance
 2. Skipped under their IDs: SS-8 and NA-6 (the synchronous TypeScript interfaces admit no overlapping calls), NA-12 (no public seam), the whole durable lane without the durable capability, NA-8/9 without the reopen hook, and the no-write half of NA-9 without `writeCount`. SS-11 stays retired; the volatile `NonceStore` is not a slot.
 3. NA-9 uses the optional `reopenAt` hook (a reopen with a lowered startup sample), but after an ordinary same-sample reopen of the same identity, whereas Go uses a separate fresh identity straight after the reservation. A loss at the first reopen can therefore be masked (parity gap, listed below). Optional hooks that are present but incomplete are reported as skips.
 
-### 11.4 Known oracle gaps of the Go kit v1.0 (found by the final review, not yet closed)
+### 11.4 Known oracle gaps of the Go kit v1.0
 
-A pass means these probes found no violation; it does not prove conformance. Each gap is a defective implementation the current probes would still accept. They are closed together for all three SDKs, so clause meaning and IDs stay in parity (a follow-up hardening task after the Rust and TypeScript kits land).
+Probe facts and remaining gaps of the Go kit v1.0. A pass means these probes found no violation; it does not prove conformance.
 
-1. NA-9: the persisted high-water is already on disk before the reserve, so a store that loses later advances still passes.
-2. CTS-10: the guard is never advanced independently of the snapshot and the reopened guard is not compared with the pre-close one.
-3. CTS-1, CTS-6: the stale probes use only an older revision; a revision-only comparison passes. CTS-1 has no same-length non-extending desired snapshot.
-4. CTS-3 counts replies, not commits (the state is not read back). CTS-4 does not compare `Keys` or the clock of the committed snapshot.
-5. NA-11: volatile clamping of a backward sample is not distinguished; the durable probe lowers `Timestamp` and `Now` together.
-6. NA-10: the volatile purge deletion and the inclusive boundary are not established; the durable probe rechecks only the oldest reservation. Durable NA-5 does not recheck kid A after kid B.
-7. NA-1: receipt fields (`Signature`, `RequestHash`, generations) are not validated as the SDK verifier does.
-8. SS-5, SS-8, SS-9, SS-12: multi-key view order, metadata of the callback edit and callback invocation counts are not checked.
-9. A fixed injected clock of 0 makes NA-8 and NA-11 fail instead of skipping.
-10. Two mutants are rejected for a nearby reason: the volatile NA-11 mutant (wrong retention deadline) and the CTS-10 mutant (generic `Snapshot` error).
+Verified closed (one-line probe summary):
+
+1. NA-10 volatile, purge deletion: re-admission of a purged entry at a PRE-EXPIRY supplied time (a kept-but-counted entry answers replay there, where the old post-expiry re-admission was indistinguishable).
+2. NA-10 volatile, inclusive boundary: the `retainUntil == purgeNow` entry is replayed live at `now == retainUntil` BEFORE the later live probe whose opportunistic sweep may legitimately drop it; the deleted-count assertion runs after both proofs.
+3. NA-10 durable, evicted reservations: EVERY interleaved live reservation is rechecked after the writes, not only the oldest.
+4. NA-5 durable, lost record: kid A's original `(kid, nonce)` pair is rechecked after kid B's reservation commits.
+5. NA-11, backward-now clamping: volatile uses a second pair whose retention deadline lies strictly between the two supplied samples (at the deadline itself clamped and supplied samples agree); durable lowers `Now` alone with `Timestamp` kept on a DEDICATED fresh identity seeded at `(Timestamp=base, Now=base)`, which isolates caller-clock rollback from timestamp changes — lowering both fields instead hits the durable high-water check before the timestamp-window check (`durable/store.go:463-487`). Both self-check mutants model these defects (volatile clamp mutant; durable Now-only-rollback mutant that answers fresh without consulting a clock).
+6. NA-1, receipt envelope: `Version`, `DeploymentID`, store/owner generations, `Signature` echo, `RequestHash` and `IntentID` binding are validated exactly as the SDK verifier does (`server/internal/verify/admission.go:133-141`).
+7. CTS-1, comparator shapes: (a) a same-length, non-extending desired chain built from the STORED records with `Revision = stored.Revision+1` — identical records, so prefix bytes cannot refuse it and only a record-count/extension predicate can; (b) a separate alternate-byte same-revision expected probe (`expected=alt1, desired=alt2`, canonical bytes differ at the current revision) that only a stored-bytes-vs-expected-encoding comparison refuses. Both are refused.
+8. CTS-3, lost commit: the post-CAS `Snapshot` is compared canonically (`EncodeTrustSnapshot` byte equality) with the fully committed desired snapshot, and the guard clock with the pre-CAS tuple — replies alone no longer suffice.
+9. CTS-4, dropped key/clock: the committed snapshot is compared canonically (Keys and clock included); a received snapshot that fails canonical encoding is reported under the same `Snapshot does not canonically equal` reason so mutant pinning stays exact.
+10. CTS-6, stale-only probe: the mismatch half uses a same-length different-bytes snapshot (`alt1`), so a revision-only comparator fails.
+11. NA-9, lost high-water: on a fresh identity, reserve at `base+10`, then `ReopenAt base+5` — strictly between the startup and post-reserve high-water. A conforming reference store refuses the reopen at `base+5` with a hook-translated 503 `clock_unsafe`; a defective lost-high-water model that ACCEPTS the open is rejected because its backward probe (Now reduced alone) returns replay/fresh, not 503 `clock_unsafe`. With `base = 0` the probe executes (reserve at `0+10`, reopen at `0+5`, valid bounds); it skip-reports only for a negative `Factory.Now()` sample.
+12. CTS-10, guard halves: through the optional `kit.TrustClockControl` the probe performs TWO strictly increasing guard advances (`+5`, then `+10`), asserting each exact tuple (`HighWater` = the fresh sample, `Revision` = previous+1) and verifying the snapshot stays canonically unchanged across them; a mutant that resets the guard to the snapshot plus a SINGLE startup advance can reproduce one tuple but not two. The reopened guard is then compared with the pre-close guard. Where the capability is absent the guard-advance half is skip-reported; the committed-reopen and guard-persistence halves still execute.
+13. SS-5, exact sorted multikey set; SS-8, exact set and order; SS-9, full metadata-bearing key/invite callback view; SS-12, callback invocation counters for mutating concurrent updates plus a test-only repeat mutant (an actual commit conflict is not guaranteed to be reproduced) — each with a specific mutant the probe alone rejects.
+14. Fixed zero clock: with an injected clock of 0, NA-8 runs; the NA-11 forward half runs and the backward half skip-reports; NA-9 executes (item 11); no false failures.
+15. Lifecycle, nil `Reopen`: a nil `Reopen` is not an error; `hookless` (`conformance/kit.go:247-253`) opens a plain session, the clause skip-reports, and the session still owns the supplied handle's cleanup close.
+16. Lifecycle, failed `Close`: a failed `Close` is intentionally retried once at cleanup per the lifecycle contract (owner-releases-ownership, retry at teardown); the successful-close path closes exactly once. This is distinct from duplicate close of two independently owned handles, which the kit never performs.
+
+Still open (with reasons):
+
+1. Volatile NA-1 executed-summary accuracy: `conformance/nonce.go:44` calls `checkAndRecord` and still runs `r.pass("NA-1")` when the result is false, while `checkAndRecord` (`conformance/nonce.go:264-270`) reports `CheckAndRecord` errors only via `t.Errorf` and then returns the replay flag. So when an adapter returns `(false, err)`, the clause fails via `t.Errorf` yet the public summary still reports NA-1 as a passed volatile check — the executed summary does not match observed behavior. Remains uncorrected (no code change here); the public summary may still include a failed volatile NA-1.
+2. NA-9 no-write half: the public `server.DurableNonceStore` interface exposes no write-observation seam (counting successful `Reserve` results is not a write observer — refused calls may write internally); always reported skipped under NA-9.
+3. CTS-10, uncertain-write half: no public fault-injection seam yields an uncertain write outcome; and CTS-10 remains skip-reported where the optional `TrustClockControl` capability is absent.
+4. NA-12: no public fault-injection seam yields an unknown outcome.
+5. CTS-5, CTS-8, CTS-9 and the remaining skipped CTS halves (guard-unavailable/unsafe precedence halves of CTS-6, remaining halves of CTS-7, `TrustClockCompatible` half of CTS-2): no public seam injects these states.
+6. CTS-2, stored-guard-equality half: the public seam exists (pass a wrong/below-guard clock as the `clock` argument, which trips stored-guard equality identically) and a fixture for it has been drafted, but the fixture is NOT implemented: `conformance/truststate.go:291-301` still skip-reports the half as masked by snapshot validation. Open as fixture-not-implemented, not a missing seam.
 
 TypeScript-only gaps (kit v1.0): NA-9 runs its lowered-sample reopen after an ordinary reopen of the same identity (use a fresh identity as Go does); NA-3 probes a different pair after the window instead of the original pair; NA-10 inserts no interleaved reservation; no `finish()` handle exists when `reserveForVerify` itself throws.

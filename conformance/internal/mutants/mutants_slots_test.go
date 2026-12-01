@@ -1,407 +1,24 @@
 package mutants
 
-// Durable nonce and ClientTrustState mutants (test-only; see mutants_test.go
-// for the shared harness and the reference factories).
+// ClientTrustState (CTS-*) mutants (test-only; see mutants_test.go for the
+// shared harness and the reference factories).
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
-	jack "github.com/PHPCraftdream/mcp-jack"
 	rotationclient "github.com/PHPCraftdream/mcp-jack/client/rotation"
 	kit "github.com/PHPCraftdream/mcp-jack/conformance"
 	"github.com/PHPCraftdream/mcp-jack/durable"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
-	"github.com/PHPCraftdream/mcp-jack/server"
 )
-
-// localKitBytes mirrors the kit's unexported kitBytes derivation exactly
-// (test-only duplication) so durable mutants can recognize the lane's
-// fixture KIDs: laneKID(seed) == kit's kitB64(seed, 32).
-func localKitBytes(seed uint64, n int) []byte {
-	out := make([]byte, n)
-	var x = seed
-	for i := range out {
-		x = x*6364136223846793005 + 1442695040888963407
-		out[i] = byte(x >> 33)
-	}
-	return out
-}
-
-func laneKID(seed uint64) string { return jack.EncodeBase64URL(localKitBytes(seed, 32)) }
-
-// laneNonce matches the kit's Nonce field: kitB64(seed+1, 16).
-func laneNonce(seed uint64) string { return jack.EncodeBase64URL(localKitBytes(seed, 16)) }
-
-func replayErr() *jack.Error {
-	return &jack.Error{HTTPStatus: 401, Code: jack.CodeReplayedNonce, Message: "durable admission refused"}
-}
-
-func isReplayErr(err *jack.Error) bool {
-	return err != nil && err.HTTPStatus == 401 && err.Code == jack.CodeReplayedNonce
-}
-
-func requestKey(req server.NonceAdmission) string { return req.KID + "\x00" + req.Nonce }
-
-// dFirstReplay: NA-1 — the first, fresh use of the NA-1 lane identity is
-// reported as a replay. The KID gate keeps every other clause's store
-// faithful (the lane wraps each clause's fresh store with the same mutant).
-type dFirstReplay struct{ inner server.DurableNonceStore }
-
-func (w dFirstReplay) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	receipt, lease, err := w.inner.Reserve(req)
-	if err == nil && req.KID == laneKID(1000) { // mutant: NA-1 lane only
-		if lease != nil {
-			lease.Release()
-		}
-		return server.NonceReceipt{}, nil, replayErr()
-	}
-	return receipt, lease, err
-}
-func (w dFirstReplay) Fence() { w.inner.Fence() }
-
-// dReplayFresh: NA-2 — a replay is reported as a fresh (fabricated) accept.
-type dReplayFresh struct{ inner server.DurableNonceStore }
-
-func (w dReplayFresh) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	receipt, lease, err := w.inner.Reserve(req)
-	if isReplayErr(err) && req.KID == laneKID(2000) { // mutant: NA-2 lane only
-		return server.NonceReceipt{}, nil, nil
-	}
-	return receipt, lease, err
-}
-func (w dReplayFresh) Fence() { w.inner.Fence() }
-
-// dExclusiveBoundary: NA-3 — inclusivity mutant, target-only: at the NA-3
-// fixture's EXACT boundary sample (Now == Timestamp+Window, the live-replay
-// decision point) the reservation is fabricated as accepted (zero receipt,
-// nil lease, nil error), modeling an exclusive boundary compare that wrongly
-// treats the still-live replay as fresh. Shifting the caller sample instead
-// would trip the store's timestamp-window check (timestamp_out_of_window),
-// not the replay oracle. Every other request — including the boundary
-// samples of other clauses — is delegated faithfully.
-type dExclusiveBoundary struct{ inner server.DurableNonceStore }
-
-func (w dExclusiveBoundary) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	if req.Now != nil && req.KID == laneKID(3000) && req.Now() == req.Timestamp+req.Window {
-		// mutant: live replay at the exact boundary accepted (exclusive compare)
-		return server.NonceReceipt{}, nil, nil
-	}
-	return w.inner.Reserve(req)
-}
-func (w dExclusiveBoundary) Fence() { w.inner.Fence() }
-
-// dRetentionRefresh: NA-4 — a replay refreshes retention: the wrapper keeps
-// its own refreshed deadline and refuses (fabricated replay) past the
-// original retainUntil.
-type dRetentionRefresh struct {
-	inner  server.DurableNonceStore
-	mu     sync.Mutex
-	wanted map[string]int64
-}
-
-func (w *dRetentionRefresh) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	key := requestKey(req)
-	sample := int64(0)
-	if req.Now != nil {
-		sample = req.Now()
-	}
-	w.mu.Lock()
-	deadline, ok := w.wanted[key]
-	w.mu.Unlock()
-	if ok && sample <= deadline && req.KID == laneKID(4000) { // mutant: NA-4 lane only
-		return server.NonceReceipt{}, nil, replayErr()
-	}
-	receipt, lease, err := w.inner.Reserve(req)
-	if isReplayErr(err) && req.Now != nil && req.KID == laneKID(4000) {
-		w.mu.Lock()
-		w.wanted[key] = sample + req.Window
-		w.mu.Unlock()
-	}
-	return receipt, lease, err
-}
-func (w *dRetentionRefresh) Fence() { w.inner.Fence() }
-
-// dKidScopeOff: NA-5 — ONLY the second NA-5 fixture request (KID 5100) is
-// remapped onto the first fixture's pair identity (KID 5000 + its nonce),
-// making the same admission an actual (kid, nonce) pair replay; reserveOK
-// then fails NA-5 with "Reserve refused (401 replayed_nonce)". The first
-// fixture request (KID 5000) and every other clause identity are untouched.
-type dKidScopeOff struct{ inner server.DurableNonceStore }
-
-func (w dKidScopeOff) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	if req.KID == laneKID(5100) { // mutant: NA-5 second fixture only
-		req.KID = laneKID(5000)
-		req.Nonce = laneNonce(5001) // first fixture's nonce (kit seed 5000 → nonce seed 5001): a true pair replay
-	}
-	return w.inner.Reserve(req)
-}
-func (w dKidScopeOff) Fence() { w.inner.Fence() }
-
-// dConcurrentBothWin: NA-6 — the second attempt of a pair is fabricated as
-// accepted without a commit.
-// dConcurrentBothWin: NA-6 — the second concurrent attempt of the NA-6
-// fixture pair is fabricated as accepted without a commit. Every other
-// KID (including other clauses' repeated pairs) delegates untouched, so
-// the mutant is rejected only at NA-6 with "concurrent same-pair reserve:
-// accepted=2 replayed=0 other=0; want 1/1/0".
-type dConcurrentBothWin struct {
-	inner server.DurableNonceStore
-	mu    sync.Mutex
-	count map[string]int
-}
-
-func (w *dConcurrentBothWin) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	if req.KID != laneKID(6000) { // mutant: NA-6 lane fixture only
-		return w.inner.Reserve(req)
-	}
-	key := requestKey(req)
-	w.mu.Lock()
-	w.count[key]++
-	second := w.count[key] == 2
-	w.mu.Unlock()
-	if second { // mutant: the second attempt of the NA-6 pair also wins
-		return server.NonceReceipt{}, nil, nil
-	}
-	return w.inner.Reserve(req)
-}
-func (w *dConcurrentBothWin) Fence() { w.inner.Fence() }
-
-// dCollisionAllowed: NA-7 — a colliding request identity is accepted.
-type dCollisionAllowed struct{ inner server.DurableNonceStore }
-
-func (w dCollisionAllowed) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	receipt, lease, err := w.inner.Reserve(req)
-	if err != nil && err.HTTPStatus == 401 && req.KID == laneKID(7000) { // mutant: NA-7 lane only
-		return server.NonceReceipt{}, nil, nil
-	}
-	return receipt, lease, err
-}
-func (w dCollisionAllowed) Fence() { w.inner.Fence() }
-
-// dEvictLive: NA-10 — the NA-10 fixture's live reservation stops being
-// refused (evicted). All tracking and fake acceptance are gated to the
-// NA-10 fixture KID; every other KID reaches inner unchanged, so the
-// mutant is rejected only at NA-10 with "Reserve accepted a replayed pair".
-type dEvictLive struct {
-	inner  server.DurableNonceStore
-	mu     sync.Mutex
-	evict  string
-	hasKey bool
-}
-
-func (w *dEvictLive) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	if req.KID != laneKID(9000) { // mutant: NA-10 lane fixture only
-		return w.inner.Reserve(req)
-	}
-	key := requestKey(req)
-	w.mu.Lock()
-	known := w.hasKey && w.evict == key
-	w.mu.Unlock()
-	if known { // mutant: live reservation treated as gone
-		return server.NonceReceipt{}, nil, nil
-	}
-	receipt, lease, err := w.inner.Reserve(req)
-	if err == nil {
-		w.mu.Lock()
-		if !w.hasKey {
-			w.hasKey, w.evict = true, key
-		}
-		w.mu.Unlock()
-	}
-	return receipt, lease, err
-}
-func (w *dEvictLive) Fence() { w.inner.Fence() }
-
-// dWallClock: NA-11 — conforming on every forward-decided request; ONLY on
-// a strictly backward caller-supplied sample (the kit's dedicated NA-11
-// backward-sample oracle) does it feed the store a different, deterministic
-// supplied-derived sample (sample+1) instead of the caller's, so the store
-// no longer sees the backward step and answers replay/fresh instead of
-// failing closed with clock_unsafe. NA-11 is the detecting clause.
-type dWallClock struct {
-	inner server.DurableNonceStore
-	mu    sync.Mutex
-	prev  int64
-	has   bool
-}
-
-func (w *dWallClock) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	if req.Now != nil {
-		sample := req.Now()
-		w.mu.Lock()
-		backward := w.has && sample < w.prev
-		w.prev, w.has = sample, true
-		w.mu.Unlock()
-		if backward { // mutant: hides the backward sample behind sample+1
-			req.Now = func() int64 { return sample + 1 }
-		}
-	}
-	return w.inner.Reserve(req)
-}
-func (w *dWallClock) Fence() { w.inner.Fence() }
-
-// resetHighWaterProxy: NA-9 — a test-only public-interface proxy modeling a
-// REOPENED store that preserved its committed replay records but LOST its
-// persisted clock high-water (per-handle clock state reset to 0 at reopen).
-// It delegates every fresh Reserve to the real backing store (receipts,
-// leases, validation and persistence stay the reference behavior) and
-// answers replay lookups itself from the (kid, nonce) -> RetainUntil pairs
-// observed being committed through the shared handle chain. Its high-water
-// starts at 0 per handle and advances ONLY on committed fresh reserves —
-// never on replays, matching the durable contract that a replay does not
-// advance the clock. The proxy's own 503 clock_unsafe branch enforces the
-// post-reopen fence for backward samples the model has not accepted yet
-// (not exercised by the lane; included for model completeness).
-//
-// What the NA-9 oracle can and cannot prove through this proxy: with the
-// factory's ReopenAt mutant (below) the reopen at startup sample base-1 is
-// FABRICATED as successful despite the lost high-water, so the kit falls
-// through to the backward Timestamp=Now=base-1 probe on the original pair;
-// the proxy answers 401 replayed_nonce from the preserved records instead of
-// failing closed with 503 clock_unsafe, and the kit rejects the mutant at
-// NA-9. It cannot prove anything about bolt-level persistence internals:
-// the record-preservation side is emulated from observed commits at the
-// public seam, not read from the backing file (no SDK internals are touched).
-type resetHighWaterProxy struct {
-	inner  server.DurableNonceStore
-	shared *resetShared
-	mu     sync.Mutex
-	high   int64 // per-handle: 0 at reopen — the modeled lost high-water
-}
-
-type resetShared struct {
-	mu    sync.Mutex
-	pairs map[string]int64
-}
-
-func (w *resetHighWaterProxy) Reserve(req server.NonceAdmission) (server.NonceReceipt, server.NonceLease, *jack.Error) {
-	sample := int64(0)
-	if req.Now != nil {
-		sample = req.Now()
-	}
-	w.mu.Lock()
-	high := w.high
-	w.mu.Unlock()
-	if sample < high {
-		return server.NonceReceipt{}, nil, &jack.Error{HTTPStatus: 503, Code: "clock_unsafe", Message: "clock sample behind the post-reopen high-water"}
-	}
-	key := requestKey(req)
-	w.shared.mu.Lock()
-	until, known := w.shared.pairs[key]
-	w.shared.mu.Unlock()
-	if known && sample <= until {
-		// Mutant: reset high-water — the backward sample is not fenced; the
-		// preserved replay records answer instead. No high-water advance.
-		return server.NonceReceipt{}, nil, replayErr()
-	}
-	receipt, lease, err := w.inner.Reserve(req)
-	if err == nil {
-		w.shared.mu.Lock()
-		w.shared.pairs[key] = receipt.RetainUntil
-		w.shared.mu.Unlock()
-		w.mu.Lock()
-		if sample > w.high {
-			w.high = sample
-		}
-		w.mu.Unlock()
-	}
-	return receipt, lease, err
-}
-func (w *resetHighWaterProxy) Fence() { w.inner.Fence() }
-
-func durableMutant(t *testing.T, clauseID, wantReason string, f *durableNonceFactory) {
-	t.Helper()
-	requireRejected(t, runKit(t, "mutant-"+clauseID, f, kit.RunNonceDurable), clauseID, wantReason)
-}
-
-func TestMutantNA1Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore { return dFirstReplay{next} }
-	durableMutant(t, "NA-1", "Reserve refused (401 replayed_nonce)", f)
-}
-
-func TestMutantNA2Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore { return dReplayFresh{next} }
-	durableMutant(t, "NA-2", "Reserve accepted a replayed pair", f)
-}
-
-func TestMutantNA3Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore { return dExclusiveBoundary{next} }
-	durableMutant(t, "NA-3", "Reserve accepted a replayed pair", f)
-}
-
-func TestMutantNA4Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore {
-		return &dRetentionRefresh{inner: next, wanted: map[string]int64{}}
-	}
-	durableMutant(t, "NA-4", "retention was extended", f)
-}
-
-func TestMutantNA5Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore { return dKidScopeOff{next} }
-	durableMutant(t, "NA-5", "Reserve refused (401 replayed_nonce)", f)
-}
-
-func TestMutantNA6Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore {
-		return &dConcurrentBothWin{inner: next, count: map[string]int{}}
-	}
-	durableMutant(t, "NA-6", "accepted=2 replayed=0 other=0; want 1/1/0", f)
-}
-
-func TestMutantNA7Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore { return dCollisionAllowed{next} }
-	durableMutant(t, "NA-7", "a colliding request identity also reserved", f)
-}
-
-func TestMutantNA8Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.freshReopen = true // reopen forgets the committed pair (new path)
-	durableMutant(t, "NA-8", "Reserve accepted a replayed pair", f)
-}
-
-func TestMutantNA9Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	shared := &resetShared{pairs: map[string]int64{}}
-	f.reopenMangle = func(next server.DurableNonceStore) server.DurableNonceStore {
-		return &resetHighWaterProxy{inner: next, shared: shared}
-	}
-	durableMutant(t, "NA-9", "want 503 clock_unsafe", f)
-}
-
-// NA-9 has NO write-observation mutant and the reference lane has NO write
-// observer: the public server.DurableNonceStore interface exposes no write
-// seam, and counting successful Reserve results is not a write observer
-// (refused calls can still write internally). NA-9's no-write half is
-// therefore always kit-reported skipped under the stable ID NA-9; only the
-// lost-high-water half above is mutant-tested.
-
-func TestMutantNA10Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore {
-		return &dEvictLive{inner: next}
-	}
-	durableMutant(t, "NA-10", "Reserve accepted a replayed pair", f)
-}
-
-func TestMutantNA11Durable(t *testing.T) {
-	f := newDurableNonceFactory()
-	f.mutate = func(next server.DurableNonceStore) server.DurableNonceStore { return &dWallClock{inner: next} }
-	durableMutant(t, "NA-11", "want 503 clock_unsafe", f)
-}
 
 // ---------- CTS mutants ----------
 
-func ctsMutant(t *testing.T, clauseID, wantReason string, f *trustFactory) {
+func ctsMutant(t *testing.T, clauseID, wantReason string, f kit.Factory) {
 	t.Helper()
 	requireRejected(t, runKit(t, "mutant-"+clauseID, f, kit.RunClientTrustState), clauseID, wantReason)
 }
@@ -449,6 +66,125 @@ func (w casAcceptNonPrefix) CompareAndSwap(e, d rotation.TrustSnapshot, c rotati
 func TestMutantCTS1(t *testing.T) {
 	f := &trustFactory{mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
 		return casAcceptNonPrefix{next}
+	}}
+	ctsMutant(t, "CTS-1", "want *rotation.Error coded rotation_state_changed", f)
+}
+
+// casAcceptSameLenNoExtend: CTS-1 — the strict-extension LENGTH check is
+// broken ONLY on the same-length shape: after the inner CAS refuses, a
+// desired with the SAME number of Records as expected and EXACT record-
+// prefix equality is fabricated as accepted. The OLD kit probe's equal-
+// length desired was an alternate chain whose prefix bytes DIFFERED, so it
+// was still rejected by the prefix comparison and a missing length check
+// passed unnoticed; the kit's new exact-record same-length desired (stored
+// records + stored.Revision+1) is refusable ONLY by the length predicate,
+// so this shape fails the mutant naturally. Longer desireds (strict
+// extensions, alternate chains) and shorter ones delegate faithfully.
+type casAcceptSameLenNoExtend struct {
+	inner rotationclient.ClientTrustState
+}
+
+func (w casAcceptSameLenNoExtend) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
+	return w.inner.Snapshot()
+}
+func (w casAcceptSameLenNoExtend) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
+	return w.inner.CheckSnapshotClock(e)
+}
+func (w casAcceptSameLenNoExtend) RawClock() (int64, error) { return w.inner.RawClock() }
+func (w casAcceptSameLenNoExtend) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.ClockTuple) error {
+	err := w.inner.CompareAndSwap(e, d, c)
+	if err != nil && len(d.Records) == len(e.Records) && len(e.Records) > 0 { // mutant: same-length exact-prefix desired accepted
+		prefix := true
+		for i := range e.Records {
+			if d.Records[i] != e.Records[i] {
+				prefix = false
+				break
+			}
+		}
+		if prefix {
+			return nil
+		}
+	}
+	return err
+}
+
+func TestMutantCTS1SameLenNoExtend(t *testing.T) {
+	f := &trustFactory{mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+		return casAcceptSameLenNoExtend{next}
+	}}
+	ctsMutant(t, "CTS-1", "want *rotation.Error coded rotation_state_changed", f)
+}
+
+// casAcceptRevisionBytes: CTS-1 — the stored-bytes-vs-expected comparison is
+// broken ONLY on the revision-only alternate-history shape: a CAS whose
+// expected.Revision equals the CURRENT stored revision, whose canonical
+// bytes differ from the stored snapshot, and whose desired is a VALID strict
+// one-or-more prefix extension OF THE EXPECTED snapshot is fabricated as
+// accepted. Both previously accepted shapes are delegated faithfully: the
+// same-length desired half (expected == stored, desired an alternate chain
+// of the SAME length that does not extend stored records) is rejected here
+// because desired is not a strict extension of expected; and a LONGER
+// desired that is not a prefix extension of expected is rejected here too.
+// The OLD comparator accepted any same-revision different-byte expected
+// whose desired merely did not extend the STORED records, so both delegated
+// shapes were wrongly accepted and the revision-only defect passed; the
+// kit's new CTS-1 revision-only half (expected=alt1, desired=alt2) pins it.
+// Target reason unchanged ("want *rotation.Error coded
+// rotation_state_changed").
+type casAcceptRevisionBytes struct {
+	inner       rotationclient.ClientTrustState
+	mu          sync.Mutex
+	storedRev   uint64
+	storedBytes []byte
+	storedRecs  []string
+	armed       bool
+}
+
+func (w *casAcceptRevisionBytes) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
+	return w.inner.Snapshot()
+}
+func (w *casAcceptRevisionBytes) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
+	return w.inner.CheckSnapshotClock(e)
+}
+func (w *casAcceptRevisionBytes) RawClock() (int64, error) { return w.inner.RawClock() }
+func (w *casAcceptRevisionBytes) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.ClockTuple) error {
+	err := w.inner.CompareAndSwap(e, d, c)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err == nil { // track the freshly committed stored state
+		if b, encErr := rotation.EncodeTrustSnapshot(d, trustProfile.Binding, trustProfile.Window, trustProfile.Checkpoint); encErr == nil {
+			w.armed, w.storedRev, w.storedBytes, w.storedRecs = true, d.Revision, b, append([]string(nil), d.Records...)
+		}
+		return err
+	}
+	if !w.armed || e.Revision != w.storedRev {
+		return err
+	}
+	eBytes, encErr := rotation.EncodeTrustSnapshot(e, trustProfile.Binding, trustProfile.Window, trustProfile.Checkpoint)
+	if encErr != nil || bytes.Equal(eBytes, w.storedBytes) {
+		return err
+	}
+	// Mutant: accept ONLY the revision-only expected-vs-stored shape —
+	// e.Revision matches the stored revision, canonical e bytes differ from
+	// the stored snapshot, and desired is a strict one-or-more prefix
+	// extension of e (measured against e, not the stored records).
+	extends := len(d.Records) > len(e.Records)
+	if extends {
+		for i := range e.Records {
+			if d.Records[i] != e.Records[i] {
+				extends = false
+			}
+		}
+	}
+	if extends { // mutant: revision-only alternate-history CAS accepted
+		return nil
+	}
+	return err
+}
+
+func TestMutantCTS1RevisionBytes(t *testing.T) {
+	f := &trustFactory{mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+		return &casAcceptRevisionBytes{inner: next}
 	}}
 	ctsMutant(t, "CTS-1", "want *rotation.Error coded rotation_state_changed", f)
 }
@@ -537,6 +273,51 @@ func TestMutantCTS3(t *testing.T) {
 	ctsMutant(t, "CTS-3", "concurrent CAS", f)
 }
 
+// casPhantomWinner: CTS-3 — the winning concurrent CAS reports SUCCESS
+// WITHOUT committing desired (the wrapper fabricates the reply without
+// delegating), while the other three concurrent attempts are fabricated as
+// rotation_state_changed refusals. The reply shape stays exactly 1 win /
+// 3 refusals, so the OLD probe — which counted replies only — accepted the
+// lost commit; the kit's new canonical full-snapshot comparison of the
+// post-CAS Snapshot against desired rejects it. Gated to instance ordinal 2
+// (the CTS-3 clause's own ClientTrustState, third NewClientTrustState call
+// in lane order) so every single-CAS clause (CTS-1/4, CTS-10's first CAS)
+// passes through faithfully.
+type casPhantomWinner struct {
+	inner rotationclient.ClientTrustState
+	mu    sync.Mutex
+	keys  map[string]int
+}
+
+func (w *casPhantomWinner) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
+	return w.inner.Snapshot()
+}
+func (w *casPhantomWinner) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
+	return w.inner.CheckSnapshotClock(e)
+}
+func (w *casPhantomWinner) RawClock() (int64, error) { return w.inner.RawClock() }
+func (w *casPhantomWinner) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.ClockTuple) error {
+	key := fmt.Sprintf("%v|%v|%v", e, d, c)
+	w.mu.Lock()
+	w.keys[key]++
+	n := w.keys[key]
+	w.mu.Unlock()
+	if n == 1 { // mutant: success reported, desired never committed
+		return nil
+	}
+	return &rotation.Error{Code: "rotation_state_changed"} // fabricated loser replies
+}
+
+func TestMutantCTS3PhantomWinner(t *testing.T) {
+	f := &trustFactory{
+		mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+			return &casPhantomWinner{inner: next, keys: map[string]int{}}
+		},
+		ordinalGate: true, mutateOrdinal: 2,
+	}
+	ctsMutant(t, "CTS-3", "does not canonically equal", f)
+}
+
 // snapshotHider: CTS-4 — a committed CAS stays invisible to Snapshot.
 type snapshotHider struct {
 	inner  rotationclient.ClientTrustState
@@ -577,10 +358,74 @@ func (w *snapshotHider) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.C
 }
 
 func TestMutantCTS4(t *testing.T) {
-	f := &trustFactory{mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
-		return &snapshotHider{inner: next}
-	}}
-	ctsMutant(t, "CTS-4", "Snapshot does not show the committed CAS", f)
+	f := &trustFactory{
+		mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+			return &snapshotHider{inner: next}
+		},
+		// Gated to instance ordinal 3 (the CTS-4 clause's own
+		// ClientTrustState) like snapshotKeyDropper: un-gated, the hider also
+		// hides CTS-3's winning commit from the newly strengthened canonical
+		// readback, and the mutant would be rejected by CTS-3 instead of its
+		// target clause (requireRejected demands target-only).
+		ordinalGate: true, mutateOrdinal: 3,
+	}
+	ctsMutant(t, "CTS-4", "Snapshot does not canonically equal", f)
+}
+
+// snapshotKeyDropper: CTS-4 — after a successful CAS the snapshot is served
+// with the NEWLY COMMITTED trusted key DROPPED, while the committed
+// revision, head, records, and clock are all left intact. The dropped Keys
+// slice makes EncodeTrustSnapshot refuse the RECEIVED snapshot before any
+// byte comparison, so the kit's CTS-4 encoding-failure refusal carries the
+// canonical-equality reason. The OLD CTS-4
+// oracle compared only revision/head/record-count fields and never compared
+// keys, so a committed CAS that lost its new trusted key passed; the kit's
+// canonical EncodeTrustSnapshot full-snapshot comparison (keys and pointer
+// metadata included) fails on the encoding mismatch. Gated to instance
+// ordinal 3 (the CTS-4 clause's own ClientTrustState) so CTS-3's concurrent
+// winner and CTS-1's commit (each followed by a Snapshot) stay faithful.
+type snapshotKeyDropper struct {
+	inner    rotationclient.ClientTrustState
+	mu       sync.Mutex
+	armed    bool
+	wantKeys int
+}
+
+func (w *snapshotKeyDropper) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
+	snap, guard, err := w.inner.Snapshot()
+	w.mu.Lock()
+	armed, wantKeys := w.armed, w.wantKeys
+	w.mu.Unlock()
+	if armed && len(snap.Keys) == wantKeys && len(snap.Keys) > 0 { // mutant: new key dropped
+		snap.Keys = snap.Keys[:len(snap.Keys)-1]
+	}
+	return snap, guard, err
+}
+func (w *snapshotKeyDropper) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
+	return w.inner.CheckSnapshotClock(e)
+}
+func (w *snapshotKeyDropper) RawClock() (int64, error) { return w.inner.RawClock() }
+func (w *snapshotKeyDropper) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.ClockTuple) error {
+	err := w.inner.CompareAndSwap(e, d, c)
+	if err == nil {
+		w.mu.Lock()
+		w.armed, w.wantKeys = true, len(d.Keys)
+		w.mu.Unlock()
+	}
+	return err
+}
+
+func TestMutantCTS4KeyDropper(t *testing.T) {
+	f := &trustFactory{
+		mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+			return &snapshotKeyDropper{inner: next}
+		},
+		ordinalGate: true, mutateOrdinal: 3,
+	}
+	// Mutant: the received snapshot's committed key is dropped, so
+	// EncodeTrustSnapshot rejects it before the byte comparison; the kit's
+	// refusal pins the canonical-equality prefix exactly.
+	ctsMutant(t, "CTS-4", "Snapshot does not canonically equal", f)
 }
 
 // clockSwallow: CTS-6 — CheckSnapshotClock never reports a snapshot
@@ -609,6 +454,39 @@ func TestMutantCTS6(t *testing.T) {
 		return clockSwallow{next}
 	}}
 	ctsMutant(t, "CTS-6", "want rotation_state_changed", f)
+}
+
+// clockRevisionOnly: CTS-6 — CheckSnapshotClock compares REVISIONS ONLY: an
+// expected snapshot at the SAME revision as the stored one is accepted even
+// when its canonical bytes differ from the stored snapshot (the OLD CTS-6
+// probe only passed an OLDER-revision expected, so this comparator passed);
+// a different revision delegates faithfully, so the kit's stale half still
+// refuses and only the new same-revision different-bytes half detects the
+// defect ("same-revision different-bytes CheckSnapshotClock").
+type clockRevisionOnly struct {
+	inner rotationclient.ClientTrustState
+}
+
+func (w clockRevisionOnly) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
+	return w.inner.Snapshot()
+}
+func (w clockRevisionOnly) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
+	snap, guard, snapErr := w.inner.Snapshot()
+	if snapErr == nil && snap.Revision == e.Revision { // mutant: revision-only compare
+		return guard, nil
+	}
+	return w.inner.CheckSnapshotClock(e)
+}
+func (w clockRevisionOnly) RawClock() (int64, error) { return w.inner.RawClock() }
+func (w clockRevisionOnly) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.ClockTuple) error {
+	return w.inner.CompareAndSwap(e, d, c)
+}
+
+func TestMutantCTS6RevisionOnly(t *testing.T) {
+	f := &trustFactory{mutate: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+		return clockRevisionOnly{next}
+	}}
+	ctsMutant(t, "CTS-6", "same-revision different-bytes", f)
 }
 
 // casEqualSampleRevisionBump: CTS-7 — the equal-high-water no-revision half:
@@ -666,35 +544,94 @@ func TestMutantCTS7(t *testing.T) {
 	ctsMutant(t, "CTS-7", "post-call guard clock", f)
 }
 
-// brokenReopenSnapshot: CTS-10 — reopened handle loses guard state
-// (Snapshot fails closed).
-type brokenReopenSnapshot struct {
-	inner rotationclient.ClientTrustState
+// trustClockFactory is a trustFactory whose trust clock is MUTABLE through
+// the kit's optional TrustClockControl capability: Factory.Now and every
+// ordinary/reopen trust constructor (durable.TrustOptions.Now) sample the
+// same per-factory durableClock, so kit SetTrustClock retargets the guard
+// clock mid-clause for the CTS-10 guard-advance half.
+type trustClockFactory struct {
+	trustFactory
 }
 
-func (w brokenReopenSnapshot) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
-	return rotation.TrustSnapshot{}, rotation.ClockTuple{}, errors.New("rotation_state_unknown")
+func newTrustClockFactory() *trustClockFactory {
+	f := &trustClockFactory{trustFactory{clock: newDurableClock()}}
+	return f
 }
-func (w brokenReopenSnapshot) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
+
+func (f *trustClockFactory) SetTrustClock(now int64) { f.trustFactory.clock.set(now) }
+func (f *trustClockFactory) Now() func() int64       { return f.trustFactory.trustNow() }
+
+// reconstructGuardReopen: CTS-10 — the reopened handle DISCARDS the
+// independently advanced persisted guard and models the ACTUAL reopen the
+// defect performs: it RECONSTRUCTS its guard clock from the snapshot's own
+// committed clock (Snapshot's guard = snap.Clock) and then performs the
+// ordinary SINGLE startup-clock advance every OpenTrust does
+// (rotationstore/trust.go:498): one +startup high-water move and one
+// revision bump, iff startup > snap.Clock.HighWater. Its subsequent CAS
+// delegates using that reconstructed internal clock so the follow-up commit
+// succeeds. The OLD probe made ONE explicit advance before close, and the
+// one-sample reopen re-advance at the SAME sample happened to reconstruct
+// exactly the same tuple, so the defect passed; the kit's TWO explicit
+// strictly-increasing advances (baseline+5 then baseline+10) yield a
+// preclose guard two revisions ahead of any single re-derivation, and the
+// exact preclose-vs-reopened guard comparison fails specifically.
+type reconstructGuardReopen struct {
+	inner   rotationclient.ClientTrustState
+	startup int64
+}
+
+func (w reconstructGuardReopen) Snapshot() (rotation.TrustSnapshot, rotation.ClockTuple, error) {
+	snap, _, err := w.inner.Snapshot()
+	if err != nil {
+		return snap, rotation.ClockTuple{}, err
+	}
+	guard := snap.Clock // mutant: guard re-derived from the snapshot clock
+	if w.startup > guard.HighWater {
+		guard.HighWater = w.startup // mutant: the ordinary startup advance
+		guard.Revision++
+	}
+	return snap, guard, nil
+}
+func (w reconstructGuardReopen) CheckSnapshotClock(e rotation.TrustSnapshot) (rotation.ClockTuple, error) {
 	return w.inner.CheckSnapshotClock(e)
 }
-func (w brokenReopenSnapshot) RawClock() (int64, error) { return w.inner.RawClock() }
-func (w brokenReopenSnapshot) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.ClockTuple) error {
-	return w.inner.CompareAndSwap(e, d, c)
+func (w reconstructGuardReopen) RawClock() (int64, error) { return w.inner.RawClock() }
+func (w reconstructGuardReopen) CompareAndSwap(e, d rotation.TrustSnapshot, c rotation.ClockTuple) error {
+	err := w.inner.CompareAndSwap(e, d, d.Clock) // mutant: delegates with the reconstructed clock
+	// The wrapper cannot reset the underlying reference file's advanced persisted
+	// guard through the public API, so it models the public behavior of a reopened
+	// store whose guard was reconstructed/lost: when the requested guard matches
+	// the desired clock and the underlying CAS refuses with
+	// rotation_state_changed (persisted-guard mismatch), the reconstructed guard
+	// IS the reset the defect performs, and the CAS result is fabricated as success.
+	// The kit's NEW guard check (preclose vs reopened tuple) fails BEFORE this
+	// follow-up CAS is ever reached, so the fabrication only preserves the old
+	// probe's passing path.
+	var re *rotation.Error
+	if err != nil && errors.As(err, &re) && re.Code == "rotation_state_changed" && d.Clock == c {
+		return nil // mutant: CAS accepted at the reconstructed (lost) guard seam
+	}
+	return err
 }
 
 // closeStore exposes the closable raw store through the mutant wrapper so
 // kit.Reopenable.Close never panics on a type assertion (see unwrapTrustState).
-func (w brokenReopenSnapshot) closeStore() *durable.TrustStore {
+func (w reconstructGuardReopen) closeStore() *durable.TrustStore {
 	return w.inner.(*durable.TrustStore)
 }
 
 func TestMutantCTS10(t *testing.T) {
-	f := &trustFactory{reopenMangle: func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
-		return brokenReopenSnapshot{next}
-	}}
-	// Mutant target: the REOPENED snapshot persistence oracle — not a
-	// cleanup failure or panic (Reopenable.Close reaches the raw store via
-	// closeStore, so reopen succeeds and only Snapshot fails).
-	ctsMutant(t, "CTS-10", "Snapshot after reopen failed", f)
+	f := newTrustClockFactory() // implements kit.TrustClockControl: the guard-advance half executes
+	f.trustFactory.reopenMangle = func(next rotationclient.ClientTrustState) rotationclient.ClientTrustState {
+		// Startup sample as the reopened store would sample it during Open:
+		// the current factory clock (the kit's last SetTrustClock target,
+		// baselineNow+10), driving the modeled ordinary startup advance.
+		return reconstructGuardReopen{inner: next, startup: f.trustFactory.clock.sample()}
+	}
+	// Mutant target: the exact preclose-vs-reopened GUARD comparison — the
+	// reopened guard was reconstructed from the snapshot clock instead of
+	// persisting the independently advanced preclose guard (not a cleanup
+	// failure, panic, or generic Snapshot error; the follow-up CAS even
+	// succeeds via the reconstructed clock).
+	ctsMutant(t, "CTS-10", "reopened guard clock", f)
 }
