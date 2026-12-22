@@ -35,9 +35,9 @@ type receipt struct {
 	Message        json.RawMessage `json:"message"`
 }
 
-// errOutput ends the command: an event could not be handed over, or the
+// ErrOutput ends the command: an event could not be handed over, or the
 // receipt log could not be restored or replaced safely.
-var errOutput = errors.New("event output or receipt log failed")
+var ErrOutput = errors.New("event output or receipt log failed")
 
 // Fixed diagnostic lines: no dynamic text reaches stderr.
 const (
@@ -301,7 +301,7 @@ func (s *receiptSink) stop() error {
 	defer s.io.Unlock()
 	s.stopped = true
 	if s.broken || s.printing {
-		return errOutput
+		return ErrOutput
 	}
 	return nil
 }

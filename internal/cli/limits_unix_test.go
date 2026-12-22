@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
+	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/eventsreceiver"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 )
 
@@ -505,5 +506,13 @@ func TestOwnedPipeBrokenOutputAndBackpressure(t *testing.T) {
 				fail(errors.New("expected exactly initialize, initialized, tools/list and one terminal Write; no retry"))
 			}
 		})
+	}
+}
+
+// An output or receipt log failure is not a configuration error.
+func TestReportNamesAnEventsOutputFailure(t *testing.T) {
+	var diagnostics bytes.Buffer
+	if status := report(&diagnostics, eventsreceiver.ErrOutput); status != 1 || diagnostics.String() != "jack: event output or receipt log failed\n" {
+		t.Fatalf("status %d, diagnostics %q", status, diagnostics.String())
 	}
 }

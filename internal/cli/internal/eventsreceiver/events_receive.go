@@ -328,7 +328,7 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer, diag *diag
 		return sink.stop()
 	case <-sink.failed:
 		_ = server.Close()
-		return errOutput
+		return ErrOutput
 	case serveErr := <-serveErr:
 		if errors.Is(serveErr, http.ErrServerClosed) {
 			return sink.stop()

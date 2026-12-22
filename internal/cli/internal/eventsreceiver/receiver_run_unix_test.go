@@ -296,7 +296,7 @@ func TestReceiverCancellationDoesNotWaitForABlockedOutput(t *testing.T) {
 	_, done, stateFile := cancelWhilePrinting(t)
 	select {
 	case err := <-done:
-		if !errors.Is(err, errOutput) {
+		if !errors.Is(err, ErrOutput) {
 			t.Fatalf("result = %v", err)
 		}
 	case <-time.After(time.Minute):
@@ -316,7 +316,7 @@ func TestReceiverReportsAnOutputErrorDuringShutdown(t *testing.T) {
 	release, done, _ := cancelWhilePrinting(t)
 	<-stopping
 	release(errors.New("closed pipe"))
-	if err := <-done; !errors.Is(err, errOutput) {
+	if err := <-done; !errors.Is(err, ErrOutput) {
 		t.Fatalf("result = %v", err)
 	}
 }

@@ -559,7 +559,7 @@ func TestStopDoesNotWaitForABlockedOutput(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- sink.record(receivedForTest("evt_1")) }()
 	<-entered
-	if err := sink.stop(); !errors.Is(err, errOutput) {
+	if err := sink.stop(); !errors.Is(err, ErrOutput) {
 		t.Errorf("stop with a blocked output = %v", err)
 	}
 	sink.close()
