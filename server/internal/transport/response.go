@@ -216,9 +216,10 @@ type StreamTimer interface {
 
 type streamAfterFunc func(time.Duration, func()) StreamTimer
 
-// endWriteTimeout bounds the writes that end a stream (final response or
-// signal, jack-end and their flush); it runs on the injected stream timer.
-const endWriteTimeout = 30 * time.Second
+// streamWriteTimeout bounds the writes that open a stream and those that end it
+// (final response or signal, jack-end), flush included; frames in between are
+// bounded by the stream duration. It runs on the injected stream timer.
+const streamWriteTimeout = 30 * time.Second
 
 // streamHook starts and writes a text/event-stream answer to a request that opted in
 // with Jack-Accept: s1.
@@ -236,6 +237,9 @@ type streamHook struct {
 	identity string
 	// release frees the limiter slot held by the stream.
 	release func()
+	// request is the context of the HTTP request; unwatch detaches from it.
+	request context.Context
+	unwatch func() bool
 	// signing is the key and the authorization of the stream (3.1, 3.3, 5.1).
 	signing streamSigning
 	// notRequest marks an opt-in request whose body was not a request: it gets
@@ -314,7 +318,7 @@ func (s *streamHook) start(status int) bool {
 		Stop:       s.cancel,
 		Interrupt:  s.interruptWriter,
 		Deadline: func(expire func()) func() {
-			timer := s.timerAfterFunc(endWriteTimeout, expire)
+			timer := s.timerAfterFunc(streamWriteTimeout, expire)
 			return func() { timer.Stop() }
 		},
 		// 3.3: the slot and the lease are freed when the stream resolves, even
@@ -332,9 +336,20 @@ func (s *streamHook) start(status int) bool {
 	header.Set("X-Accel-Buffering", "no")
 	header.Set("Jack-Auth", session.HeaderValue())
 	header.Del("Content-Length")
-	s.w.WriteHeader(http.StatusOK)
-	flush()
 	s.session = session
+	// 3.3: a disconnect frees the slot even if the handler ignores it. net/http
+	// cancels with Canceled; an outer deadline leaves the client connected.
+	if s.request != nil {
+		s.unwatch = context.AfterFunc(s.request, func() {
+			if errors.Is(s.request.Err(), context.Canceled) {
+				session.Disconnect()
+			}
+		})
+	}
+	session.WriteOpen(func() {
+		s.w.WriteHeader(http.StatusOK)
+		flush()
+	})
 	s.durationAt = s.timerNow().Add(s.handler.streams.MaxStreamDuration)
 	d := s.handler.streams.MaxStreamDuration
 	if cutoff, ok := s.signing.cutoffNow(); ok {
@@ -455,17 +470,19 @@ func (s *streamHook) stopWith(end func(*stream.Session) error) {
 			<-s.session.Done()
 			// net/http reuses the writer once the handler returned.
 			s.session.WaitWriter()
+			if s.unwatch != nil {
+				s.unwatch()
+			}
 		}
 	})
 }
 
 func (s *streamHook) releaseResources() {
 	s.releaseOnce.Do(func() {
-		defer func() {
-			if s.release != nil {
-				s.release()
-			}
-		}()
+		// The slot first: whoever sees the lease released can take the slot.
+		if s.release != nil {
+			s.release()
+		}
 		releaseResponseAuthorization(s.signing.release)
 	})
 }

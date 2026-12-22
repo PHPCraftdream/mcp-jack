@@ -42,8 +42,8 @@ type SessionConfig struct {
 	Interrupt func()
 	// Final authorizes the key immediately before the end frame.
 	Final func() error
-	// Deadline, when set, bounds the terminal writes: it calls expire once the
-	// transport's budget is spent, unless stop is called first.
+	// Deadline, when set, bounds the opening and the terminal writes: it calls
+	// expire once the transport's budget is spent, unless stop is called first.
 	Deadline func(expire func()) (stop func())
 	// Done, when set, runs once when Session.Done resolves. It may run with the
 	// session's writer held, so it must not call back into the Session.
@@ -93,8 +93,8 @@ type Session struct {
 	doneOnce    sync.Once
 	onDone      func()
 
-	// deadlineMu guards the terminal-write deadline and keeps expire from
-	// touching the writer once done is closed.
+	// deadlineMu guards the write deadlines and keeps expire from touching the
+	// writer once done is closed.
 	deadlineMu   sync.Mutex
 	deadline     func(func()) func()
 	stopDeadline func()
@@ -488,10 +488,40 @@ func (s *Session) armDeadline() {
 	}
 }
 
-// expire interrupts a terminal write that outlived its budget and resolves the
-// session, so its resources are released even if the write never returns.
-func (s *Session) expire() {
+// WriteOpen runs the transport's write of the open header under the write
+// budget. It is called once, before the first frame.
+func (s *Session) WriteOpen(write func()) {
+	if s.deadline == nil {
+		write()
+		return
+	}
+	written := false // guarded by deadlineMu: a late expiry must not fire
+	stop := s.deadline(func() { s.resolve(&written) })
+	defer func() {
+		s.deadlineMu.Lock()
+		written = true
+		s.deadlineMu.Unlock()
+		stop()
+	}()
+	write()
+}
+
+// Disconnect resolves the session of a client that went away, interrupting a
+// write still in progress.
+func (s *Session) Disconnect() { s.expire() }
+
+// expire interrupts a write that outlived its budget and resolves the session,
+// so its resources are released even if the write never returns.
+func (s *Session) expire() { s.resolve(new(bool)) }
+
+// resolve interrupts the writer and aborts, unless the session is done or
+// *settled says the guarded write already returned.
+func (s *Session) resolve(settled *bool) {
 	s.deadlineMu.Lock()
+	if *settled {
+		s.deadlineMu.Unlock()
+		return
+	}
 	select {
 	case <-s.done:
 		s.deadlineMu.Unlock()

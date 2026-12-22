@@ -308,8 +308,11 @@ func TestStreamTimeoutInterruptsBlockedWriteReleasesIdentity(t *testing.T) {
 		Streams:   &transport.StreamOptions{MaxStreamDuration: time.Second},
 		TimerNow:  func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return timerClock },
 	}
-	transport.SetStreamTimers(&config, func(_ time.Duration, callback func()) transport.StreamTimer {
+	transport.SetStreamTimers(&config, func(d time.Duration, callback func()) transport.StreamTimer {
 		timer := &controlledStreamTimer{callback: callback}
+		if d == writeBudget {
+			return timer // only the duration poll is driven here
+		}
 		timers <- timer
 		return timer
 	})
@@ -456,8 +459,11 @@ func TestStreamLateSuccessorCutoffPollWritesEndBeforeActivation(t *testing.T) {
 		Streams:      &transport.StreamOptions{MaxStreamDuration: time.Hour},
 		TimerNow:     func() time.Time { return timerClock },
 	}
-	transport.SetStreamTimers(&config, func(_ time.Duration, callback func()) transport.StreamTimer {
+	transport.SetStreamTimers(&config, func(d time.Duration, callback func()) transport.StreamTimer {
 		timer := &controlledStreamTimer{callback: callback}
+		if d == writeBudget {
+			return timer // only the duration poll is driven here
+		}
 		timers <- timer
 		return timer
 	})

@@ -517,7 +517,7 @@ func (h *handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 			admissible = true
 		}
 	}
-	hook := &streamHook{handler: h, result: res, body: body, w: w, cancel: cancel,
+	hook := &streamHook{handler: h, result: res, body: body, w: w, cancel: cancel, request: r.Context(),
 		identity: streamIdentity(res), enabled: admissible, notRequest: optIn && !admissible,
 		timerNow: h.timerNow, timerAfterFunc: h.timerAfterFunc}
 	defer hook.finish()
