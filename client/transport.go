@@ -267,9 +267,31 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, vErr
 	}
 
-	resp.Body = io.NopCloser(bytes.NewReader(respBody))
+	resp.Body = &verifiedBody{Reader: bytes.NewReader(respBody), data: respBody}
 	resp.ContentLength = int64(len(respBody))
 	return resp, nil
+}
+
+// verifiedBody is the body RoundTrip hands out: data is a buffer RoundTrip
+// read itself and nothing else references, within maxBodyBytes and verified.
+type verifiedBody struct {
+	*bytes.Reader
+	data []byte
+}
+
+func (*verifiedBody) Close() error { return nil }
+
+// readVerified returns the whole body of a response. An unread verifiedBody
+// gives up its buffer instead of being copied; anything else (a body wrapped
+// by http.Client.Timeout included) is read with the cap.
+func readVerified(body io.Reader) ([]byte, error) {
+	if owned, ok := body.(*verifiedBody); ok && owned.data != nil && owned.Len() == len(owned.data) {
+		data := owned.data
+		owned.data = nil
+		owned.Reset(nil)
+		return data, nil
+	}
+	return readCapped(body, maxBodyBytes)
 }
 
 // OpenStream signs req, sends it with the unsigned `Jack-Accept: s1` request

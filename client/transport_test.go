@@ -116,6 +116,9 @@ func TestTransportRoundTripHappyPath(t *testing.T) {
 		t.Fatalf("Do: %v", err)
 	}
 	defer resp.Body.Close()
+	if _, ok := resp.Body.(*verifiedBody); !ok {
+		t.Fatalf("body = %T, want *verifiedBody", resp.Body)
+	}
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
@@ -927,5 +930,29 @@ func TestLegacyRecoveryNeeded(t *testing.T) {
 				t.Fatalf("legacyRecoveryNeeded(%q, %q) = %v, want %v", c.sent, c.current, got, c.want)
 			}
 		})
+	}
+}
+
+// RoundTrip's verified buffer changes hands without a second copy; a partly
+// read or already taken body is read like any other.
+func TestReadVerifiedTakesTheBufferOnce(t *testing.T) {
+	data := []byte("verified")
+	body := func() *verifiedBody { return &verifiedBody{Reader: bytes.NewReader(data), data: data} }
+
+	whole := body()
+	got, err := readVerified(whole)
+	if err != nil || len(got) != len(data) || &got[0] != &data[0] {
+		t.Fatalf("readVerified = %q, %v; want the buffer itself", got, err)
+	}
+	if again, err := readVerified(whole); err != nil || len(again) != 0 {
+		t.Fatalf("second take = %q, %v; want empty", again, err)
+	}
+
+	partial := body()
+	if _, err := partial.Read(make([]byte, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if rest, err := readVerified(partial); err != nil || string(rest) != "rified" {
+		t.Fatalf("partly read = %q, %v", rest, err)
 	}
 }

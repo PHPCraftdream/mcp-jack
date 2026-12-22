@@ -20,6 +20,7 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/mcpversion"
 )
 
 const modernBridgeWorkers = 8
@@ -34,6 +35,7 @@ func isBridgeStreamMethod(method string) bool {
 	}
 }
 
+// modernStreamAbort is the failure of one stream that leaves the bridge serving.
 type modernStreamAbort struct{ cause error }
 
 func (e *modernStreamAbort) Error() string { return "modern stream aborted: " + e.cause.Error() }
@@ -93,7 +95,7 @@ func writeModernFrame(ctx context.Context, out io.Writer, body []byte) error {
 func probeBridgeEra(ctx context.Context, c *transport.Connection) error {
 	probeCtx, cancel := context.WithTimeout(ctx, 3*c.Timeout)
 	defer cancel()
-	attempted := modern.ModernMin
+	attempted := mcpversion.Modern
 	for range 2 {
 		rm, err := modern.BuildRequestMirrors(attempted, "server/discover", nil,
 			map[string]any{"name": "mcp-jack", "version": "0.1.0"})
@@ -129,7 +131,7 @@ func probeBridgeEra(ctx context.Context, c *transport.Connection) error {
 			return command.ErrProtocol
 		}
 		decision := modern.DetectEraAttempt(reply.Status, true, reply.Body,
-			[]string{modern.ModernMin, wire.ProtocolVersion, "2025-06-18"}, attempted)
+			[]string{mcpversion.Modern, wire.ProtocolVersion, "2025-06-18"}, attempted)
 		switch decision.Action {
 		case modern.ActionStayModern:
 			c.Era = string(client.EraModern)
@@ -140,7 +142,7 @@ func probeBridgeEra(ctx context.Context, c *transport.Connection) error {
 		case modern.ActionRetryWithSupported:
 			if len(decision.Supported) > 0 {
 				v := decision.Supported[0]
-				if v == modern.ModernMin {
+				if v == mcpversion.Modern {
 					attempted = v
 					continue
 				}
@@ -496,21 +498,21 @@ func RelayModernFrame(ctx context.Context, c *transport.Connection, out io.Write
 				return nil
 			}
 			if nextErr != nil {
-				var streamErr *clientstream.Error
-				if errors.As(nextErr, &streamErr) && streamErr.Code == clientstream.BadFrame && strings.Contains(streamErr.Message, "raw CR or LF") {
-					if stderr != nil {
-						_, _ = io.WriteString(stderr, "jack: stream was aborted\n")
-					}
-					return &modernStreamAbort{cause: nextErr}
-				}
 				return nextErr
 			}
 			data := []byte(message)
-			if len(data) > wire.MaxBody || bytes.ContainsAny(data, "\r\n") {
+			// The only failures that end this request alone (spec 05 6.2).
+			var cause error
+			if bytes.ContainsAny(data, "\r\n") {
+				cause = &clientstream.Error{Code: clientstream.BadFrame, Message: "data value contains a raw CR or LF"}
+			} else if len(data) > wire.MaxBody {
+				cause = command.ErrProtocol
+			}
+			if cause != nil {
 				if stderr != nil {
 					_, _ = io.WriteString(stderr, "jack: stream was aborted\n")
 				}
-				return &modernStreamAbort{cause: command.ErrProtocol}
+				return &modernStreamAbort{cause: cause}
 			}
 			if _, err := wire.Object(data); err != nil {
 				return command.ErrProtocol
@@ -525,20 +527,6 @@ func RelayModernFrame(ctx context.Context, c *transport.Connection, out io.Write
 	}
 	if _, err := wire.ResponseObject(reply.Body, id); err != nil {
 		return err
-	}
-	if request && method == "initialize" {
-		if reply.Status != http.StatusOK {
-			return command.ErrProtocol
-		}
-		response, err := wire.Object(reply.Body)
-		result, resultErr := wire.Members(response["result"])
-		info, infoErr := wire.Members(result["serverInfo"])
-		if err != nil || resultErr != nil || infoErr != nil || len(response["error"]) != 0 || wire.Text(result["protocolVersion"]) != "2026-07-28" || wire.Text(info["name"]) == "" || wire.Text(info["version"]) == "" {
-			return command.ErrProtocol
-		}
-		if _, err := wire.Members(result["capabilities"]); err != nil {
-			return command.ErrProtocol
-		}
 	}
 	return writeModernFrame(ctx, out, reply.Body)
 }

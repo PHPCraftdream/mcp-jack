@@ -1,11 +1,9 @@
 // Package stream implements the server side of the signed streams profile
-// (spec 05 sections 1-3): the Jack-Accept opt-in, the open header and the
-// signed frame chain of an accepted response stream.
+// (spec 05 sections 1-3): the open header and the signed frame chain of an accepted response stream.
 package stream
 
 import (
 	"errors"
-	"strings"
 	"sync"
 	"time"
 )
@@ -90,54 +88,6 @@ func GrantHeartbeat(requested, window time.Duration) time.Duration {
 		requestedMillis = maxMillis
 	}
 	return time.Duration(requestedMillis) * time.Millisecond
-}
-
-// AcceptsS1 reports whether the Jack-Accept header lines of 1.1 carry the
-// token s1 at least once.
-func AcceptsS1(values []string) bool {
-	for _, line := range values {
-		for _, token := range acceptTokens(line) {
-			if token == "s1" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// acceptTokens parses one Jack-Accept line with the grammar of 1.1. A line the
-// grammar does not admit contributes no token, so it yields nil.
-func acceptTokens(line string) []string {
-	line = strings.Trim(line, " ")
-	if line == "" {
-		return nil
-	}
-	parts := strings.Split(line, ",")
-	tokens := make([]string, 0, len(parts))
-	for _, part := range parts {
-		part = strings.Trim(part, " ")
-		if !isAcceptToken(part) {
-			return nil
-		}
-		tokens = append(tokens, part)
-	}
-	return tokens
-}
-
-// isAcceptToken reports whether s is 1*( %x2D / %x30-39 / %x41-5A / %x61-7A ).
-func isAcceptToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '-', c >= '0' && c <= '9', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // Limiter bounds concurrent streams per authenticated identity (3.3).

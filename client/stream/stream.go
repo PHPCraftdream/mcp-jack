@@ -102,9 +102,6 @@ type Stream = impl.Stream
 // s1 stream, verified as an ordinary v1 response (spec 05 section 1.4).
 type VerifiedResponse = impl.VerifiedResponse
 
-// NotStreamError reports an answer that is not an s1 stream.
-type NotStreamError = impl.NotStreamError
-
 // ErrNotStream reports a response that is not an s1 stream.
 var ErrNotStream = impl.ErrNotStream
 

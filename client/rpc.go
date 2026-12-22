@@ -72,6 +72,7 @@ import (
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client/internal/modern"
 	"github.com/PHPCraftdream/mcp-jack/client/internal/urlpolicy"
+	"github.com/PHPCraftdream/mcp-jack/internal/mcpversion"
 )
 
 // Era selects the request era of the client (spec 04 section 6).
@@ -465,7 +466,7 @@ func (c *Client) ResetEra() {
 // implementedVersions lists the protocol versions this client speaks, modern
 // first: it is the client side of the C9 -32022 supported-version overlap.
 func (c *Client) implementedVersions() []string {
-	return []string{modern.ModernMin, legacyProtocolVersion, legacyProtocolVersionOld}
+	return []string{mcpversion.Modern, legacyProtocolVersion, legacyProtocolVersionOld}
 }
 
 // buildLegacyCallBody marshals the legacy-era tools/call request. The
@@ -538,7 +539,7 @@ func (c *Client) roundTrip(ctx context.Context, signer Signer, body []byte, head
 		return 0, nil, nil, &RedirectRefusedError{Status: resp.StatusCode}
 	}
 
-	raw, err := readCapped(resp.Body, maxBodyBytes)
+	raw, err := readVerified(resp.Body)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("jack client: reading response body: %w", err)
 	}
@@ -665,13 +666,13 @@ func (c *Client) callAuto(ctx context.Context, signer Signer, tool string, args 
 	if signer == nil {
 		signer = c.signer
 	}
-	status, raw, err := c.probeEra(ctx, signer, modern.ModernMin)
+	status, raw, err := c.probeEra(ctx, signer, mcpversion.Modern)
 	if err != nil {
 		// A transport or verification error proves no era and is returned
 		// unchanged.
 		return err
 	}
-	return c.finishAuto(ctx, signer, modern.ModernMin, status, raw, tool, args, out)
+	return c.finishAuto(ctx, signer, mcpversion.Modern, status, raw, tool, args, out)
 }
 
 // finishAuto applies the C9 decision to the verified probe answer at attempted
@@ -693,7 +694,7 @@ func (c *Client) finishAuto(ctx context.Context, signer Signer, attempted string
 	case modern.ActionRetryWithSupported:
 		if len(decision.Supported) > 0 {
 			v := decision.Supported[0]
-			if v == modern.ModernMin {
+			if v == mcpversion.Modern {
 				// Probe the mutually implemented modern version once: only
 				// that verified answer may select (or unselect) the era.
 				status, raw, err := c.probeEra(ctx, signer, v)
@@ -791,7 +792,7 @@ func (c *Client) CallTool(ctx context.Context, tool string, arguments any, out a
 		return err
 	}
 	if era == EraModern {
-		status, raw, err := c.callProjected(ctx, nil, modernToolsPlan, modern.ModernMin, tool, args)
+		status, raw, err := c.callProjected(ctx, nil, modernToolsPlan, mcpversion.Modern, tool, args)
 		if err != nil {
 			return err
 		}

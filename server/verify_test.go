@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
@@ -432,5 +433,28 @@ func TestWebhookKeyNativeDispatchOptIn(t *testing.T) {
 	res = v.Verify(req)
 	if res.Accepted || res.HTTPStatus != 403 || res.Code != jack.CodeOperationDenied {
 		t.Fatalf("without WebhookKeys: result = %+v, want 403 operation_denied", res)
+	}
+}
+
+// The facade types are aliases of internal ones, so every exported field is
+// public API: the middleware's own switches must not become one.
+func TestPublicTypesExportNoMiddlewareInternals(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  []string
+	}{
+		{Request{}, []string{"Method", "Target", "AuthValues", "Body"}},
+		{Result{}, []string{"Accepted", "Kid", "Identity", "HTTPStatus", "Code", "Message", "NonceRecorded", "RequestSig", "RPCID", "Tool", "Native", "Structured", "Audit"}},
+		{HandlerConfig{}, []string{"Verifier", "ServerKey", "ResponseSigner", "ResponseKeys", "MaxBodyBytes", "MaxResponseBytes", "Profile", "Streams", "TimerNow"}},
+	} {
+		var got []string
+		for _, field := range reflect.VisibleFields(reflect.TypeOf(tc.value)) {
+			if field.IsExported() {
+				got = append(got, field.Name)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%T exports %v, want %v", tc.value, got, tc.want)
+		}
 	}
 }
