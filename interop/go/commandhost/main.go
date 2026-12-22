@@ -1,5 +1,6 @@
 // Command commandhost runs the SDK management commands for the identity and
-// cross tests (spec 07 section 9).
+// cross tests (spec 07 section 9). A leading `--host-program LABEL` sets the
+// program label.
 package main
 
 import (
@@ -18,7 +19,11 @@ func main() {
 		}
 		return
 	}
+	program := "jack"
+	if len(args) >= 2 && args[0] == "--host-program" {
+		program, args = args[1], args[2:]
+	}
 	os.Exit(commands.Run(context.Background(), args, commands.Options{
-		Program: "jack", Stdout: os.Stdout, Stderr: os.Stderr,
+		Program: program, Stdout: os.Stdout, Stderr: os.Stderr,
 	}))
 }

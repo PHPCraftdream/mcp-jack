@@ -21,7 +21,7 @@ async function whoami() {
   const ts = Math.floor(Date.now() / 1000);
   const nonce = randomBytes(16).toString('base64url');
   const url = new URL(config.endpoint);
-  const sig = signText(seed, requestSigningString('POST', url.pathname, config.aud, kid, ts, nonce, Buffer.from(body)));
+  const sig = signText(seed, requestSigningString({ method: 'POST', target: url.pathname, aud: config.aud, kid, ts, nonce, body: Buffer.from(body) }));
   const headers = {
     Accept: 'application/json, text/event-stream',
     'Content-Type': is('header') ? 'application/json; charset=utf-8' : 'application/json',
@@ -66,7 +66,7 @@ function refuse(id) {
 if (args[0] === '--host-names') {
   process.stdout.write(JSON.stringify(is('missing-command') ? NAMES.slice(1) : NAMES));
 } else if (args[0] === 'help') {
-  process.stdout.write(is('changed-help') ? HELP.replace('FILE', 'PATH') : HELP);
+  process.stdout.write(is('changed-help') || is('between-subjects') ? HELP.replace('FILE', 'PATH') : HELP);
 } else if (args[0] === 'whoami') await whoami();
 else if (args[0] === 'keygen') keygen();
 else if (is('extra-option') && args.includes('--kid')) refuse('config');

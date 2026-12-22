@@ -103,7 +103,9 @@ async function makeDirty(run, sdk) {
   run.cleanups.push(kill);
   const port = await readyPort(child);
   const sent = { ts: Math.floor(Date.now() / 1000), nonce: b64u(randomBytes(16)) };
-  const signing = requestSigningString('GET', '/mcp', AUD, KEYS.alice.kid, sent.ts, sent.nonce, Buffer.alloc(0));
+  const signing = requestSigningString({
+    method: 'GET', target: '/mcp', aud: AUD, kid: KEYS.alice.kid, ts: sent.ts, nonce: sent.nonce, body: Buffer.alloc(0),
+  });
   sent.sig = signText(KEYS.alice.seed, signing);
   const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
     headers: { 'Jack-Auth': `v1 kid=${KEYS.alice.kid},ts=${sent.ts},nonce=${sent.nonce},sig=${sent.sig}` },

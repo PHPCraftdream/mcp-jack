@@ -69,8 +69,11 @@ export function expectedRequest(tool, args, { caller = KEYS.alice, modern = fals
   const meta = modern ? {
     _meta: { 'io.modelcontextprotocol/clientCapabilities': {}, 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
   } : {};
+  // The exact header set of a request: no User-Agent, no Accept-Encoding and
+  // nothing else. Names are compared in lower case and in any order.
   const headers = [
     ['accept', 'application/json, text/event-stream'],
+    ['connection', 'close'],
     ['content-length', '<length>'],
     ['content-type', 'application/json'],
     ['host', '<host>'],
@@ -349,6 +352,13 @@ function refusalScenarios() {
   add('unsigned-401', 'whoami', unsigned401, refusal('remote'));
   add('signed-401', 'whoami', signed(failureBody('unknown_key'), { status: 401 }), refusal('status', 401));
 
+  add('signed-redirect', 'enroll', signed('', { status: 307, headers: [['Location', '/elsewhere']] }), refusal('remote'));
+  add('expires-at-zero', 'invite-create', signed(result(inviteAnswer({ expires_at: 0 }))), refusal('remote'));
+  for (const name of ['invite-list', 'invite-list-used']) {
+    add('no-invites', name, signed(result({ used_invites: [] })), refusal('remote'));
+    add('no-used-invites', name, signed(result({ invites: [] })), refusal('remote'));
+  }
+
   // A wrong echo of what the request named.
   const other = KEYS.carol.kid;
   add('wrong-echo', 'user-get', signed(result(entry(KEYS.carol, 'carol'))), refusal('remote'));
@@ -361,6 +371,9 @@ function refusalScenarios() {
   return scenarios;
 }
 
+/** `depth` nested arrays. */
+const nested = (depth) => JSON.parse(`${'['.repeat(depth)}${']'.repeat(depth)}`);
+
 /** Answers that must be refused, or accepted, shown with whoami. */
 function answerScenarios() {
   const answer = () => simpleCommands({ file: () => '', path: () => '' }).whoami;
@@ -370,7 +383,6 @@ function answerScenarios() {
     'unsigned-200': () => ({ body: good(), sign: null }),
     'foreign-signature': () => ({ body: good(), sign: { seed: KEYS.erin.seed, kid: KEYS.erin.kid } }),
     'foreign-seed-pinned-kid': () => ({ body: good(), sign: { seed: KEYS.erin.seed, kid: KEYS.svc.kid } }),
-    'unsigned-redirect': () => ({ status: 307, headers: [['Location', '/elsewhere']], sign: null }),
     oversized: () => signed(result({ ...answer().answer, filler: 'a'.repeat(1048576) })),
     'duplicate-member': () => signed(good().replace('"admin":true', '"admin":true,"admin":true')),
     'duplicate-unknown-member': () => signed(good().replace('"isError":false', '"isError":false,"a":{"b":1,"b":1}')),
@@ -382,6 +394,16 @@ function answerScenarios() {
     'missing-member': () => signed(result({ kid: KEYS.alice.kid })),
     'wrong-type': () => signed(good().replace('"admin":true', '"admin":"true"')),
     'not-json': () => signed('not json'),
+    'invalid-utf8': () => {
+      const [head, tail] = good().split('"unknown_member":"x"');
+      return signed(Buffer.concat([Buffer.from(`${head}"unknown_member":"`), Buffer.from([0xff]), Buffer.from(`"${tail}`)]));
+    },
+    'unpaired-high-surrogate': () => signed(good().replace('"unknown_member":"x"', '"unknown_member":"\\ud800"')),
+    'unpaired-low-surrogate-name': () => signed(good().replace('"unknown_member":"x"', '"unknown_member":{"\\udc00":1}')),
+    'duplicate-in-array': () => signed(good().replace('"unknown_member":"x"', '"unknown_member":[{"b":1,"b":1}]')),
+    'duplicate-escaped-member': () => signed(good().replace('"unknown_member":"x"', '"unknown_member":{"b":1,"\\u0062":1}')),
+    'nesting-65': () => signed(result(answer().answer, { deep: nested(64) })),
+    'nesting-65-inside': () => signed(result({ ...answer().answer, deep: nested(62) })),
   };
   const protocol = {
     'content-type-text': () => signed(good(), { headers: [['Content-Type', 'text/plain']] }),
@@ -395,6 +417,10 @@ function answerScenarios() {
     'content-type-parameter': () => signed(good(), { headers: [['Content-Type', 'application/json; charset=utf-8']] }),
     'matching-protocol-version': () => signed(good(), { headers: [json, ['MCP-Protocol-Version', '2025-11-25']] }),
     'is-error-absent': () => signed(good().replace(',"isError":false', '')),
+    'paired-surrogate': () => signed(good().replace('"unknown_member":"x"', '"unknown_member":"\\ud83d\\ude00"')),
+    // The outer object is the first level; structuredContent is the third.
+    'nesting-64': () => signed(result(answer().answer, { deep: nested(63) })),
+    'nesting-64-inside': () => signed(result({ ...answer().answer, deep: nested(61) })),
   };
   const make = (id, reply, expect, overrides = {}) => ({
     id: `answer/${id}`,
@@ -409,7 +435,14 @@ function answerScenarios() {
   });
   return [
     ...Object.entries(bad).map(([id, reply]) => make(id, reply, refusal('remote'))),
-    make('signed-redirect', () => signed('', { status: 307, headers: [['Location', '/elsewhere']] }), refusal('status', 307)),
+    ...[301, 302, 303, 307, 308].flatMap((status) => {
+      const redirect = { status, headers: [['Location', '/elsewhere']] };
+      return [
+        make(`signed-redirect-${status}`, () => signed('', redirect), refusal('remote')),
+        make(`unsigned-redirect-${status}`, () => ({ ...redirect, sign: null }), refusal('remote')),
+      ];
+    }),
+    ...[202, 304, 500].map((status) => make(`signed-status-${status}`, () => signed('', { status }), refusal('status', status))),
     ...Object.entries(protocol).map(([id, reply]) => make(id, reply, refusal('protocol'))),
     ...Object.entries(accepted).map(([id, reply]) => make(id, reply, (spec) => ({ stdout: spec.output }))),
     make('modern-legacy-version', () => signed(good(), { headers: [json, ['MCP-Protocol-Version', '2025-11-25']] }), refusal('protocol'), { era: 'modern' }),

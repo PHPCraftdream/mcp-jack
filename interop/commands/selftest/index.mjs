@@ -20,13 +20,23 @@ const CASES = [
   ['extra-file', 'keygen/user', 'files'],
   ['extra-request', 'success/whoami/legacy', 'requests'],
   ['header', 'success/whoami/legacy', 'headers'],
-  ['library-header', 'success/whoami/legacy', 'differs from'],
+  ['library-header', 'success/whoami/legacy', 'headers'],
+  ['between-subjects', 'unpinned-help', 'differs from'],
   ['body-byte', 'success/whoami/legacy', 'body'],
   ['secret', 'success/whoami/legacy', 'secret leaked'],
 ];
 
+// An expectation that accepts any text, so only the comparison between subjects can fail.
+const unpinnedHelp = {
+  id: 'unpinned-help',
+  async run(run) {
+    const observation = await run.exec(['help']);
+    run.expect(observation, { stdout: observation.stdout });
+  },
+};
+
 export async function selfTest() {
-  const scenarios = new Map([...localScenarios(), ...remoteScenarios()].map((s) => [s.id, s]));
+  const scenarios = new Map([...localScenarios(), ...remoteScenarios(), unpinnedHelp].map((s) => [s.id, s]));
   let failed = 0;
   let checked = 0;
   for (const [mutation, id, word] of CASES) {

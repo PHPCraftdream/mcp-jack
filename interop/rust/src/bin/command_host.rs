@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Runs the SDK management commands for the identity and cross tests (spec 07
-//! section 9).
+//! section 9). A leading `--host-program LABEL` sets the program label.
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -24,7 +24,11 @@ fn main() -> ExitCode {
         };
     }
     let mut stderr = std::io::stderr().lock();
-    let status = mcp_jack::commands::run(&args, "jack", &mut stdout, &mut stderr);
+    let (program, rest) = match args.as_slice() {
+        [option, label, rest @ ..] if option == "--host-program" => (label.as_str(), rest),
+        all => ("jack", all),
+    };
+    let status = mcp_jack::commands::run(rest, program, &mut stdout, &mut stderr);
     if stdout.flush().is_err() {
         return ExitCode::FAILURE;
     }

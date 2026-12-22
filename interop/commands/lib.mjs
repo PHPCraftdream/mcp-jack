@@ -223,19 +223,12 @@ export class Run {
 
   /**
    * Compares the observation with the expectation and keeps it for the
-   * comparison between subjects. `connection` and `user-agent` belong to the
-   * HTTP library, not the contract: they are only compared between subjects.
+   * comparison between subjects.
    */
   expect(observation, expected) {
     this.scan(observation);
-    const contract = {
-      ...observation,
-      requests: observation.requests.map((r) => ({
-        ...r, headers: r.headers.filter(([n]) => n !== 'connection' && n !== 'user-agent'),
-      })),
-    };
     const want = { status: 0, stdout: '', stderr: '', files: {}, requests: [], ...expected };
-    const difference = firstDifference(want, plain(contract));
+    const difference = firstDifference(want, plain(observation));
     ensure(!difference, difference);
     this.transcript.push(plain(observation));
   }

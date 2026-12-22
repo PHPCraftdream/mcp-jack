@@ -35,6 +35,39 @@ const help = (word) => ({
   },
 });
 
+// The `jack` binary takes no label, so only the SDK hosts run these.
+function labelScenarios() {
+  const make = (id, label, args, expected) => ({
+    id: `label/${id}`,
+    skip: (subject) => subject.name === 'jack',
+    async run(run) {
+      const given = args.map((a) => a.replaceAll('{D}', run.dir).replaceAll('{S}', sep));
+      run.expect(await run.exec(['--host-program', label, ...given]), expected);
+    },
+  });
+  const helpUnder = (label) => ({ stdout: `${fixtures.help.join('\n').replaceAll('{program}', () => label)}\n` });
+  const usageUnder = (label) => ({ status: 1, stderr: `${label}: ${fixtures.messages.usage}\n` });
+  const keygenArgs = ['keygen', 'user', '--secret', '{D}{S}secret', '--public', '{D}{S}public'];
+  const valid = { custom: 'my tool $&', 'one-character': 'x', 'length-64': 'a'.repeat(64) };
+  const invalid = {
+    'length-65': 'a'.repeat(65), 'leading-space': ' a', 'trailing-space': 'a ', 'only-space': ' ',
+    tab: 'a\tb', newline: 'a\n', delete: 'a\u007f', 'not-ascii': '\u00e9',
+  };
+  return [
+    make('empty-help', '', ['help'], helpUnder('jack')),
+    make('empty-diagnostic', '', [], usageUnder('jack')),
+    ...Object.entries(valid).flatMap(([id, label]) => [
+      make(`${id}-help`, label, ['help'], helpUnder(label)),
+      make(`${id}-diagnostic`, label, [], usageUnder(label)),
+    ]),
+    // A refused label stops the call before the command does anything.
+    ...Object.entries(invalid).flatMap(([id, label]) => [
+      make(`${id}-help`, label, ['help'], usageUnder('jack')),
+      make(`${id}-keygen`, label, keygenArgs, usageUnder('jack')),
+    ]),
+  ];
+}
+
 /** Every argument case. An accepted one names files in a missing directory. */
 function argumentScenarios() {
   return fixtures.argument_cases.map((c) => ({
@@ -302,6 +335,7 @@ function posixScenarios() {
 export function localScenarios() {
   return [
     commandNames, help('help'), help('--help'),
+    ...labelScenarios(),
     ...argumentScenarios(),
     ...fixtures.config_cases.map(configScenario),
     keygen('server'), keygen('user'), bootstrap,
