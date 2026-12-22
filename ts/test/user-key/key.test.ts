@@ -1,5 +1,7 @@
 /** ClientUserKey/ServerUserKey tests: role-opposite user-key access pinned against keys.json, key-vectors.json and the pre-existing Ed25519 oracles, not a self-roundtrip-only oracle. */
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import { inspect } from "node:util";
 import { ClientUserKey, ServerUserKey, UserKeyHandoff, generateClientUserKey, issueUserKey } from "../../src/user-key/key.js";
@@ -443,4 +445,27 @@ test("client method surface exposes no private export", () => {
   assert.equal(validatePublicKey(generated.publicKey()), null, "generated: public key passes validatePublicKey");
   const generatedSig = generated.sign(msg);
   assert.equal(verify(generated.publicKey(), msg, generatedSig), true, "generated: own-message signature verifies");
+});
+
+test("the DER copy of a seed is wiped after the key import", () => {
+  const real = crypto.createPrivateKey;
+  const passed: Buffer[] = [];
+  crypto.createPrivateKey = ((input: Parameters<typeof real>[0]) => {
+    passed.push((input as { key: Buffer }).key);
+    return real(input);
+  }) as typeof real;
+  syncBuiltinESMExports();
+  const seed = new Uint8Array(32).fill(9);
+  let key: ClientUserKey;
+  try {
+    key = new ClientUserKey(seed);
+  } finally {
+    crypto.createPrivateKey = real;
+    syncBuiltinESMExports();
+  }
+  assert.equal(passed.length, 1);
+  assert.ok(passed[0]!.every((byte) => byte === 0), "DER buffer wiped");
+  assert.ok(seed.every((byte) => byte === 9), "the caller's seed is left as it was");
+  const message = utf8("after the wipe");
+  assert.ok(verify(key.publicKey(), message, key.sign(message)));
 });
