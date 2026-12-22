@@ -174,10 +174,18 @@ func InviteList(ctx context.Context, configPath string, used bool) ([]byte, erro
 		return nil, err
 	}
 	live, spent := f.Array("invites"), f.Array("used_invites")
-	items := live
-	if used {
-		items = spent
+	lines, ok := inviteLines(live, false)
+	usedLines, usedOK := inviteLines(spent, true)
+	if !ok || !usedOK || !f.OK() {
+		return nil, command.ErrRemote
 	}
+	if used {
+		lines = usedLines
+	}
+	return output.Line(lines), nil
+}
+
+func inviteLines(items []any, used bool) ([]output.Object, bool) {
 	list := []output.Object{}
 	ok := true
 	for _, item := range items {
@@ -192,10 +200,7 @@ func InviteList(ctx context.Context, configPath string, used bool) ([]byte, erro
 		list = append(list, line)
 		ok = ok && entry.OK()
 	}
-	if !ok || !f.OK() {
-		return nil, command.ErrRemote
-	}
-	return output.Line(list), nil
+	return list, ok
 }
 
 // InviteRevoke removes a live invite.

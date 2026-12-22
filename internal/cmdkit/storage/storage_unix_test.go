@@ -138,7 +138,7 @@ func TestPrivateStorageConfigDecoderAndParentMode(t *testing.T) {
 		t.Fatalf("valid private config = %#v, %v", got, err)
 	}
 	for index, raw := range []string{
-		`null`, `[]`, `{"unknown":true}`, `{"value":"first"}{"value":"second"}`, `{"value":`,
+		`null`, `[]`, `{"Value":"other case"}`, `{"value":"first","VALUE":"second"}`, `{"unknown":true}`, `{"value":"first"}{"value":"second"}`, `{"value":`,
 	} {
 		path := save(t, dir, "bad-"+string(rune('a'+index))+".json", []byte(raw))
 		var decoded config

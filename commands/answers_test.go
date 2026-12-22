@@ -276,6 +276,8 @@ func TestAnswersMustRepeatTheRequest(t *testing.T) {
 		{"user-list-entry", `{"users":[{"kid":"k"}]}`, []string{"user-list"}},
 		{"invite-list-used-half", `{"used_invites":[]}`, []string{"invite-list-used"}},
 		{"invite-list-half", `{"invites":[]}`, []string{"invite-list"}},
+		{"invite-list-other-entry", `{"invites":[],"used_invites":[7]}`, []string{"invite-list"}},
+		{"invite-list-used-other-entry", `{"invites":[7],"used_invites":[]}`, []string{"invite-list-used"}},
 		{"invite-list-entry", `{"invites":[7],"used_invites":[]}`, []string{"invite-list"}},
 		{"invite-list-used-entry", `{"invites":[],"used_invites":[{"invite_id":"i","admin":true,"created_by":"c","created_at":1,"expires_at":2}]}`, []string{"invite-list-used"}},
 	} {

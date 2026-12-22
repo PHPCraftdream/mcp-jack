@@ -81,7 +81,7 @@ export function structuredContent(connection: Connection, sent: Sent): ReadonlyM
     const isError = result?.get("isError");
     const structured = result?.get("structuredContent")?.members;
     if (message === undefined || message.get("jsonrpc")?.value !== "2.0" || message.get("id")?.text !== "1" ||
-      message.has("error") || message.has("method") || (isError !== undefined && isError.value !== false) || structured === undefined) {
+      message.has("error") || (isError !== undefined && isError.value !== false) || structured === undefined) {
       throw new CommandError("remote");
     }
     return structured;

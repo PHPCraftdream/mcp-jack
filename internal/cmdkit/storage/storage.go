@@ -8,9 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
-	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/strictjson"
 )
 
 // MaxPath is the longest accepted path in bytes.
@@ -145,7 +146,7 @@ func DecodeConfig(path string, dst any) error {
 	if err != nil {
 		return err
 	}
-	if _, err := wire.Object(b); err != nil {
+	if value, err := strictjson.Scan(b); err != nil || !strictjson.ExactNames(value, reflect.TypeOf(dst)) {
 		return command.ErrConfig
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
