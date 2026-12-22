@@ -50,7 +50,9 @@ const manifestPath = path.join(rustRoot, "Cargo.toml");
 const manifest = await readFile(manifestPath, "utf8");
 // Exact raw-manifest assertions: these values are part of the packaged
 // boundary contract and must not drift silently.
-if (!/^version\s*=\s*"0\.1\.0"$/m.test(manifest)) fail('rust/Cargo.toml version must be "0.1.0"');
+const version = /^version\s*=\s*"([0-9A-Za-z.+-]+)"$/m.exec(manifest)?.[1];
+if (!version) fail("rust/Cargo.toml version is missing or malformed");
+const crateName = `mcp-jack-${version}.crate`;
 if (!/^rust-version\s*=\s*"1\.88"$/m.test(manifest)) fail('rust/Cargo.toml rust-version must remain "1.88"');
 if (!/^license\s*=\s*"MIT OR Apache-2\.0"$/m.test(manifest)) fail('rust/Cargo.toml license must remain "MIT OR Apache-2.0"');
 
@@ -77,15 +79,15 @@ execFileSync("cargo", ["package", "--locked", "--all-features"], {
   shell: process.platform === "win32",
 });
 
-const artifactSource = path.join(stageTarget, "package", "mcp-jack-0.1.0.crate");
-const artifactPath = path.join(stageDir, "mcp-jack-0.1.0.crate");
-if (!(await stat(artifactSource)).isFile()) fail("cargo package did not produce mcp-jack-0.1.0.crate");
+const artifactSource = path.join(stageTarget, "package", crateName);
+const artifactPath = path.join(stageDir, crateName);
+if (!(await stat(artifactSource)).isFile()) fail(`cargo package did not produce ${crateName}`);
 await copyFile(artifactSource, artifactPath);
 
 const inventory = {
-  artifact: "mcp-jack-0.1.0.crate",
+  artifact: crateName,
   members,
-  version: "0.1.0",
+  version,
 };
 await writeFile(path.join(stageDir, "inventory.json"), `${JSON.stringify(inventory, null, 2)}\n`, "utf8");
 
@@ -130,5 +132,5 @@ for (const member of members) {
   if (!allowed.test(member)) fail(`cargo package included an unexpected member: ${member}`);
 }
 
-console.log(`Rust artifact: mcp-jack-0.1.0.crate`);
+console.log(`Rust artifact: ${crateName}`);
 console.log(`Rust inventory: inventory.json (${members.length} members)`);

@@ -39,6 +39,7 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
       commit_epoch: ${{ steps.resolve.outputs.commit_epoch }}
       commit_time_utc: ${{ steps.resolve.outputs.commit_time_utc }}
+      version: ${{ steps.resolve.outputs.version }}
     env:
       RC_SHA: ${{ inputs.sha }}
     steps:
@@ -76,8 +77,15 @@ jobs:
         id: resolve
         run: |
           epoch="$(git show -s --format=%ct HEAD)"
+          version="$(jq -r .version ts/package.json)"
+          rust_version="$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' rust/Cargo.toml)"
+          if [[ ! "$version" =~ ^[0-9A-Za-z.+-]+$ ]] || [ "$version" != "$rust_version" ]; then
+            echo "::error::ts/package.json ($version) and rust/Cargo.toml ($rust_version) must carry one version"
+            exit 1
+          fi
           {
             echo "sha=$RC_SHA"
+            echo "version=$version"
             echo "commit_epoch=$epoch"
             echo "commit_time_utc=$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
@@ -155,7 +163,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rc-ts-tarball-${{ env.RC_SHA }}
-          path: tools/consumer/.scratch/ts-consumer/mcp-jack-0.1.0.tgz
+          path: tools/consumer/.scratch/ts-consumer/mcp-jack-${{ needs.resolve.outputs.version }}.tgz
           if-no-files-found: error
 
   # Rust SDK crate: same as the CI consumer-rust lane.
@@ -185,7 +193,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rc-rust-crate-${{ env.RC_SHA }}
-          path: tools/consumer/.scratch/rust-consumer/mcp-jack-0.1.0.crate
+          path: tools/consumer/.scratch/rust-consumer/mcp-jack-${{ needs.resolve.outputs.version }}.crate
           if-no-files-found: error
 
   # Go SDK module archive: same as the CI consumer-go lane, including the
@@ -231,6 +239,7 @@ jobs:
     env:
       RC_SHA: ${{ needs.resolve.outputs.sha }}
       RC_COMMIT_TIME_UTC: ${{ needs.resolve.outputs.commit_time_utc }}
+      VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -253,7 +262,7 @@ jobs:
           name: rc-go-archive-${{ env.RC_SHA }}
           path: rc
       - name: Write SHA256SUMS and rc-manifest.json
-        run: bash tools/release/rc-checksums.sh "$GITHUB_WORKSPACE/rc" "$RC_SHA" "$RC_COMMIT_TIME_UTC"
+        run: bash tools/release/rc-checksums.sh "$GITHUB_WORKSPACE/rc" "$RC_SHA" "$RC_COMMIT_TIME_UTC" "$VERSION"
       - name: Upload the RC bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -329,6 +338,7 @@ jobs:
     timeout-minutes: 10
     env:
       RC_SHA: ${{ needs.resolve.outputs.sha }}
+      VERSION: ${{ needs.resolve.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -360,8 +370,8 @@ jobs:
             jack-darwin-arm64 \
             jack-linux-amd64 \
             jack-linux-arm64 \
-            mcp-jack-0.1.0.tgz \
-            mcp-jack-0.1.0.crate \
+            "mcp-jack-$VERSION.tgz" \
+            "mcp-jack-$VERSION.crate" \
             rc-manifest.json \
             SHA256SUMS
           do

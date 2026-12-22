@@ -190,8 +190,16 @@ function decodeReceipt(value: JsonValue, meta: DurableMetadata): DurableReceipt 
   return receipt;
 }
 
+/** Decoded keys by row object; kid and nonce are rechecked so an entry cannot go stale. */
+const rowKeys = new WeakMap<DurableReceipt, { readonly kid: string; readonly nonce: string; readonly key: string }>();
+
+/** Latin1 string of the 48 key bytes: string order is binary key order. */
 function keyOf(row: DurableReceipt): string {
-  return pairKeyOf(decodeBase64URLFixed(row.kid, 32), decodeBase64URLFixed(row.nonce, 16)).toString("latin1");
+  const known = rowKeys.get(row);
+  if (known !== undefined && known.kid === row.kid && known.nonce === row.nonce) return known.key;
+  const key = pairKeyOf(decodeBase64URLFixed(row.kid, 32), decodeBase64URLFixed(row.nonce, 16)).toString("latin1");
+  rowKeys.set(row, { kid: row.kid, nonce: row.nonce, key });
+  return key;
 }
 
 /** Sorted load of one row set: order by primary key, duplicates rejected. */
@@ -332,28 +340,60 @@ export function sortKeyOf(row: DurableReceipt): string {
   return keyOf(row);
 }
 
+/** Index of the first row whose key is not below the given one. */
+function lowerBound(rows: readonly DurableReceipt[], key: string): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (keyOf(rows[middle] as DurableReceipt) < key) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /** Insert into a key-sorted row set; a duplicate key is store corruption. */
 export function insertSorted(rows: readonly DurableReceipt[], row: DurableReceipt): DurableReceipt[] {
   const key = keyOf(row);
-  const before: DurableReceipt[] = [];
-  let index = 0;
-  while (index < rows.length) {
-    const existing = rows[index] as DurableReceipt;
-    const existingKey = keyOf(existing);
-    if (existingKey === key) fail();
-    if (existingKey > key) break;
-    before.push(existing);
-    index++;
-  }
-  return [...before, row, ...rows.slice(index)];
+  const index = lowerBound(rows, key);
+  const found = rows[index];
+  if (found !== undefined && keyOf(found) === key) fail();
+  const next = rows.slice();
+  next.splice(index, 0, row);
+  return next;
 }
 
-/** Remove the row with the exact key, if present. */
+/** Copy of a key-sorted row set without the exact key, if present. */
 export function removeSorted(rows: readonly DurableReceipt[], key: string): DurableReceipt[] {
-  return rows.filter((row) => keyOf(row) !== key);
+  const next = rows.slice();
+  const index = lowerBound(rows, key);
+  const row = rows[index];
+  if (row !== undefined && keyOf(row) === key) next.splice(index, 1);
+  return next;
 }
 
-/** Find the row with the exact key, if present. */
+/** Find the row with the exact key in a key-sorted row set, if present. */
 export function findSorted(rows: readonly DurableReceipt[], key: string): DurableReceipt | undefined {
-  return rows.find((row) => keyOf(row) === key);
+  const row = rows[lowerBound(rows, key)];
+  return row !== undefined && keyOf(row) === key ? row : undefined;
+}
+
+/**
+ * One bounded purge batch: rows with retainUntil < now, earliest deadline first
+ * (then key order), the exact pair first and counted in DURABLE_MAX_PURGE.
+ * `removed` is in selection order; `rows` keeps key order.
+ */
+export function purgeExpired(rows: readonly DurableReceipt[], now: number,
+  exactKey: string): { rows: DurableReceipt[]; removed: string[] } {
+  const expired = rows
+    .filter((row) => row.retainUntil < now)
+    .map((row) => ({ key: keyOf(row), retainUntil: row.retainUntil }))
+    .sort((a, b) => a.retainUntil - b.retainUntil || (a.key < b.key ? -1 : 1));
+  const selected = new Set<string>();
+  if (expired.some((row) => row.key === exactKey)) selected.add(exactKey);
+  for (const { key } of expired) {
+    if (selected.size >= DURABLE_MAX_PURGE) break;
+    selected.add(key);
+  }
+  return { rows: rows.filter((row) => !selected.has(keyOf(row))), removed: [...selected] };
 }

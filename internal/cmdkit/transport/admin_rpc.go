@@ -6,6 +6,7 @@ import (
 
 	"github.com/PHPCraftdream/mcp-jack/client/modern"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/mcpversion"
 )
 
 // NativeBody builds a native tools/call request with sorted members, adding the
@@ -13,7 +14,7 @@ import (
 func (c *Connection) NativeBody(tool string, arguments map[string]any) ([]byte, error) {
 	params := map[string]any{"name": tool, "arguments": arguments}
 	if c.Era == "modern" {
-		mirrors, err := modern.BuildRequestMirrors(modern.ModernMin, "tools/call", params, nil)
+		mirrors, err := modern.BuildRequestMirrors(mcpversion.Modern, "tools/call", params, nil)
 		if err != nil {
 			return nil, command.ErrConfig
 		}

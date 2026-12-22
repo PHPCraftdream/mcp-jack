@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	clientstream "github.com/PHPCraftdream/mcp-jack/client/stream"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/stdio"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
@@ -260,5 +262,65 @@ func modernBridgeProcessHelper() {
 	conn := &transport.Connection{Endpoint: string(endpoint), Aud: "svc", Pin: pin, Signer: signer, Timeout: time.Second, Era: "modern"}
 	if runModernBridge(context.Background(), conn, stdio.IO{In: nopReadCloser{os.Stdin}, Out: nopWriteCloser{os.Stdout}, Err: os.Stderr}) != nil {
 		os.Exit(23)
+	}
+}
+
+// The stream abort that leaves the bridge serving is decided by the bridge's
+// own check of the verified bytes, never by the wording of an SDK error.
+func TestModernBridgeStreamAbortCause(t *testing.T) {
+	conn, priv, pub := modernBridgeFixture(t)
+	var malformed atomic.Bool
+	var requests atomic.Int32
+	server := httptest.NewServer(modernBridgeHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		open, data := signedModernStreamReply(t, priv, pub, r.Context().Value(modernSignatureKey{}).(string), []string{"{\n}"})
+		if malformed.Load() {
+			data = []byte("event: message\ndata: {}\n\n")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Jack-Auth", open)
+		_, _ = w.Write(data)
+	})))
+	defer server.Close()
+	conn.Endpoint = server.URL + "/mcp"
+	conn.Timeout = time.Minute
+	body := modernBridgeBody(1, "events/stream", `{"name":"incident.created"}`)
+
+	// The verifier hands the bytes over: it no longer words this refusal.
+	stream, _, err := conn.OpenStream(context.Background(), body)
+	if err != nil || stream == nil {
+		t.Fatalf("OpenStream = %v, %v", stream, err)
+	}
+	message, err := stream.Next()
+	_ = stream.Close()
+	if err != nil || message != "{\n}" {
+		t.Fatalf("Next = %q, %v; want the verified bytes", message, err)
+	}
+
+	relay := func() (error, string, string) {
+		var out, stderr bytes.Buffer
+		err := RelayModernFrame(context.Background(), conn, &out, &stderr, body)
+		return err, out.String(), stderr.String()
+	}
+	badFrame := func(err error) bool {
+		var streamErr *clientstream.Error
+		return errors.As(err, &streamErr) && streamErr.Code == clientstream.BadFrame
+	}
+	var aborted *modernStreamAbort
+	err, out, stderr := relay()
+	if !errors.As(err, &aborted) || !badFrame(err) || out != "" || stderr != "jack: stream was aborted\n" {
+		t.Fatalf("line break: err=%v out=%q stderr=%q", err, out, stderr)
+	}
+	// Another BadFrame is not local to its request.
+	malformed.Store(true)
+	aborted = nil
+	err, out, _ = relay()
+	if errors.As(err, &aborted) || !badFrame(err) || out != "" {
+		t.Fatalf("malformed frame: err=%v out=%q", err, out)
+	}
+	// A modern initialize is refused before anything is sent.
+	sent := requests.Load()
+	if err := RelayModernFrame(context.Background(), conn, io.Discard, nil, modernBridgeBody(2, "initialize", `{}`)); err == nil || requests.Load() != sent {
+		t.Fatalf("initialize: err=%v, requests %d -> %d", err, sent, requests.Load())
 	}
 }

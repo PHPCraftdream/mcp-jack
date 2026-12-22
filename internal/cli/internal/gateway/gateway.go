@@ -15,11 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PHPCraftdream/mcp-jack/client/modern"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/jackaccept"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
 
@@ -336,7 +338,7 @@ func gatewayAdmissionHandler(c gatewayconfig.Config, timeout time.Duration, nonc
 			}
 		}
 		requestTimeout := timeout
-		streamRequest := (c.Profile == "modern" || c.Profile == "both") && acceptsS1(r.Header.Values("Jack-Accept"))
+		streamRequest := (c.Profile == "modern" || c.Profile == "both") && jackaccept.AcceptsS1(r.Header.Values("Jack-Accept"))
 		if streamRequest {
 			select {
 			case streamSlots <- struct{}{}:
@@ -410,42 +412,6 @@ func serveGateway(ctx context.Context, c gatewayconfig.Config, timeout time.Dura
 	}
 }
 
-func acceptsS1(values []string) bool {
-	for _, line := range values {
-		tokens, valid := parseAcceptLine(line)
-		if !valid {
-			continue
-		}
-		for _, token := range tokens {
-			if token == "s1" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func parseAcceptLine(line string) ([]string, bool) {
-	line = strings.Trim(line, " ")
-	if line == "" {
-		return nil, false
-	}
-	parts := strings.Split(line, ",")
-	for i, part := range parts {
-		token := strings.Trim(part, " ")
-		if token == "" {
-			return nil, false
-		}
-		for _, r := range token {
-			if !(r == '-' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
-				return nil, false
-			}
-		}
-		parts[i] = token
-	}
-	return parts, true
-}
-
 func gatewayStreamDuration(stream *gatewayconfig.StreamConfig) time.Duration {
 	if stream == nil || stream.MaxStreamDurationMS == 0 {
 		return time.Hour
@@ -504,7 +470,7 @@ func validModernVersion(value string) bool {
 	if err != nil || parsed.Format("2006-01-02") != value {
 		return false
 	}
-	return value >= "2026-07-28"
+	return value >= modern.ModernMin
 }
 
 func validHeaderName(name string) bool {
@@ -598,7 +564,7 @@ func upstreamHandler(c gatewayconfig.Config, base *http.Transport) http.Handler 
 		}
 		ct := resp.Header.Get("Content-Type")
 		if strings.EqualFold(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]), "text/event-stream") {
-			if c.Profile != "modern" && c.Profile != "both" || !acceptsS1(r.Header.Values("Jack-Accept")) {
+			if c.Profile != "modern" && c.Profile != "both" || !jackaccept.AcceptsS1(r.Header.Values("Jack-Accept")) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.WriteHeader(200)
 				return

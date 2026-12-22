@@ -44,7 +44,9 @@ export interface StreamPumpOptions {
   /** Unix seconds, sampled once per signed frame. */
   readonly now: () => number;
   /** The JSON-RPC id of the opening request; only this id completes it (6.3). */
-  readonly requestId?: unknown;
+  readonly requestIdText?: string;
+  /** 3.3/3.7: aborted when the client is gone; the stream closes without an end frame. */
+  readonly signal?: AbortSignal;
   /** The 6.3 final-response data value, or undefined when none can be written. */
   readonly completion?: () => string | undefined;
   /**
@@ -118,7 +120,8 @@ export class StreamPump {
   private readonly frameMaxBytes: number;
   private readonly maxDurationMs: number;
   private readonly clock: () => number;
-  private readonly requestId: unknown;
+  private readonly requestIdText: string | undefined;
+  private readonly signal: AbortSignal | undefined;
   private readonly completion: (() => string | undefined) | undefined;
   private readonly cutoffOf: () => number | undefined;
   private readonly schedule: (callback: () => void, delayMs: number) => unknown;
@@ -163,7 +166,8 @@ export class StreamPump {
     this.frameMaxBytes = limits.frameMaxBytes;
     this.maxDurationMs = limits.maxStreamDurationMs;
     this.clock = options.now;
-    this.requestId = options.requestId;
+    this.requestIdText = options.requestIdText;
+    this.signal = options.signal;
     this.completion = options.completion;
     // Absent means no known cutoff (5.1): every frame is signable and no timer is armed.
     this.cutoffOf = (): number | undefined => {
@@ -203,7 +207,8 @@ export class StreamPump {
     const frameMaxBytes = this.frameMaxBytes;
     const maxDurationMs = this.maxDurationMs;
     const clock = this.clock;
-    const requestId = this.requestId;
+    const requestIdText = this.requestIdText;
+    const signal = this.signal;
     const completion = this.completion;
     const cutoffOf = this.cutoffOf;
     const schedule = this.schedule;
@@ -482,7 +487,7 @@ export class StreamPump {
         return false;
       }
       // 6.3: only the last message before the end frame counts.
-      finalDelivered = requestId !== undefined && streamFinalResponseFor(parsed.data, requestId);
+      finalDelivered = requestIdText !== undefined && streamFinalResponseFor(parsed.data, requestIdText);
       return true;
     }
 
@@ -511,6 +516,12 @@ export class StreamPump {
           }
           const reader = body.getReader();
           bodyReader = reader;
+          // 3.3: nobody has to cancel the returned stream for a disconnect to release it.
+          if (signal?.aborted) {
+            finish();
+            return;
+          }
+          signal?.addEventListener("abort", finish, { once: true });
           void (async (): Promise<void> => {
             try {
               for (;;) {

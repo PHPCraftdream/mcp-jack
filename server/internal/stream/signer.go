@@ -42,6 +42,12 @@ type SessionConfig struct {
 	Interrupt func()
 	// Final authorizes the key immediately before the end frame.
 	Final func() error
+	// Deadline, when set, bounds the opening and the terminal writes: it calls
+	// expire once the transport's budget is spent, unless stop is called first.
+	Deadline func(expire func()) (stop func())
+	// Done, when set, runs once when Session.Done resolves. It may run with the
+	// session's writer held, so it must not call back into the Session.
+	Done func()
 }
 
 // Session is one signed response stream: the open header of 2.1-2.5 and the
@@ -85,6 +91,13 @@ type Session struct {
 	stopping    bool
 	done        chan struct{}
 	doneOnce    sync.Once
+	onDone      func()
+
+	// deadlineMu guards the write deadlines and keeps expire from touching the
+	// writer once done is closed.
+	deadlineMu   sync.Mutex
+	deadline     func(func()) func()
+	stopDeadline func()
 }
 
 // OpenSession signs the open header and returns the session. The caller writes
@@ -148,6 +161,8 @@ func OpenSession(w io.Writer, cfg SessionConfig) (*Session, error) {
 		cutoffFn:   cfg.Cutoff,
 		final:      cfg.Final,
 		done:       make(chan struct{}),
+		onDone:     cfg.Done,
+		deadline:   cfg.Deadline,
 	}
 	s.prev = s.openSig
 	s.seq = 0
@@ -189,6 +204,7 @@ func (s *Session) Write(p []byte) (int, error) {
 	if cutoff, known := s.cutoffLocked(); known && s.now() >= cutoff-cutoffGuardSeconds {
 		s.stopping = true
 		s.mu.Unlock()
+		s.armDeadline()
 		s.stopLocked()
 		s.writeMu.Lock()
 		s.endHeld()
@@ -206,8 +222,11 @@ func (s *Session) Write(p []byte) (int, error) {
 	if cutoff, known := s.cutoffLocked(); known && s.now() >= cutoff-cutoffGuardSeconds {
 		s.stopping = true
 		s.mu.Unlock()
+		s.armDeadline()
 		s.stopLocked()
+		s.writeMu.Lock()
 		s.endHeld()
+		s.writeMu.Unlock()
 		return 0, ErrClosed
 	}
 	s.mu.Unlock()
@@ -221,6 +240,7 @@ func (s *Session) Write(p []byte) (int, error) {
 		}
 		s.stopping = true
 		s.mu.Unlock()
+		s.armDeadline()
 		s.stopLocked()
 		s.writeMu.Lock()
 		signalErr := s.writeFrameHeld(MessageEvent, SignalValue(SignalFrameTooLarge, s.opts.FrameMaxBytes))
@@ -254,6 +274,7 @@ func (s *Session) emit(data string) error {
 		s.mu.Lock()
 		s.stopping = true
 		s.mu.Unlock()
+		s.armDeadline()
 		s.stopLocked()
 		s.writeMu.Lock()
 		err := s.writeFrameHeld(MessageEvent, SignalValue(SignalFrameTooLarge, s.opts.FrameMaxBytes))
@@ -271,6 +292,7 @@ func (s *Session) emit(data string) error {
 		s.mu.Lock()
 		s.stopping = true
 		s.mu.Unlock()
+		s.armDeadline()
 		s.stopLocked()
 		s.writeMu.Lock()
 		s.endHeld()
@@ -435,7 +457,91 @@ func callFinal(final func() error) (err error) {
 }
 
 func (s *Session) complete() {
-	s.doneOnce.Do(func() { close(s.done) })
+	// The lease may only be released after the final gate ran (runFinal waits
+	// for a run already in progress).
+	s.runFinal()
+	s.doneOnce.Do(func() {
+		s.deadlineMu.Lock()
+		close(s.done)
+		stop := s.stopDeadline
+		s.deadlineMu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		if s.onDone != nil {
+			s.onDone()
+		}
+	})
+}
+
+// armDeadline starts the terminal-write budget, once.
+func (s *Session) armDeadline() {
+	s.deadlineMu.Lock()
+	defer s.deadlineMu.Unlock()
+	if s.deadline == nil || s.stopDeadline != nil {
+		return
+	}
+	select {
+	case <-s.done:
+	default:
+		s.stopDeadline = s.deadline(s.expire)
+	}
+}
+
+// WriteOpen runs the transport's write of the open header under the write
+// budget. It is called once, before the first frame.
+func (s *Session) WriteOpen(write func()) {
+	if s.deadline == nil {
+		write()
+		return
+	}
+	written := false // guarded by deadlineMu: a late expiry must not fire
+	stop := s.deadline(func() { s.resolve(&written) })
+	defer func() {
+		s.deadlineMu.Lock()
+		written = true
+		s.deadlineMu.Unlock()
+		stop()
+	}()
+	write()
+}
+
+// Disconnect resolves the session of a client that went away, interrupting a
+// write still in progress.
+func (s *Session) Disconnect() { s.expire() }
+
+// expire interrupts a write that outlived its budget and resolves the session,
+// so its resources are released even if the write never returns.
+func (s *Session) expire() { s.resolve(new(bool)) }
+
+// resolve interrupts the writer and aborts, unless the session is done or
+// *settled says the guarded write already returned.
+func (s *Session) resolve(settled *bool) {
+	s.deadlineMu.Lock()
+	if *settled {
+		s.deadlineMu.Unlock()
+		return
+	}
+	select {
+	case <-s.done:
+		s.deadlineMu.Unlock()
+		return
+	default:
+	}
+	if s.interrupt != nil {
+		s.interrupt()
+	}
+	s.deadlineMu.Unlock()
+	s.Abort()
+}
+
+// WaitWriter returns once no frame write or deadline interrupt is using the
+// writer. Call it after Done, before giving the writer back to its owner.
+func (s *Session) WaitWriter() {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.deadlineMu.Lock()
+	defer s.deadlineMu.Unlock()
 }
 
 // stopLocked cancels the handler request context at most once.
@@ -482,6 +588,7 @@ func (s *Session) Close() (result error) {
 	}
 	s.stopping = true
 	s.mu.Unlock()
+	s.armDeadline()
 	s.parserMu.Lock()
 	defer s.parserMu.Unlock()
 	s.writeMu.Lock()
@@ -505,14 +612,12 @@ func (s *Session) Timeout(final func(lastMessage string) string) (result error) 
 		// runFinal is guarded, so it is safe alongside Close's eventual end.
 		s.mu.Unlock()
 		s.stopLocked()
-		if s.interrupt != nil {
-			s.interrupt()
-		}
-		s.Abort()
+		s.expire()
 		return nil
 	}
 	s.stopping = true
 	s.mu.Unlock()
+	s.armDeadline()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			s.Abort()

@@ -78,7 +78,7 @@ function runCase(c: StreamVectorCase, chunking: StreamChunking): CaseResult {
     chunks: chunking.chunks,
     ...options,
     ...(c.silentAfterMs !== undefined ? { silentAfterMs: c.silentAfterMs } : {}),
-    requestId: state.requestId,
+    requestIdText: JSON.stringify(state.requestId),
   });
 }
 

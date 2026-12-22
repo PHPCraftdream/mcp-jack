@@ -116,10 +116,33 @@ jobs:
             echo "publish_crates=$publish_crates"
           } >> "$GITHUB_OUTPUT"
 
+  # The script and the job list come from the dispatched main tip, not from the
+  # candidate, so an old commit cannot bring its own gate.
+  gate:
+    name: require every check of the commit
+    runs-on: ubuntu-latest
+    needs: [resolve]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Require successful ci, coverage, fuzz, license and vulnerabilities runs
+        env:
+          RC_SHA: ${{ needs.resolve.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/release/required-checks.mjs
+
   preflight:
     name: verify certified RC bundle
     runs-on: ubuntu-latest
-    needs: [resolve]
+    needs: [resolve, gate]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -198,7 +221,7 @@ jobs:
   publish-npm:
     name: publish to npm
     runs-on: ubuntu-latest
-    needs: [resolve, preflight]
+    needs: [resolve, gate, preflight]
     if: needs.resolve.outputs.publish_npm == 'true'
     environment: release
     timeout-minutes: 10
@@ -255,7 +278,7 @@ jobs:
   publish-crates:
     name: publish to crates.io
     runs-on: ubuntu-latest
-    needs: [resolve, preflight]
+    needs: [resolve, gate, preflight]
     if: needs.resolve.outputs.publish_crates == 'true'
     environment: release
     timeout-minutes: 30
@@ -359,3 +382,55 @@ jobs:
       - name: Summarize crates.io publication
         run: |
           echo "Published mcp-jack $VERSION to crates.io; RC crate SHA256: $(sha256sum "rc/mcp-jack-$VERSION.crate" | awk '{print $1}'). Before publishing, cargo package from the checked-out SHA matched the RC crate's member names and member bytes; the upload is a separate cargo repackage and is not byte-compared." >> "$GITHUB_STEP_SUMMARY"
+
+  verify-npm:
+    name: compare the npm download
+    runs-on: ubuntu-latest
+    needs: [resolve, publish-npm]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rc-bundle-${{ needs.resolve.outputs.sha }}
+          run-id: ${{ inputs.rc_run_id }}
+          github-token: ${{ github.token }}
+          path: rc
+      - name: Download from the registry and compare with the certified artifact
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: node tools/release/registry-bytes.mjs npm "$VERSION" "rc/mcp-jack-$VERSION.tgz"
+
+  verify-crates:
+    name: compare the crates.io download
+    runs-on: ubuntu-latest
+    needs: [resolve, publish-crates]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rc-bundle-${{ needs.resolve.outputs.sha }}
+          run-id: ${{ inputs.rc_run_id }}
+          github-token: ${{ github.token }}
+          path: rc
+      - name: Download from the registry and compare with the certified artifact
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: node tools/release/registry-bytes.mjs crates "$VERSION" "rc/mcp-jack-$VERSION.crate"

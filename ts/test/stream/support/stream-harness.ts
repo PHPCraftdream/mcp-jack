@@ -358,8 +358,8 @@ export interface VerifyBodyOptions {
   readonly successorActivation?: number;
   /** The 4.5 idle timeout; defaults to the client default. */
   readonly streamIdleMs?: number;
-  /** The JSON-RPC id of the opening request (6.3). */
-  readonly requestId?: unknown;
+  /** The JSON lexeme of the opening request's id (6.3). */
+  readonly requestIdText?: string;
   /** The 4.5 measured trailing silence; absent means the body ended. */
   readonly silentAfterMs?: number;
   /** The clock the verifier samples; defaults to `fixtureNow`, matching the harness default. */
@@ -400,7 +400,7 @@ export function verifyBody(bytes: Uint8Array, requestSig: string, options: Verif
     windowSeconds: options.windowSeconds ?? 30,
     ...(options.frameMaxBytes === undefined ? {} : { frameMaxBytes: options.frameMaxBytes }),
     ...(options.streamIdleMs === undefined ? {} : { streamIdleMs: options.streamIdleMs }),
-    ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
+    ...(options.requestIdText === undefined ? {} : { requestIdText: options.requestIdText }),
     ...(options.silentAfterMs === undefined ? {} : { silentAfterMs: options.silentAfterMs }),
   });
 }

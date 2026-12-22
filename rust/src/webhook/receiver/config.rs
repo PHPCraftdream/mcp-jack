@@ -176,7 +176,8 @@ impl ReceiverBuilder {
         }
     }
     /// The freshness window in seconds, 1 to 300 (spec 06 R3.9);
-    /// [`Self::try_build`] refuses any other value.
+    /// [`Self::try_build`] refuses any other value. A window under 300 s is
+    /// local policy: it can refuse deliveries the profile allows.
     pub fn window(mut self, value: i64) -> Self {
         self.config.window = value;
         self
@@ -186,7 +187,8 @@ impl ReceiverBuilder {
         self
     }
     /// How long an accepted id is remembered, at least 1200 s (spec 06 R3.16),
-    /// counted from the successful enqueue.
+    /// counted from the successful enqueue. Sample `now` right before
+    /// `handle`: time spent before the call is not measured.
     pub fn dedup_retention(mut self, value: i64) -> Self {
         self.config.dedup_retention = value;
         self
@@ -211,6 +213,8 @@ impl ReceiverBuilder {
         self.config.key_source = value;
         self
     }
+    /// Compares the card keys with the tool result. It does not replace control
+    /// of where the Server Card comes from (same origin, cache lifetime).
     pub fn require_webhook_key_check(mut self, value: bool) -> Self {
         self.config.require_webhook_key_check = value;
         self
@@ -231,7 +235,8 @@ impl ReceiverBuilder {
         self.config.routed = value;
         self
     }
-    /// Replaces the monotonic clock that measures how long an enqueue ran.
+    /// Replaces the monotonic clock that measures the time from the start of
+    /// `handle` to acceptance.
     pub fn monotonic_clock(mut self, value: Arc<dyn Fn() -> Duration + Send + Sync>) -> Self {
         self.config.monotonic_clock = Some(value);
         self

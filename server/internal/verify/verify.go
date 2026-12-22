@@ -226,20 +226,43 @@ type Request struct {
 	// AuthValues holds the values of every Jack-Auth header, in order.
 	AuthValues []string
 	// Body is the exact request body.
-	Body []byte
-	// AuthenticateOnly stops after spec 01 section 4 steps 1-8 (authentication
-	// and nonce recording) with no body classification or dispatch. It is used
-	// for non-POST requests in a non-legacy deployment profile, where the spec
-	// 04 era decision runs after authentication.
-	AuthenticateOnly bool
-	// ClassifyOnly stops after body classification and before dispatch: the
-	// request is authenticated and classified (identity, request signature,
-	// RPCID, Tool and Native are set) but no native tool runs and the wrapped
-	// handler is never reached. The caller completes the request with dispatch.
-	// It is used for POST requests of a non-legacy deployment profile, where the
-	// spec 04 rules run before dispatch.
-	ClassifyOnly bool
+	Body  []byte
+	phase phase
 }
+
+// phase selects how far Verify goes; the public Verify always runs all of it.
+type phase int
+
+const (
+	phaseFull phase = iota
+	// phaseAuthenticate stops after spec 01 section 4 steps 1-8.
+	phaseAuthenticate
+	// phaseClassify stops after body classification, before dispatch: identity,
+	// request signature, RPCID, Tool and Native are set, but no native tool runs.
+	phaseClassify
+)
+
+// Authenticate runs authentication and nonce recording alone, for the non-POST
+// requests of a non-legacy profile, where spec 04 decides the era afterwards.
+func Authenticate(v *Verifier, req Request) Result {
+	req.phase = phaseAuthenticate
+	return v.Verify(req)
+}
+
+// Classify stops before dispatch, so the spec 04 rules can run first. A result
+// that IsPending is completed with Dispatch.
+func Classify(v *Verifier, req Request) Result {
+	req.phase = phaseClassify
+	return v.Verify(req)
+}
+
+// IsPending reports that Classify accepted authentication and classification:
+// Accepted is false and HTTPStatus zero until Dispatch.
+func IsPending(res Result) bool { return res.pending != nil }
+
+// BodyRefusalOf returns the rpcbody reason when body classification refused
+// the body, and rpcbody.ReasonNone otherwise.
+func BodyRefusalOf(res Result) int { return res.bodyRefusal }
 
 // Result is the outcome of Verify.
 type Result struct {
@@ -268,18 +291,12 @@ type Result struct {
 	// Tool is the tool name of a tools/call request.
 	Tool string
 	// Native is true when the request called a protocol-native tool.
-	Native bool
-	// BodyRefusal is the rpcbody reason when body classification refused the
-	// body; rpcbody.ReasonNone otherwise.
-	BodyRefusal int
+	Native      bool
+	bodyRefusal int
 	// Structured is the structuredContent of a successful native tool call.
 	Structured any
 	// Audit is the audit event written for the call, if any.
-	Audit *AuditEvent
-	// Pending is true when Verify ran with Request.ClassifyOnly and stopped
-	// before dispatch: authentication and body classification succeeded,
-	// Accepted is false and HTTPStatus is zero. Call dispatch to finish it.
-	Pending   bool
+	Audit     *AuditEvent
 	admission *admissionLease
 	pending   *pendingDispatch
 }
@@ -357,10 +374,7 @@ func EntryActive(e RegistryEntry, now int64) bool {
 
 // Verify runs the pipeline of spec 01 section 4 and spec 02 section 4 on one
 // request. It stops at the first failing step; a rejection never reveals more
-// than its code. With Request.ClassifyOnly it runs in two phases: Verify
-// authenticates and classifies and hands back a Pending Result, and dispatch
-// runs the native tool call (or marks an ordinary request accepted) once the
-// caller has applied its own pre-dispatch rules.
+// than its code.
 func (v *Verifier) Verify(req Request) Result {
 	now := v.cfg.Now()
 	effective := v.effectiveNow(now)
@@ -445,8 +459,8 @@ func (v *Verifier) Verify(req Request) Result {
 
 // authorize is step 9: body shape, protocol-native tools, the admin gate for
 // jack.admin.*, and forwarding of everything else unchanged (spec 02 sections
-// 2-3). With req.ClassifyOnly it stops before running the native tool and
-// defers that step to dispatch.
+// 2-3). Classify stops it before running the native tool and defers that step
+// to dispatch.
 func (v *Verifier) authorize(req Request, auth jack.RequestAuth, now int64, caller *RegistryEntry, res Result) Result {
 	if caller != nil {
 		res.Identity = snapshotOf(*caller)
@@ -455,7 +469,7 @@ func (v *Verifier) authorize(req Request, auth jack.RequestAuth, now int64, call
 		res.HTTPStatus, res.Code, res.Message = status, code, message
 		return res
 	}
-	if req.AuthenticateOnly {
+	if req.phase == phaseAuthenticate {
 		res.Accepted = true
 		return res
 	}
@@ -466,7 +480,7 @@ func (v *Verifier) authorize(req Request, auth jack.RequestAuth, now int64, call
 
 	msg, bodyRefusal := rpcbody.ClassifyReason(req.Body)
 	if bodyRefusal != rpcbody.ReasonNone {
-		res.BodyRefusal = bodyRefusal
+		res.bodyRefusal = bodyRefusal
 		return fail(400, jack.CodeInvalidRequest, "the body is not an acceptable JSON-RPC object")
 	}
 	res.RPCID = msg.ID
@@ -491,8 +505,7 @@ func (v *Verifier) authorize(req Request, auth jack.RequestAuth, now int64, call
 		if native == nil {
 			return fail(403, jack.CodeOperationDenied, "operation is not permitted")
 		}
-		if req.ClassifyOnly {
-			res.Pending = true
+		if req.phase == phaseClassify {
 			res.pending = &pendingDispatch{issuer: v, auth: auth, now: now, caller: caller, msg: msg}
 			return res
 		}
@@ -504,8 +517,7 @@ func (v *Verifier) authorize(req Request, auth jack.RequestAuth, now int64, call
 		// registry entry, and it was handled above.
 		return fail(401, jack.CodeUnknownKey, "unknown key")
 	}
-	if req.ClassifyOnly {
-		res.Pending = true
+	if req.phase == phaseClassify {
 		res.pending = &pendingDispatch{issuer: v, auth: auth, now: now, caller: caller, msg: msg}
 		return res
 	}
@@ -553,9 +565,9 @@ func (v *Verifier) runNative(res Result, auth jack.RequestAuth, now int64, calle
 	return res
 }
 
-// dispatch runs the deferred step of a Request.ClassifyOnly verification: the
+// dispatch runs the deferred step of a Classify verification: the
 // native tool call and its audit event, or marks an ordinary request accepted
-// for forwarding. It is a no-op when the result is not Pending.
+// for forwarding. It is a no-op when the result is not pending.
 //
 // A pending result is single-use and bound to the Verifier that issued it: a
 // second dispatch of the same pending result, a dispatch by another Verifier,
@@ -575,7 +587,6 @@ func (v *Verifier) dispatch(res Result) Result {
 	}
 	defer close(finished)
 	res.pending = nil
-	res.Pending = false
 	if p.msg.HasTool && strings.HasPrefix(p.msg.Tool, "jack.") {
 		return v.runNative(res, p.auth, p.now, p.caller, p.msg)
 	}
@@ -583,7 +594,7 @@ func (v *Verifier) dispatch(res Result) Result {
 	return res
 }
 
-// Dispatch runs the deferred step of a Request.ClassifyOnly verification for
+// Dispatch runs the deferred step of a Classify verification for
 // the packages of this module (the HTTP wrapper in server/internal/transport).
 // The Verifier method set keeps the two-phase helper unexported, so the public
 // server API cannot start a native call from an arbitrary Result; the

@@ -475,11 +475,19 @@ pub(crate) fn validate_record(
     record: &DurableRecord,
     metadata: &DurableMetadata,
 ) -> Result<(), DurableStoreError> {
+    validate_fields(&record.key, &record.store_id, &record.receipt, metadata)
+}
+
+fn validate_fields(
+    key: &[u8; 48],
+    store_id: &[u8; 16],
+    receipt: &DurableReceipt,
+    metadata: &DurableMetadata,
+) -> Result<(), DurableStoreError> {
     timestamp_domain(metadata)?;
-    let receipt = &record.receipt;
     if receipt.version != FORMAT_VERSION
         || receipt.deployment != metadata.deployment
-        || record.store_id != metadata.store_id
+        || *store_id != metadata.store_id
         || receipt.store_generation != metadata.generation
         || receipt.owner_generation == 0
         || receipt.owner_generation > metadata.owner
@@ -493,12 +501,12 @@ pub(crate) fn validate_record(
         decode_b64url_fixed(&receipt.signature, 64).map_err(|_| DurableStoreError::InvalidStore)?;
     let request_hash = decode_b64url_fixed(&receipt.request_hash, 32)
         .map_err(|_| DurableStoreError::InvalidStore)?;
-    if kid[..] != record.key[..32] || nonce[..] != record.key[32..] {
+    if kid[..] != key[..32] || nonce[..] != key[32..] {
         return Err(DurableStoreError::InvalidStore);
     }
     let expected = intent_id(
         metadata,
-        &record.key,
+        key,
         &signature,
         &request_hash,
         &receipt.operation_id,
@@ -525,35 +533,40 @@ pub(crate) fn validate_record(
 const RECORD_PAYLOAD_BYTES: usize = 250;
 pub(crate) const RECORD_BYTES: usize = RECORD_PAYLOAD_BYTES + CHECKSUM_BYTES;
 
-/// Fixed typed encoding of one record; every field has an exact position.
-pub(crate) fn encode_record(
-    record: &DurableRecord,
+/// Appends the fixed typed encoding of one record to `out`; every field has an
+/// exact position.
+fn append_record(
+    out: &mut Vec<u8>,
+    kind: RecordKind,
+    key: &[u8; 48],
+    receipt: &DurableReceipt,
     metadata: &DurableMetadata,
-) -> Result<Vec<u8>, DurableStoreError> {
-    validate_record(record, metadata)?;
-    let receipt = &record.receipt;
+) -> Result<(), DurableStoreError> {
+    validate_fields(key, &metadata.store_id, receipt, metadata)?;
     let signature =
         decode_b64url_fixed(&receipt.signature, 64).map_err(|_| DurableStoreError::InvalidStore)?;
     let request_hash = decode_b64url_fixed(&receipt.request_hash, 32)
         .map_err(|_| DurableStoreError::InvalidStore)?;
     let intent =
         decode_b64url_fixed(&receipt.intent_id, 32).map_err(|_| DurableStoreError::InvalidStore)?;
-    let mut out = Vec::with_capacity(RECORD_PAYLOAD_BYTES);
+    let start = out.len();
     out.push(FORMAT_VERSION);
-    out.push(record.kind.value());
-    out.extend_from_slice(&record.store_id);
-    out.extend_from_slice(&record.key);
-    put_u64(&mut out, receipt.store_generation);
-    put_u64(&mut out, receipt.owner_generation);
+    out.push(kind.value());
+    out.extend_from_slice(&metadata.store_id);
+    out.extend_from_slice(key);
+    put_u64(out, receipt.store_generation);
+    put_u64(out, receipt.owner_generation);
     out.extend_from_slice(&receipt.operation_id);
     out.extend_from_slice(&intent);
     out.extend_from_slice(&signature);
     out.extend_from_slice(&request_hash);
-    put_i64(&mut out, receipt.timestamp);
-    put_i64(&mut out, receipt.retain_until);
-    put_i64(&mut out, receipt.high_water);
-    debug_assert_eq!(out.len(), RECORD_PAYLOAD_BYTES);
-    Ok(seal_payload(&out))
+    put_i64(out, receipt.timestamp);
+    put_i64(out, receipt.retain_until);
+    put_i64(out, receipt.high_water);
+    debug_assert_eq!(out.len() - start, RECORD_PAYLOAD_BYTES);
+    let checksum = Sha256::digest(&out[start..]);
+    out.extend_from_slice(&checksum);
+    Ok(())
 }
 
 /// Strict record load: exact length, sealed payload, all section-3 rules.
@@ -609,7 +622,16 @@ pub(crate) fn decode_record(
 /// Canonical whole-file encoding; enforces the logical 16 MiB budget.
 pub(crate) fn encode_state(state: &DurableState) -> Result<Vec<u8>, DurableStoreError> {
     let metadata_bytes = encode_metadata(&state.metadata)?;
-    let mut out = Vec::new();
+    let rows = state.live.len() + state.intents.len() + state.tombstones.len();
+    let mut out = Vec::with_capacity(
+        FILE_MAGIC.len()
+            + metadata_bytes.len()
+            + rows * (48 + RECORD_BYTES)
+            + state.expiry.len() * 56
+            + state.operations.len() * 64
+            + 2
+            + 5 * 4,
+    );
     out.extend_from_slice(FILE_MAGIC);
     put_u16(
         &mut out,
@@ -623,14 +645,8 @@ pub(crate) fn encode_state(state: &DurableState) -> Result<Vec<u8>, DurableStore
     ] {
         put_u32(&mut out, rows.len() as u32);
         for (key, receipt) in rows {
-            let record = DurableRecord {
-                kind,
-                key: *key,
-                store_id: state.metadata.store_id,
-                receipt: receipt.clone(),
-            };
-            out.extend_from_slice(&record.key);
-            out.extend_from_slice(&encode_record(&record, &state.metadata)?);
+            out.extend_from_slice(key);
+            append_record(&mut out, kind, key, receipt, &state.metadata)?;
         }
     }
     put_u32(&mut out, state.expiry.len() as u32);

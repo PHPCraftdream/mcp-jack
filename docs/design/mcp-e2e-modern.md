@@ -104,6 +104,8 @@ The matrix is the job `mcp modern e2e (official SDK v2 profile)` in `.github/wor
 
 First green run (CI run 45778678446, commit 899257f): driver self-test 42 of 42; 48 cells, 38 PASS, 10 SKIP, 0 FAIL.
 
+The same counts were observed at commit d4f11a9 (CI run 51131436751): 38 PASS, 10 SKIP, 0 FAIL. CI now requires exactly the 48 cells and the 10 skips in `tools/matrix-expect/modern.json` (`tools/matrix-expect/check-cells.mjs`): a new skip, a missing cell, or a pinned skip that starts passing fails the job. Scenarios 5 and 7 stay skipped where listed below; covering them for real needs signing or listen-lifecycle support that the pinned official SDKs do not have, and a harness substitute would not be official SDK evidence.
+
 | Scenario | Class | Outcome |
 |---|---|---|
 | 1 auto detection, no initialize | required | PASS in all 4 cells; the probe response is verified as a signed response or a signed `s1` stream against the provisioned key |

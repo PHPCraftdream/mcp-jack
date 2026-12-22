@@ -15,7 +15,7 @@ struct StreamWorkerContext {
     request: http::Request<Full<Bytes>>,
     destination: http::Uri,
     deadline: Instant,
-    roots: Arc<RootCertStore>,
+    tls: Arc<ClientConfig>,
     dns: DnsSnapshot,
     head: StreamHeadSender,
     chunks: SyncSender<Result<Option<Vec<u8>>, TransportError>>,
@@ -25,7 +25,7 @@ struct StreamWorkerContext {
 struct StreamPerformContext {
     request: http::Request<Full<Bytes>>,
     destination: http::Uri,
-    roots: Arc<RootCertStore>,
+    tls: Arc<ClientConfig>,
     resolver: hickory_resolver::Resolver<OwnedRuntime>,
     owner: Arc<Mutex<TaskState>>,
     deadline: Instant,
@@ -141,7 +141,7 @@ impl StreamSource for HttpTransport {
         let (head_tx, head_rx) = mpsc::sync_channel(1);
         let (body_tx, body_rx) = mpsc::sync_channel(1);
         let (cancel_tx, cancel_rx) = oneshot::channel();
-        let roots = self.roots.clone();
+        let tls = self.tls.clone();
         let dns = self.dns.clone();
         let worker = std::thread::Builder::new()
             .name("jack-http-stream".into())
@@ -159,7 +159,7 @@ impl StreamSource for HttpTransport {
                         request,
                         destination: absolute,
                         deadline,
-                        roots,
+                        tls,
                         dns,
                         head: head_tx,
                         chunks: body_tx,
@@ -225,7 +225,7 @@ async fn stream_worker(context: StreamWorkerContext) -> Result<(), TransportErro
         request,
         destination,
         deadline,
-        roots,
+        tls,
         dns,
         head,
         chunks,
@@ -253,7 +253,7 @@ async fn stream_worker(context: StreamWorkerContext) -> Result<(), TransportErro
         stream_perform(StreamPerformContext {
             request,
             destination,
-            roots,
+            tls,
             resolver,
             owner: operation_owner,
             deadline,
@@ -295,7 +295,7 @@ async fn stream_perform(context: StreamPerformContext) -> Result<(), TransportEr
     let StreamPerformContext {
         request,
         destination,
-        roots,
+        tls,
         resolver,
         owner,
         deadline,
@@ -357,22 +357,13 @@ async fn stream_perform(context: StreamPerformContext) -> Result<(), TransportEr
         ))
     })?;
     let io: Box<dyn Io> = if destination.scheme_str() == Some("https") {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut config = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-            .map_err(|e| {
-                TransportError::Transport(format!("jack client: http transport: TLS config: {e}"))
-            })?
-            .with_root_certificates((*roots).clone())
-            .with_no_client_auth();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
         let name = ServerName::try_from(host.to_owned()).map_err(|e| {
             TransportError::Transport(format!("jack client: http transport: TLS server name: {e}"))
         })?;
         Box::new(
             tokio::time::timeout_at(
                 tokio::time::Instant::from_std(deadline),
-                tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream),
+                tokio_rustls::TlsConnector::from(tls).connect(name, stream),
             )
             .await
             .map_err(|_| {

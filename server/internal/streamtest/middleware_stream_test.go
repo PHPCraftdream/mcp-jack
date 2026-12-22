@@ -301,18 +301,22 @@ func TestStreamTimeoutInterruptsBlockedWriteReleasesIdentity(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(progressFrame))
 	})
-	handler, err := transport.NewHandler(transport.HandlerConfig{
+	config := transport.HandlerConfig{
 		Verifier:  fixtureVerifier(t, &clock{ts: testfixture.Now}),
 		ServerKey: testfixture.PrivateKey(t, "svc"),
 		Profile:   modern.ProfileModern,
 		Streams:   &transport.StreamOptions{MaxStreamDuration: time.Second},
 		TimerNow:  func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return timerClock },
-		TimerAfterFunc: func(_ time.Duration, callback func()) transport.StreamTimer {
-			timer := &controlledStreamTimer{callback: callback}
-			timers <- timer
-			return timer
-		},
-	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, r) }))
+	}
+	transport.SetStreamTimers(&config, func(d time.Duration, callback func()) transport.StreamTimer {
+		timer := &controlledStreamTimer{callback: callback}
+		if d == writeBudget {
+			return timer // only the duration poll is driven here
+		}
+		timers <- timer
+		return timer
+	})
+	handler, err := transport.NewHandler(config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, r) }))
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
@@ -448,18 +452,22 @@ func TestStreamLateSuccessorCutoffPollWritesEndBeforeActivation(t *testing.T) {
 		}
 		<-r.Context().Done()
 	})
-	handler, err := transport.NewHandler(transport.HandlerConfig{
+	config := transport.HandlerConfig{
 		Verifier:     fixtureVerifier(t, clk),
 		ResponseKeys: provider,
 		Profile:      modern.ProfileModern,
 		Streams:      &transport.StreamOptions{MaxStreamDuration: time.Hour},
 		TimerNow:     func() time.Time { return timerClock },
-		TimerAfterFunc: func(_ time.Duration, callback func()) transport.StreamTimer {
-			timer := &controlledStreamTimer{callback: callback}
-			timers <- timer
-			return timer
-		},
-	}, next)
+	}
+	transport.SetStreamTimers(&config, func(d time.Duration, callback func()) transport.StreamTimer {
+		timer := &controlledStreamTimer{callback: callback}
+		if d == writeBudget {
+			return timer // only the duration poll is driven here
+		}
+		timers <- timer
+		return timer
+	})
+	handler, err := transport.NewHandler(config, next)
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}

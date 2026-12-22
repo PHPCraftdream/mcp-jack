@@ -24,11 +24,14 @@ type Secret = receiver.Secret
 // JackConfig configures Jack signature verification.
 type JackConfig = receiver.JackConfig
 
-// WebhookKeyCheck configures the optional Server Card key cross-check.
+// WebhookKeyCheck configures the optional Server Card key cross-check. Even when
+// required it only compares two key sets: it does not replace control of where
+// the Server Card comes from (same origin, cache lifetime).
 type WebhookKeyCheck = receiver.WebhookKeyCheck
 
 // EnqueueFunc durably stores a verified message before acknowledgement.
-// It must not call back into the receiver.
+// Calls for different webhook ids may run at once, so it must be safe for
+// concurrent use. It must not call back into the receiver.
 type EnqueueFunc = receiver.EnqueueFunc
 
 // ReceivedMessage is the verified message passed to EnqueueFunc.

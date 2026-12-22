@@ -81,18 +81,22 @@ export type EnqueueDelivered = (delivered: readonly Record<string, unknown>[]) =
 
 /** Initial receiver limits, authentication settings, secrets and routing. */
 export interface WebhookReceiverConfig {
-  /** Freshness window in whole seconds, 1 to 300 (spec 06 R3.9). */
+  /** Freshness window in whole seconds, 1 to 300 (spec 06 R3.9). Under 300 is local policy, stricter than the profile. */
   readonly window?: number;
   /** Body limit in whole bytes, 0 to 262144 (spec 06 R1.2). */
   readonly maxBodyBytes?: number;
   /** Retention of accepted ids in whole seconds, at least 1200, counted from the successful enqueue (R3.16). */
   readonly dedupRetentionSeconds?: number;
-  /** Monotonic milliseconds, used to measure how long `enqueue` ran; defaults to `performance.now`. */
+  /**
+   * Monotonic milliseconds, used to measure the time from the start of `handle` to acceptance; defaults to
+   * `performance.now`. Sample `now` right before `handle`: time spent before the call is not measured.
+   */
   readonly monotonicMs?: () => number;
   readonly enforceServerIdentity?: boolean;
   readonly mcpServerKid?: string | null;
   readonly mcpServerPublicKey?: string | null;
   readonly keys?: readonly AcceptedWebhookKey[];
+  /** `require` compares two key sets; it does not replace control of the Server Card source (origin, cache age). */
   readonly webhookKeyCheck?: "require" | "ignore";
   readonly webhookKeyToolResult?: unknown;
   /**
@@ -312,6 +316,7 @@ export class WebhookReceiver {
    * A second delivery of an id being enqueued waits for the outcome: success makes it a duplicate, failure makes it a fresh delivery.
    */
   async handle({ now, headers, body }: ReceiverRequest): Promise<ReceiverStepResult> {
+    const start = this.monotonicMs(); // R3.16: read before any waiting, for retention.
     const raw = bodyBytes(body);
     const all = collectHeaders(headers);
     // R3.1 and R3.2: check absence for every required name before checking repeats.
@@ -403,21 +408,19 @@ export class WebhookReceiver {
     const { type, message } = parsed.envelope;
     if (this.terminated.has(subscriptionId)) return reject("subscription_terminated");
     if (deferred && type !== "verification") return reject("subscription_not_routed");
-    let acceptedAt = now;
     if (type !== "verification") {
-      const start = this.monotonicMs();
       const delivery = (async () => { await this.enqueue([message]); })();
       this.inFlight.set(webhookId, delivery);
       try {
         await delivery;
-        // R3.16: retention counts from the successful enqueue, rounded up to whole seconds.
-        acceptedAt = now + Math.ceil(Math.max(0, this.monotonicMs() - start) / 1000);
       } catch {
         return reject("enqueue_failed");
       } finally {
         if (this.inFlight.get(webhookId) === delivery) this.inFlight.delete(webhookId);
       }
     }
+    // R3.16: retention counts from acceptance, rounded up to whole seconds.
+    const acceptedAt = now + Math.ceil(Math.max(0, this.monotonicMs() - start) / 1000);
     if (Math.abs(acceptedAt - this.sweptAt) >= SWEEP_SECONDS) {
       this.sweptAt = acceptedAt;
       for (const [id, at] of this.accepted) if (acceptedAt - at > this.retention) this.accepted.delete(id);

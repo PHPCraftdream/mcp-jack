@@ -64,6 +64,8 @@ func report(diagnostics io.Writer, err error) int {
 	switch {
 	case errors.As(err, &verified):
 		message = verified.Error()
+	case errors.Is(err, eventsreceiver.ErrOutput):
+		message = eventsreceiver.ErrOutput.Error()
 	case errors.Is(err, command.ErrConfig):
 	case errors.Is(err, command.ErrProtocol):
 		message = command.ErrProtocol.Error()

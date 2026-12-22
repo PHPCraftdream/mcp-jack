@@ -1,12 +1,12 @@
 package eventsreceiver
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +19,14 @@ import (
 
 const stateLimit = 1 << 24
 
+// A record is stamped before it is synced. One whose sync takes longer than
+// syncAllowance seconds is refused, so keeping records that much longer keeps
+// every ID for the full window after it was accepted.
+const (
+	syncAllowance = 60
+	diskRetention = webhook.DedupRetention + syncAllowance
+)
+
 type receipt struct {
 	SubscriptionID string          `json:"subscription_id"`
 	WebhookID      string          `json:"webhook_id"`
@@ -27,9 +35,9 @@ type receipt struct {
 	Message        json.RawMessage `json:"message"`
 }
 
-// errOutput ends the command: an event could not be handed over, or the
+// ErrOutput ends the command: an event could not be handed over, or the
 // receipt log could not be restored or replaced safely.
-var errOutput = errors.New("event output or receipt log failed")
+var ErrOutput = errors.New("event output or receipt log failed")
 
 // Fixed diagnostic lines: no dynamic text reaches stderr.
 const (
@@ -78,7 +86,8 @@ type receiptLog interface {
 // receiptSink prints and then records one accepted delivery. Output is at least
 // once: a delivery that was printed but not recorded is printed again.
 type receiptSink struct {
-	mu       sync.Mutex
+	mu       sync.Mutex // one delivery at a time
+	io       sync.Mutex // the log and the fields below; never held while printing
 	path     string
 	log      receiptLog
 	out      io.Writer
@@ -87,6 +96,8 @@ type receiptSink struct {
 	limit    int64
 	now      func() time.Time
 	legacyAt int64 // time assumed for records that carry none
+	printing bool
+	stopped  bool // no more writes: the state lock is about to be released
 	broken   bool
 	failed   chan struct{}
 }
@@ -95,22 +106,17 @@ func newReceiptSink(path string, log receiptLog, out io.Writer, diag *diagnostic
 	return &receiptSink{path: path, log: log, out: out, diag: diag, receipts: receipts, limit: stateLimit, now: time.Now, legacyAt: written.Unix(), failed: make(chan struct{})}
 }
 
+var errRefused = errors.New("enqueue failed")
+
 func (s *receiptSink) record(m webhook.ReceivedMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	refused := errors.New("enqueue failed")
 	key := receiptKey(m.SubscriptionID, m.WebhookID)
-	if s.broken {
-		return refused
-	}
-	if s.receipts[key] {
-		return nil
-	}
-	line, err := json.Marshal(receipt{SubscriptionID: m.SubscriptionID, WebhookID: m.WebhookID, Kind: m.Kind, AcceptedAt: s.now().Unix(), Message: m.Raw})
+	item := receipt{SubscriptionID: m.SubscriptionID, WebhookID: m.WebhookID, Kind: m.Kind, AcceptedAt: s.now().Unix(), Message: m.Raw}
+	draft, err := json.Marshal(item)
 	if err != nil {
-		return refused
+		return errRefused
 	}
-	line = append(line, '\n')
 	var output []byte
 	if m.Kind == "event" {
 		output, err = json.Marshal(struct {
@@ -118,37 +124,91 @@ func (s *receiptSink) record(m webhook.ReceivedMessage) error {
 			Event          json.RawMessage `json:"event"`
 		}{m.SubscriptionID, m.Raw})
 		if err != nil {
-			return refused
+			return errRefused
 		}
 		output = append(output, '\n')
 	}
 	// Room is made before printing: a full log must not print on every retry.
-	size, ok := s.room(int64(len(line)))
-	if !ok {
-		return refused
+	size, recorded, err := s.reserve(key, int64(len(draft))+1)
+	if err != nil || recorded {
+		return err
 	}
-	if len(output) != 0 {
-		if n, err := s.out.Write(output); err != nil || n != len(output) {
-			s.fail()
-			return refused
-		}
+	if len(output) != 0 && !s.print(output) {
+		return errRefused
+	}
+	return s.append(key, item, size)
+}
+
+// reserve reports a recorded delivery, or returns where its record goes.
+func (s *receiptSink) reserve(key string, need int64) (size int64, recorded bool, err error) {
+	s.io.Lock()
+	defer s.io.Unlock()
+	if s.stopped || s.broken {
+		return 0, false, errRefused
+	}
+	if s.receipts[key] {
+		return 0, true, nil
+	}
+	size, ok := s.room(need)
+	if !ok {
+		return 0, false, errRefused
+	}
+	return size, false, nil
+}
+
+// print hands one event over. It can block for as long as the consumer does not
+// read, so it does not hold the log.
+func (s *receiptSink) print(output []byte) bool {
+	s.io.Lock()
+	stopped := s.stopped || s.broken
+	s.printing = !stopped
+	s.io.Unlock()
+	if stopped {
+		return false
+	}
+	n, err := s.out.Write(output)
+	written := err == nil && n == len(output)
+	if written {
 		if f, ok := s.out.(interface{ Flush() }); ok {
 			f.Flush()
 		}
 	}
-	if n, err := s.log.WriteAt(line, size); err != nil || n != len(line) || s.log.Sync() != nil {
+	s.io.Lock()
+	defer s.io.Unlock()
+	s.printing = false
+	if !written {
+		s.fail()
+	}
+	return written
+}
+
+// append writes and syncs the record at the end of the log.
+func (s *receiptSink) append(key string, item receipt, size int64) error {
+	s.io.Lock()
+	defer s.io.Unlock()
+	if s.stopped || s.broken {
+		return errRefused
+	}
+	// Retention counts from here, not from before the output.
+	item.AcceptedAt = s.now().Unix()
+	line, err := json.Marshal(item)
+	if err != nil {
+		return errRefused
+	}
+	line = append(line, '\n')
+	if n, err := s.log.WriteAt(line, size); err != nil || n != len(line) || s.log.Sync() != nil || s.now().Unix()-item.AcceptedAt > syncAllowance {
 		if !s.rollback(size) {
 			s.diag.line(diagRollback)
 			s.fail()
 		}
-		return refused
+		return errRefused
 	}
 	s.receipts[key] = true
 	return nil
 }
 
 // room returns the end of a log that can take need more bytes, compacting it
-// first when necessary. The caller holds the lock.
+// first when necessary. The caller holds io.
 func (s *receiptSink) room(need int64) (int64, bool) {
 	info, err := s.log.Stat()
 	if err != nil {
@@ -196,15 +256,15 @@ func compactReceipts(data []byte, now, legacyAt int64) (kept []byte, dropped []s
 		if len(line) == 0 {
 			continue
 		}
-		var item receipt
-		if err := json.Unmarshal(line, &item); err != nil {
+		item, err := parseRecord(line)
+		if err != nil {
 			return nil, nil, err
 		}
 		if item.AcceptedAt == 0 {
 			item.AcceptedAt = legacyAt
 		}
 		tombstone := item.Kind == "terminated" && !terminated[item.SubscriptionID]
-		if !tombstone && now-item.AcceptedAt > webhook.DedupRetention {
+		if !tombstone && now-item.AcceptedAt > diskRetention {
 			dropped = append(dropped, receiptKey(item.SubscriptionID, item.WebhookID))
 			continue
 		}
@@ -226,7 +286,7 @@ func (s *receiptSink) rollback(size int64) bool {
 	return s.log.Truncate(size) == nil && s.log.Sync() == nil
 }
 
-// fail stops the command; the caller holds the lock.
+// fail stops the command; the caller holds io.
 func (s *receiptSink) fail() {
 	if !s.broken {
 		s.broken = true
@@ -234,11 +294,23 @@ func (s *receiptSink) fail() {
 	}
 }
 
+// stop ends all log writes, waiting for one in progress but not for output. It
+// fails when the output or the log failed, or an event is still being printed.
+func (s *receiptSink) stop() error {
+	s.io.Lock()
+	defer s.io.Unlock()
+	s.stopped = true
+	if s.broken || s.printing {
+		return ErrOutput
+	}
+	return nil
+}
+
 // close ends all writes before the state lock is released.
 func (s *receiptSink) close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.broken = true
+	_ = s.stop()
+	s.io.Lock()
+	defer s.io.Unlock()
 	_ = s.log.Close()
 }
 
@@ -257,6 +329,51 @@ func completeRecords(data []byte) []byte {
 	return data
 }
 
+// parseRecord reads one log line. The record's own members are checked
+// strictly. The message is the sender's body and only has to be JSON syntax:
+// whatever the SDK accepted (repeated names, any bytes in strings, full nesting
+// depth) must load again.
+func parseRecord(line []byte) (receipt, error) {
+	var r receipt
+	start, end, err := messageSpan(line)
+	if err != nil {
+		return r, err
+	}
+	members := slices.Concat(line[:start], []byte("null"), line[end:])
+	if _, err := wire.Object(members); err != nil {
+		return r, command.ErrConfig
+	}
+	decoder := json.NewDecoder(bytes.NewReader(members))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&r) != nil || decoder.Decode(new(any)) != io.EOF {
+		return r, command.ErrConfig
+	}
+	r.Message = line[start:end]
+	return r, nil
+}
+
+// messageSpan locates the value of "message". Each value is scanned on its own,
+// so the record adds nothing to the nesting depth of the body.
+func messageSpan(line []byte) (start, end int, err error) {
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return 0, 0, command.ErrConfig
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		var value json.RawMessage
+		if err != nil || !ok || decoder.Decode(&value) != nil {
+			break
+		}
+		if strings.EqualFold(name, "message") {
+			end = int(decoder.InputOffset())
+			return end - len(value), end, nil
+		}
+	}
+	return 0, 0, command.ErrConfig
+}
+
 func loadReceipts(data []byte) (map[string]bool, error) {
 	loaded := make(map[string]bool)
 	if len(data) > stateLimit {
@@ -268,17 +385,9 @@ func loadReceipts(data []byte) (map[string]bool, error) {
 	if data[len(data)-1] != '\n' {
 		return nil, command.ErrConfig
 	}
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	scanner.Buffer(make([]byte, 4096), stateLimit)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if _, err := wire.Object(line); err != nil {
-			return nil, command.ErrConfig
-		}
-		var r receipt
-		decoder := json.NewDecoder(strings.NewReader(string(line)))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&r) != nil || decoder.Decode(new(any)) != io.EOF || r.WebhookID == "" || !knownKind(r.Kind) || len(r.Message) == 0 || !json.Valid(r.Message) {
+	for _, line := range bytes.Split(data[:len(data)-1], []byte{'\n'}) {
+		r, err := parseRecord(line)
+		if err != nil || r.WebhookID == "" || !knownKind(r.Kind) {
 			return nil, command.ErrConfig
 		}
 		key := receiptKey(r.SubscriptionID, r.WebhookID)
@@ -287,20 +396,16 @@ func loadReceipts(data []byte) (map[string]bool, error) {
 		}
 		loaded[key] = true
 	}
-	if scanner.Err() != nil {
-		return nil, command.ErrConfig
-	}
 	return loaded, nil
 }
 
 func restoreReceiverState(data []byte) (accepted, terminated []string) {
 	var records []receipt
-	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-		if line == "" {
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		if len(line) == 0 {
 			continue
 		}
-		var item receipt
-		_ = json.Unmarshal([]byte(line), &item) // loadReceipts has already validated every record.
+		item, _ := parseRecord(line) // loadReceipts has already validated every record.
 		records = append(records, item)
 	}
 	seenIDs, seenTerminated := make(map[string]bool), make(map[string]bool)

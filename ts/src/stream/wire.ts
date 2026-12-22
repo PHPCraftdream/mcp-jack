@@ -7,6 +7,7 @@
  * in `spec/tools/modern/streams/reference.mjs`. The size cap (2.17), the
  * signature and the key/window/rotation checks belong to later chunks.
  */
+import { parseJsonRaw } from "../core/json-raw.js";
 import { BadBase64UrlError, bodyHash, decodeBase64URLFixed } from "../core/encoding.js";
 import { STREAM_SCHEME } from "./codes.js";
 import type { StreamClientCode } from "./codes.js";
@@ -516,8 +517,8 @@ export function serializeStreamFrame(v: {
   return ENCODER.encode(`${lines.join("\n")}\n\n`);
 }
 
-/** Whether a delivered data value is the final JSON-RPC response of this request (spec 05 section 6.3). */
-export function streamFinalResponseFor(data: string, requestId: unknown): boolean {
+/** Whether a delivered data value is the final JSON-RPC response of the request with this id lexeme (spec 05 section 6.3). */
+export function streamFinalResponseFor(data: string, requestIdText: string): boolean {
   let parsed: unknown;
   try {
     parsed = JSON.parse(data);
@@ -532,10 +533,15 @@ export function streamFinalResponseFor(data: string, requestId: unknown): boolea
   if (obj["jsonrpc"] !== "2.0" || Object.hasOwn(obj, "method")) {
     return false;
   }
-  if (JSON.stringify(obj["id"]) !== JSON.stringify(requestId)) {
+  if (Object.hasOwn(obj, "result") === Object.hasOwn(obj, "error")) {
     return false;
   }
-  return Object.hasOwn(obj, "result") !== Object.hasOwn(obj, "error");
+  // 6.3: ids are compared as JSON lexemes; a parsed value would equate escapes and round large integers.
+  try {
+    return parseJsonRaw(data).source.members?.get("id")?.text === requestIdText;
+  } catch {
+    return false; // nested too deeply for the source-keeping parser
+  }
 }
 
 /**

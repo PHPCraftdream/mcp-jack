@@ -423,7 +423,7 @@ export function verifySignedStream(input: {
   readonly headers: readonly (readonly [string, string])[];
   readonly chunks: readonly StreamVerifyChunk[];
   readonly silentAfterMs?: number; // 4.5: the context stayed open and silent this long after the last byte
-  readonly requestId?: unknown; // the JSON-RPC id of the opening request (6.3)
+  readonly requestIdText?: string; // the JSON lexeme of the opening request's id (6.3)
 } & StreamVerifyOptions): StreamVerifyResult & { readonly mcpComplete?: boolean } {
   if (!isStreamResponse(input.status, input.headers)) {
     // Same router as StreamVerifier.open: a caller bug, not a 4.6 code.
@@ -441,13 +441,13 @@ export function verifySignedStream(input: {
     const terminal: StreamTerminal = verifier.terminal ?? { state: "error", code: err.code, framesVerified: err.framesVerified };
     result = { messages: verifier.messages, terminal };
   }
-  if (input.requestId === undefined) {
+  if (input.requestIdText === undefined) {
     return result;
   }
   // 6.3: the terminal decides completion; a live observation never completes.
   return {
     ...result,
-    mcpComplete: streamCompletesRequest(result.messages, input.requestId, result.terminal, input.silentAfterMs !== undefined),
+    mcpComplete: streamCompletesRequest(result.messages, input.requestIdText, result.terminal, input.silentAfterMs !== undefined),
   };
 }
 
@@ -457,7 +457,7 @@ export function verifySignedStream(input: {
  */
 export function streamCompletesRequest(
   messages: readonly string[],
-  requestId: unknown,
+  requestIdText: string,
   terminal: StreamTerminal,
   live: boolean,
 ): boolean {
@@ -465,7 +465,7 @@ export function streamCompletesRequest(
     return false; // 4.4/6.3: a body without a verified jack-end is never complete
   }
   const last = messages[messages.length - 1];
-  return last !== undefined && streamFinalResponseFor(last, requestId);
+  return last !== undefined && streamFinalResponseFor(last, requestIdText);
 }
 
 /** Opens, pushes every chunk in order and ends the body; stops at the first failure. */

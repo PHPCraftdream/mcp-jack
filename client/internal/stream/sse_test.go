@@ -350,8 +350,8 @@ func TestVerifierCommentTrickleIdle(t *testing.T) {
 	}
 	exp := b.expectation(t, base)
 	exp.StreamIdle = 90 * time.Second
-	exp.FrameNow = func(int) time.Time { return time.Unix(base, 0) }
-	exp.Arrival = func(offset int) time.Time { return arrival[offset] }
+	exp.frameNow = func(int) time.Time { return time.Unix(base, 0) }
+	exp.arrival = func(offset int) time.Time { return arrival[offset] }
 	v := openVerifier(t, exp, openHeaders(value))
 	if err := v.Feed(body); err != nil {
 		t.Fatalf("Feed: %v", err)

@@ -14,6 +14,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	clientstream "github.com/PHPCraftdream/mcp-jack/client/stream"
+	"github.com/PHPCraftdream/mcp-jack/internal/streamhooks"
 	stream "github.com/PHPCraftdream/mcp-jack/server/internal/stream"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/testfixture"
 )
@@ -170,9 +171,9 @@ func TestStreamBuildVectors(t *testing.T) {
 		}
 		if len(frameNows) > 0 {
 			samples := frameNows
-			exp.FrameNow = func(index int) time.Time {
+			streamhooks.Pin(&exp, func(index int) time.Time {
 				return time.Unix(samples[min(index, len(samples)-1)], 0)
-			}
+			}, nil)
 		}
 		headers := []clientstream.Header{
 			{Name: "Content-Type", Value: "text/event-stream"},

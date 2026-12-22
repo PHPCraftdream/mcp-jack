@@ -1,0 +1,41 @@
+{
+  "senders": [
+    "go",
+    "rust",
+    "typescript"
+  ],
+  "receivers": [
+    "go",
+    "rust",
+    "typescript"
+  ],
+  "scenarios": [
+    "deliver-v1",
+    "deliver-w1",
+    "deliver-asymmetric",
+    "refuse-unpublished-signing-key",
+    "refuse-jack-server-key",
+    "verify-challenge",
+    "verify-challenge-w1",
+    "refuse-tampered-body",
+    "refuse-tampered-header",
+    "refuse-stale-timestamp",
+    "refuse-future-timestamp",
+    "refuse-unknown-subscription",
+    "refuse-unknown-envelope-type",
+    "refuse-malformed-body",
+    "refuse-body-too-large",
+    "dedup-repeated-delivery",
+    "control-gap",
+    "control-terminated",
+    "retry-http-503",
+    "retry-enqueue-failed",
+    "ssrf-private-address",
+    "ssrf-dns-rebinding"
+  ],
+  "skips": [
+    "typescript>go/ssrf-dns-rebinding",
+    "typescript>rust/ssrf-dns-rebinding",
+    "typescript>typescript/ssrf-dns-rebinding"
+  ]
+}

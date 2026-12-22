@@ -131,6 +131,7 @@ const pairs = senderLangs.length * receiverLangs.length;
 const checks = (scenarioFilter ?? scenarios.order).length;
 const passed = res.pairSummaries.reduce((sum, summary) => sum + summary.passed, 0);
 const failedPairs = new Set(res.failures.map((failure) => failure.pair)).size;
+const skipped = res.pairSummaries.reduce((sum, summary) => sum + summary.skipped, 0);
 if (res.failures.length === 0) {
   process.stdout.write('webhook matrix: all pairs pass\n');
   // A skip is a declared SDK gap, never a pass, so it is reported explicitly.
@@ -138,10 +139,10 @@ if (res.failures.length === 0) {
   if (skippedCells > 0) {
     process.stdout.write(`webhook matrix: ${skippedCells} cell(s) skipped for a declared SDK gap\n`);
   }
-  process.stdout.write(`INTEROP-SUMMARY matrix=webhook pairs=${pairs} checks=${checks} passed=${passed} failed=0 result=pass\n`);
+  process.stdout.write(`INTEROP-SUMMARY matrix=webhook pairs=${pairs} checks=${checks} passed=${passed} failed=0 skipped=${skipped} result=pass\n`);
   process.exit(0);
 } else {
   process.stdout.write(`${res.failures.length} failure(s) across ${failedPairs} pair(s)\n`);
-  process.stdout.write(`INTEROP-SUMMARY matrix=webhook pairs=${pairs} checks=${checks} passed=${passed} failed=${res.failures.length} result=fail\n`);
+  process.stdout.write(`INTEROP-SUMMARY matrix=webhook pairs=${pairs} checks=${checks} passed=${passed} failed=${res.failures.length} skipped=${skipped} result=fail\n`);
   process.exit(1);
 }

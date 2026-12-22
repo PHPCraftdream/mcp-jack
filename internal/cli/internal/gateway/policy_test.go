@@ -325,24 +325,6 @@ func TestGatewayStreamProfileConfigurationValidation(t *testing.T) {
 	}
 }
 
-func TestGatewayAcceptsS1ExactTokenGrammar(t *testing.T) {
-	for _, tc := range []struct {
-		value string
-		want  bool
-	}{
-		{"s1", true},
-		{"legacy, s1", true},
-		{"s10", false},
-		{"s1;param=x", false},
-		{"s1,", false},
-		{"s1\t", false},
-	} {
-		if got := acceptsS1([]string{tc.value}); got != tc.want {
-			t.Errorf("acceptsS1(%q) = %v, want %v", tc.value, got, tc.want)
-		}
-	}
-}
-
 func TestGatewayStreamsLeaveSlotsForOrdinaryRequests(t *testing.T) {
 	for _, tc := range []struct{ slots, streams int }{{1, 1}, {2, 1}, {4, 3}, {8, 6}, {64, 48}} {
 		if got := gatewayStreamSlots(tc.slots); got != tc.streams {

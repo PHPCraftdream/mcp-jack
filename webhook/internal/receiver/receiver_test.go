@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -731,6 +732,173 @@ func TestReceiverSweepsExpiredIDs(t *testing.T) {
 }
 
 func frozenClock() time.Time { return time.Unix(clock, 0) }
+
+// slowSource stands in for a key retrieval that takes time.
+type slowSource struct{ delay func() }
+
+func (s slowSource) KeySet() card.KeySet {
+	s.delay()
+	return card.KeySet{}
+}
+
+// checkRetainedFrom delivers id again 1200 and 1201 s after at.
+func checkRetainedFrom(t *testing.T, r *receiver.Receiver, id string, at int64) {
+	t.Helper()
+	checkOK(t, r.Handle(signedDelivery(id, subA, eventBody, hmacKey, at+1200)), duplicate, false)
+	checkOK(t, r.Handle(signedDelivery(id, subA, eventBody, hmacKey, at+1201)), accepted, true, eventBody)
+}
+
+func TestReceiverRetentionCountsKeyRetrieval(t *testing.T) {
+	now := time.Unix(clock, 0)
+	var delay time.Duration
+	cfg := receiverConfig()
+	cfg.Clock = func() time.Time { return now }
+	cfg.Keys = slowSource{delay: func() { now, delay = now.Add(delay), 0 }}
+	r := newReceiver(t, cfg)
+	delay = 99*time.Second + time.Millisecond // Rounds up to 100 s.
+	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock)), accepted, true, eventBody)
+	checkRetainedFrom(t, r, idA, clock+100)
+}
+
+// evaluations signals each pass over a delivery, which reads the keys under
+// the receiver's lock: after a receive, State returns only once that pass
+// ended or started to wait.
+type evaluations chan struct{}
+
+func (e evaluations) KeySet() card.KeySet {
+	e <- struct{}{}
+	return card.KeySet{}
+}
+
+// within receives from ch. Only a blocked receiver reaches the timeout.
+func within[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(time.Minute):
+		t.Fatal("the receiver is blocked")
+		panic("unreachable")
+	}
+}
+
+func handleAsync(r *receiver.Receiver, d receiver.Delivery) <-chan receiver.Result {
+	done := make(chan receiver.Result, 1)
+	go func() { done <- r.Handle(d) }()
+	return done
+}
+
+// gatedConfig holds the first enqueue until release receives its result.
+func gatedConfig() (cfg receiver.Config, seen evaluations, calls *atomic.Int64, entered chan struct{}, release chan error) {
+	cfg, seen, calls = receiverConfig(), make(evaluations, 16), new(atomic.Int64)
+	entered, release = make(chan struct{}), make(chan error)
+	cfg.Keys = seen
+	cfg.Enqueue = func(receiver.Message) error {
+		if calls.Add(1) == 1 {
+			close(entered)
+			return <-release
+		}
+		return nil
+	}
+	return cfg, seen, calls, entered, release
+}
+
+// startBehind delivers first, holds its enqueue, and delivers second until it
+// waits for the outcome.
+func startBehind(t *testing.T, r *receiver.Receiver, seen evaluations, entered chan struct{}, first, second receiver.Delivery) (a, b <-chan receiver.Result) {
+	t.Helper()
+	a = handleAsync(r, first)
+	within(t, entered)
+	within(t, seen)
+	b = handleAsync(r, second)
+	within(t, seen)
+	r.State()
+	return a, b
+}
+
+func TestReceiverRetentionCountsTheWaitForAnotherDelivery(t *testing.T) {
+	var seconds atomic.Int64
+	seconds.Store(clock)
+	cfg, seen, _, entered, release := gatedConfig()
+	cfg.Clock = func() time.Time { return time.Unix(seconds.Load(), 0) }
+	r := newReceiver(t, cfg)
+	d := signedDelivery(idA, subA, eventBody, hmacKey, clock)
+	first, second := startBehind(t, r, seen, entered, d, d)
+	seconds.Add(100)
+	release <- errors.New("storage is down")
+	if got := within(t, first); got.Code != "enqueue_failed" {
+		t.Fatalf("first = %+v", got)
+	}
+	checkOK(t, within(t, second), accepted, true, eventBody)
+	checkRetainedFrom(t, r, idA, clock+100)
+}
+
+func TestReceiverEnqueueDoesNotBlockOtherDeliveries(t *testing.T) {
+	cfg, seen, calls, entered, release := gatedConfig()
+	r := newReceiver(t, cfg)
+	d := signedDelivery(idA, subA, eventBody, hmacKey, clock)
+	first := handleAsync(r, d)
+	within(t, entered)
+	within(t, seen)
+	other := signedDelivery(idB, subA, eventBody, hmacKey, clock)
+	checkOK(t, within(t, handleAsync(r, other)), accepted, true, eventBody)
+	within(t, seen)
+	same := handleAsync(r, d)
+	within(t, seen)
+	r.State()
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("enqueue calls while one id is in flight = %d, want 2", n)
+	}
+	release <- nil
+	checkOK(t, within(t, first), accepted, true, eventBody)
+	checkOK(t, within(t, same), duplicate, false)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("enqueue calls = %d, want 2", n)
+	}
+}
+
+func TestReceiverPendingSecretBindsOnceUnderConcurrency(t *testing.T) {
+	cfg, seen, calls, entered, release := gatedConfig()
+	cfg.Secrets[0].SubscriptionID, cfg.Routed = "", nil
+	r := newReceiver(t, cfg)
+	first, second := startBehind(t, r, seen, entered,
+		signedDelivery(idA, subA, verifyBody, hmacKey, clock),
+		signedDelivery(idB, subB, verifyBody, hmacKey, clock))
+	release <- nil
+	if got := within(t, first); got.Status != 200 {
+		t.Fatalf("first = %+v", got)
+	}
+	if got := within(t, second); got.Code != "unknown_subscription" {
+		t.Fatalf("second = %+v", got)
+	}
+	state := r.State()
+	if calls.Load() != 1 || state.Secrets[0].SubscriptionID != subA || !slices.Equal(state.Routed, []string{subA}) {
+		t.Fatalf("calls=%d state=%+v", calls.Load(), state)
+	}
+}
+
+func TestReceiverPanickingEnqueueReleasesItsID(t *testing.T) {
+	cfg := receiverConfig()
+	panics := true
+	cfg.Enqueue = func(receiver.Message) error {
+		if panics {
+			panics = false
+			panic("storage bug")
+		}
+		return nil
+	}
+	r := newReceiver(t, cfg)
+	d := signedDelivery(idA, subA, eventBody, hmacKey, clock)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic did not reach the caller")
+			}
+		}()
+		r.Handle(d)
+	}()
+	checkOK(t, within(t, handleAsync(r, d)), accepted, true, eventBody)
+}
 
 func TestReceiverRefusesLimitsWeakerThanTheProfile(t *testing.T) {
 	for name, tc := range map[string]struct {

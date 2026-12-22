@@ -14,7 +14,9 @@ export { DurableNonceStore } from "./server/durable/store.js";
 export type { DurableNonceAdmission as DurableNonceStoreRequest, DurableNonceReservation, DurableRecoverySnapshot,
   DurableStoreOptions, DocView as DurableDocView } from "./server/durable/store.js";
 export type { DurableDocument, DurableMetadata, DurableReceipt } from "./server/durable/format.js";
-export * from "./server/http/fetch.js";
+// Listed by name: the rest of fetch.ts is the channel between the SDK's adapters.
+export { DEFAULT_MAX_RESPONSE_BYTES, jackFetchHandler, jackHeaders, jackIdentity } from "./server/http/fetch.js";
+export type { HandlerConfig, ResponseKeyProvider } from "./server/http/fetch.js";
 export * from "./server/native.js";
 export * from "./server/http/node.js";
 export * from "./server/server-key-tool.js";

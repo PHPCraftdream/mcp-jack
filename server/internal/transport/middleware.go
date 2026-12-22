@@ -18,6 +18,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/internal/jackaccept"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/modern"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/rpcbody"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/stream"
@@ -65,9 +66,15 @@ type HandlerConfig struct {
 	// request that opted in with `Jack-Accept: s1` and whose handler answers
 	// text/event-stream is signed as a stream; every other answer is unchanged.
 	Streams *StreamOptions
-	// TimerNow and TimerAfterFunc are injectable stream-timer dependencies.
-	TimerNow       func() time.Time
-	TimerAfterFunc func(time.Duration, func()) StreamTimer
+	// TimerNow is the clock of the stream duration timer; nil means time.Now.
+	TimerNow func() time.Time
+	// timerAfterFunc is set by SetStreamTimers; nil means time.AfterFunc.
+	timerAfterFunc streamAfterFunc
+}
+
+// SetStreamTimers replaces the stream timers of cfg for this module's tests.
+func SetStreamTimers(cfg *HandlerConfig, after func(time.Duration, func()) StreamTimer) {
+	cfg.timerAfterFunc = after
 }
 
 type handler struct {
@@ -187,8 +194,8 @@ func NewHandler(cfg HandlerConfig, next http.Handler) (http.Handler, error) {
 	}
 	opts = opts.Normalize(time.Duration(verify.Window(cfg.Verifier)) * time.Second)
 	return &handler{v: cfg.Verifier, key: cfg.ServerKey, signer: cfg.ResponseSigner, keys: cfg.ResponseKeys, public: public, kid: kid, limit: limit, respLimit: respLimit, profile: profile, streams: opts, limiter: stream.NewLimiter(opts.MaxConcurrentStreams), next: next, timerNow: cfg.TimerNow, timerAfterFunc: func(d time.Duration, f func()) StreamTimer {
-		if cfg.TimerAfterFunc != nil {
-			return cfg.TimerAfterFunc(d, f)
+		if cfg.timerAfterFunc != nil {
+			return cfg.timerAfterFunc(d, f)
 		}
 		return time.AfterFunc(d, f)
 	}}, nil
@@ -240,11 +247,20 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, eraAware bool) {
 
 	authenticateOnly := eraAware && r.Method != http.MethodPost
 	classifyOnly := eraAware && r.Method == http.MethodPost
-	res := h.v.Verify(verify.Request{Method: r.Method, Target: target, AuthValues: r.Header.Values("Jack-Auth"), Body: body, AuthenticateOnly: authenticateOnly, ClassifyOnly: classifyOnly})
+	req := verify.Request{Method: r.Method, Target: target, AuthValues: r.Header.Values("Jack-Auth"), Body: body}
+	var res verify.Result
+	switch {
+	case authenticateOnly:
+		res = verify.Authenticate(h.v, req)
+	case classifyOnly:
+		res = verify.Classify(h.v, req)
+	default:
+		res = h.v.Verify(req)
+	}
 	defer res.Done()
 	switch {
-	case !res.Accepted && !res.Pending:
-		if eraAware && res.NonceRecorded && res.Code == jack.CodeInvalidRequest && res.BodyRefusal == rpcbody.ReasonToolName {
+	case !res.Accepted && !verify.IsPending(res):
+		if eraAware && res.NonceRecorded && res.Code == jack.CodeInvalidRequest && verify.BodyRefusalOf(res) == rpcbody.ReasonToolName {
 			header := http.Header{}
 			header.Set("Content-Type", "application/json")
 			h.writeSignedMethod(w, r.Method, http.StatusBadRequest, header, errorBody(modern.ClassificationCode, modern.ClassificationMessage), res.RequestSig, res.Tool)
@@ -493,7 +509,7 @@ func (h *handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 	ctx = verify.WithIdentity(ctx, res.Identity)
 	// 1.1, 3.8: only a modern-era POST that opted in may stream, and only when
 	// its body was a request with a JSON-RPC id.
-	optIn := modernEra && r.Method == http.MethodPost && stream.AcceptsS1(r.Header.Values("Jack-Accept"))
+	optIn := modernEra && r.Method == http.MethodPost && jackaccept.AcceptsS1(r.Header.Values("Jack-Accept"))
 	admissible := false
 	if optIn {
 		if msg, ok := rpcbody.Classify(body); ok && msg.Kind == rpcbody.KindRequest &&
@@ -501,7 +517,7 @@ func (h *handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 			admissible = true
 		}
 	}
-	hook := &streamHook{handler: h, result: res, body: body, w: w, cancel: cancel,
+	hook := &streamHook{handler: h, result: res, body: body, w: w, cancel: cancel, request: r.Context(),
 		identity: streamIdentity(res), enabled: admissible, notRequest: optIn && !admissible,
 		timerNow: h.timerNow, timerAfterFunc: h.timerAfterFunc}
 	defer hook.finish()

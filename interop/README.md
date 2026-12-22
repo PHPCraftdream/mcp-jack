@@ -566,8 +566,10 @@ Output conventions match the other matrices: `== pair sender=<s> receiver=<r> ==
 
 ```text
 webhook matrix: all pairs pass
-INTEROP-SUMMARY matrix=webhook pairs=<cells> checks=<scenarios per cell> passed=<passes> failed=<failures> result=pass|fail
+INTEROP-SUMMARY matrix=webhook pairs=<cells> checks=<scenarios per cell> passed=<passes> failed=<failures> skipped=<skips> result=pass|fail
 ```
+
+CI compares the cells and skips with `tools/matrix-expect/webhook.json`; the only allowed skip is `ssrf-dns-rebinding` for the TypeScript sender.
 
 ```text
 interop/webhook.mjs                    entry point: CLI, matrix table, summary lines
@@ -665,7 +667,7 @@ required. The matrix is Linux-only: it needs the `openssl` CLI, the loopback ali
 
 ## 16. Signed-stream matrix (contract; implementation status)
 
-Normative source is [`spec/05-signed-streams.md`](../spec/05-signed-streams.md), especially subscriber/event rules §7 and completion §6.3; modern request requirements are [`spec/04-modern-profile.md`](../spec/04-modern-profile.md) S4/S5/S6 and `spec/tests/modern/CASES.md`. [`stream/contract.md`](stream/contract.md) pins exact process flags and JSONL/log schemas; [`stream-scenarios.json`](stream-scenarios.json) is the outcome oracle. The active `matrices.stream` contains exactly fifteen default cases; deferred cases are not listed, counted, or run by default. Run with Node >=20: `node interop/stream.mjs [--matrix stream|rotation-stream|durable-stream] [--targets <file>] [--servers <l,l,...>] [--clients <l,l,...>] [--scenario <id[,id...]>] [--list] [--self-test]`. CI note: stream self-test (`node interop/stream.mjs --self-test`) and default stream runner (`node interop/stream.mjs`) only. `rotation-stream` and `durable-stream` print `deferred` and exit 2. Exits 0/1/2 for pass/scenario failure/usage-contract error.
+Normative source is [`spec/05-signed-streams.md`](../spec/05-signed-streams.md), especially subscriber/event rules §7 and completion §6.3; modern request requirements are [`spec/04-modern-profile.md`](../spec/04-modern-profile.md) S4/S5/S6 and `spec/tests/modern/CASES.md`. [`stream/contract.md`](stream/contract.md) pins exact process flags and JSONL/log schemas; [`stream-scenarios.json`](stream-scenarios.json) is the outcome oracle. The active `matrices.stream` contains exactly fifteen default cases; deferred cases are not listed, counted, or run by default. Run with Node >=20: `node interop/stream.mjs [--matrix stream|rotation-stream|durable-stream] [--targets <file>] [--servers <l,l,...>] [--clients <l,l,...>] [--scenario <id[,id...]>] [--list] [--self-test]`. CI runs the stream self-test, the default stream matrix, and the `rotation-stream` and `durable-stream` matrices. Off Linux, `durable-stream` prints `SKIP` and exits 0. Exits 0/1/2 for pass/scenario failure/usage-contract error.
 
 | `--aud` is the `aud` value from `spec/fixtures/registry.json`, namely `https://svc.example.test`; the selected runner reads this fixture and supplies its audience to server/client argv and request signing. Server argv is `--matrix NAME --scenario ID --aud <registry.aud> --state PATH --server-seed-hex HEX --clock-file PATH --request-log PATH --port 0`, plus `--frame-max-bytes N --max-concurrent-streams N --max-stream-duration-ms N --heartbeat-ms N --rotation-store PATH --durable-dir PATH` where applicable. First nonempty stdout line is `{"ready":true,"port":N,"server_public_key":"B64U","server_kid":"kid"}`; each request-log line is JSON. Client argv is `--matrix NAME --scenario ID --url URL --aud <registry.aud> --clock-file PATH --server-public-key B64U --seed-hex HEX`, with client stream-option flags `--frame-max-bytes N --max-concurrent-streams N --max-stream-duration-ms N --heartbeat-ms N --idle-timeout-ms N` and scenario inputs `--nonce B64U --sid B64U --rotation-store PATH --durable-dir PATH` where applicable. Runner passes `--profile modern` and matrix/scenario/options to server and client. Client args include `--request-body-json`, `--jack-accept`, `--modern-version`, and `--mirror-headers-json`; scenario `idleTimeoutMs` is passed as `--idle-timeout-ms` to both roles. Client JSONL message records include raw request evidence fields `request_method`, `request_target`, `request_body_b64u`, ordered `request_headers`, `request_sig`, and `request_ts`, alongside open/frame evidence. Stderr is diagnostic. A valid protocol result exits 0, local/network failure 1, invalid invocation 2; the driver exits 0 when all selected cases pass, 1 for scenario failure, and 2 for usage/target/harness error.
 
@@ -673,7 +675,7 @@ Each POST is modern: body `params._meta` has `io.modelcontextprotocol/protocolVe
 
 Profile defaults: frameMaxBytes 1048576 (minimum 1024), maxConcurrentStreams 4 per identity, maxStreamDurationMs 3600000, heartbeat 15000ms for 30000ms verification window, idle timeout 90000ms. The runner passes configured idle timeout to both roles. Public API boundaries are language-specific; no shared API is implied.
 
-Active matrix is exactly fifteen cases; `subscriptions/listen` is represented as id `list-changed`, producer `subscriptions-listen`, and the old tools/list notification-last case is deferred. Notification-last with verified end would have `mcp_complete:false`. `rotation-stream` and `durable-stream` are deferred runner names, print deferred, and exit 2. Exact oracle and reasons are in `stream-scenarios.json`.
+Active matrix is exactly fifteen cases; `subscriptions/listen` is represented as id `list-changed`, producer `subscriptions-listen`, and the old tools/list notification-last case is deferred. Notification-last with verified end would have `mcp_complete:false`. `rotation-stream` (one row) and `durable-stream` (two rows, Linux only) run separately and never change the default pool. Exact oracle and reasons are in `stream-scenarios.json`.
 
 | Matrix | Exact scenario ID | Required outcome |
 |---|---|---|
@@ -695,11 +697,8 @@ Active matrix is exactly fifteen cases; `subscriptions/listen` is represented as
 | Deferred matrix | Deferred scenario ID | Status/reason |
 |---|---|---|
 | `stream` | `list-changed-tools-list` | Superseded by active opt-in subscription case; old tools/list variant deferred. |
-| `rotation-stream` | `rotation-cutoff-reopen` | Deferred: successor reopen/key-resolver IPC unavailable. |
-| `durable-stream` | `durable-live-replay` | Durable live replay deferred; not run by default. |
-| `durable-stream` | `durable-restart-replay` | Durable restart/replay deferred; not run by default. |
 
-The runner exercises concurrency through the active `concurrency-limit` scenario. Rotation is not run by default because successor reopen/key-resolver IPC is unavailable. Durable raw-replay driver support remains partial, and durable scenarios are deferred rather than lifecycle success. Self-test and CI comments refer to stream self-test and default stream runner only; fake peers are not SDK evidence. No scenarios were run for this documentation update.
+The runner exercises concurrency through the active `concurrency-limit` scenario. `rotation-stream` and `durable-stream` are hard gates in the CI job `stream interop matrix (3x3)` against the real executables; see [`stream/contract.md`](stream/contract.md) for their oracles. Fake peers are not SDK evidence.
 
 Targets and build commands match `targets.json`: Go `interop/bin/go-stream-server` and `interop/bin/go-stream-client`; Rust `interop/rust/target/release/interop-server --mode stream-server` and `interop-client --mode stream-client`; TypeScript `node ts/dist/interop/stream/server.js` and `node ts/dist/interop/stream/client.js`. Future Go source paths `interop/go/streamserver` and `interop/go/streamclient` and TypeScript source paths `ts/src/interop/stream/server.ts` and `ts/src/interop/stream/client.ts` are not present. Rust mode executables are produced by the harness crate build.
 

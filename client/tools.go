@@ -10,6 +10,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client/internal/modern"
+	"github.com/PHPCraftdream/mcp-jack/internal/mcpversion"
 )
 
 // HTTPError reports a non-2xx response whose verified body is
@@ -334,7 +335,7 @@ func (c *Client) AdminInviteRevoke(ctx context.Context, inviteID string) (Invite
 // The modern-era projected call flow (spec 04 section 6, C5/C6 and C10-C12).
 //
 // CallModernTool and CallModernEvent are modern-only helpers: they always
-// speak the modern era at modern.ModernMin and Config.Era does not affect
+// speak the modern era at mcpversion.Modern and Config.Era does not affect
 // them. CallTool shares this exact flow when its era is modern.
 
 // The definition list methods and the events methods of the modern-era
@@ -625,7 +626,7 @@ func (c *Client) callProjected(ctx context.Context, signer Signer, plan modernCa
 // skip (native tools are not in tools/list, so they are sent with the mirrors
 // only) and the single C10 retry.
 //
-// It always speaks the modern era at modern.ModernMin, whatever Config.Era
+// It always speaks the modern era at mcpversion.Modern, whatever Config.Era
 // says. arguments is the raw JSON of params.arguments; nil sends and projects
 // `{}`. out is passed to json.Unmarshal over the verified structuredContent of
 // the final answer, exactly as CallTool does.
@@ -637,7 +638,7 @@ func (c *Client) callProjected(ctx context.Context, signer Signer, plan modernCa
 // result with isError a *ToolError; transport and verification errors pass
 // through unchanged and are never retried.
 func (c *Client) CallModernTool(ctx context.Context, tool string, arguments json.RawMessage, out any) error {
-	status, raw, err := c.callProjected(ctx, nil, modernToolsPlan, modern.ModernMin, tool, argumentsOrEmpty(arguments))
+	status, raw, err := c.callProjected(ctx, nil, modernToolsPlan, mcpversion.Modern, tool, argumentsOrEmpty(arguments))
 	if err != nil {
 		return err
 	}
@@ -654,7 +655,7 @@ func (c *Client) CallModernTool(ctx context.Context, tool string, arguments json
 // skip of that flow is specific to tools/call, so every events method goes
 // through events/list, projection and the single C11/C12 retry.
 //
-// It always speaks the modern era at modern.ModernMin, whatever Config.Era
+// It always speaks the modern era at mcpversion.Modern, whatever Config.Era
 // says. method is one of the four events methods and event is the event type
 // name, sent as params.name. arguments is the raw JSON of params.arguments;
 // nil sends and projects `{}`. out is passed to json.Unmarshal over the
@@ -675,7 +676,7 @@ func (c *Client) CallModernEvent(ctx context.Context, method, event string, argu
 	}
 	plan := modernEventsPlan
 	plan.callMethod = method
-	status, raw, err := c.callProjected(ctx, nil, plan, modern.ModernMin, event, argumentsOrEmpty(arguments))
+	status, raw, err := c.callProjected(ctx, nil, plan, mcpversion.Modern, event, argumentsOrEmpty(arguments))
 	if err != nil {
 		return err
 	}
@@ -703,7 +704,7 @@ func (c *Client) Call(ctx context.Context, method string, params map[string]any)
 	case EraLegacy:
 		return c.rawLegacyCall(ctx, nil, method, params)
 	case EraModern:
-		_, raw, err := c.rawModernCall(ctx, nil, modern.ModernMin, method, params)
+		_, raw, err := c.rawModernCall(ctx, nil, mcpversion.Modern, method, params)
 		if err != nil {
 			return nil, err
 		}
@@ -762,11 +763,11 @@ func (c *Client) rawLegacyCall(ctx context.Context, signer Signer, method string
 }
 
 func (c *Client) rawCallAuto(ctx context.Context, signer Signer, method string, params map[string]any) (json.RawMessage, error) {
-	status, raw, err := c.probeEra(ctx, signer, modern.ModernMin)
+	status, raw, err := c.probeEra(ctx, signer, mcpversion.Modern)
 	if err != nil {
 		return nil, err
 	}
-	return c.finishAutoRaw(ctx, signer, modern.ModernMin, status, raw, method, params)
+	return c.finishAutoRaw(ctx, signer, mcpversion.Modern, status, raw, method, params)
 }
 
 func (c *Client) finishAutoRaw(ctx context.Context, signer Signer, attempted string, status int, raw []byte, method string, params map[string]any) (json.RawMessage, error) {
@@ -799,7 +800,7 @@ func (c *Client) finishAutoRaw(ctx context.Context, signer Signer, attempted str
 	case modern.ActionRetryWithSupported:
 		if len(decision.Supported) > 0 {
 			v := decision.Supported[0]
-			if v == modern.ModernMin {
+			if v == mcpversion.Modern {
 				status, raw, err := c.probeEra(ctx, signer, v)
 				if err != nil {
 					return nil, err

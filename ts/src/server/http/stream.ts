@@ -332,12 +332,12 @@ export function startSignedStream(handoff: StreamHandoff): Response {
       request?.method === "events/stream"
         ? '{"jsonrpc":"2.0","id":' + rpcId + ',"result":{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":' + rpcId + '}}}'
         : undefined;
-    const requestId: unknown = JSON.parse(rpcId);
     const pump = new StreamPump({
       signer,
       limits: { frameMaxBytes: options.frameMaxBytes, maxStreamDurationMs: options.maxStreamDurationMs },
       now: handoff.clock,
-      requestId,
+      requestIdText: rpcId,
+      signal: abort.signal,
       completion,
       // 5.1: the successor activation is re-read per frame, so a cutoff learned
       // while the stream runs still caps every later frame ts.

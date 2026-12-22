@@ -241,11 +241,11 @@ func TestClassifyOnlyDefersNativeDispatch(t *testing.T) {
 	}
 
 	req := signedVerifierRequest(t, key, "svc", "POST", "/mcp", testNow, 7, toolCallBody(ToolWhoAmI))
-	req.ClassifyOnly = true
+	req.phase = phaseClassify
 	res := v.Verify(req)
 	defer res.Done()
 
-	if res.Accepted || !res.Pending || res.HTTPStatus != 0 {
+	if res.Accepted || !IsPending(res) || res.HTTPStatus != 0 {
 		t.Fatalf("pending result = %+v, want Accepted=false Pending=true HTTPStatus=0", res)
 	}
 	if res.Kid != kid || res.Identity == nil || res.RequestSig == "" || !res.Native || res.Tool != ToolWhoAmI {
@@ -259,7 +259,7 @@ func TestClassifyOnlyDefersNativeDispatch(t *testing.T) {
 	}
 
 	out := v.dispatch(res)
-	if !out.Accepted || out.Pending || native.calls != 1 || out.Structured == nil {
+	if !out.Accepted || IsPending(out) || native.calls != 1 || out.Structured == nil {
 		t.Fatalf("dispatched result = %+v, native calls=%d; want accepted with one call and structured content", out, native.calls)
 	}
 	if out.Kid != kid || out.Identity == nil || out.RequestSig != res.RequestSig {
@@ -289,10 +289,10 @@ func TestClassifyOnlyAuditsAtDispatch(t *testing.T) {
 	}
 
 	req := signedVerifierRequest(t, key, "svc", "POST", "/mcp", testNow, 8, toolCallBody(ToolAdminUserList))
-	req.ClassifyOnly = true
+	req.phase = phaseClassify
 	res := v.Verify(req)
 	defer res.Done()
-	if !res.Pending || res.Accepted || res.Audit != nil || len(audit.Events()) != 0 {
+	if !IsPending(res) || res.Accepted || res.Audit != nil || len(audit.Events()) != 0 {
 		t.Fatalf("pending result = %+v, events=%d; want pending with no audit event yet", res, len(audit.Events()))
 	}
 
@@ -326,16 +326,16 @@ func TestPendingDispatchIsExclusive(t *testing.T) {
 	pending := func(t *testing.T, v *Verifier, key ed25519.PrivateKey, nonce byte) Result {
 		t.Helper()
 		req := signedVerifierRequest(t, key, "svc", "POST", "/mcp", testNow, nonce, toolCallBody(ToolWhoAmI))
-		req.ClassifyOnly = true
+		req.phase = phaseClassify
 		res := v.Verify(req)
-		if !res.Pending || res.Accepted {
+		if !IsPending(res) || res.Accepted {
 			t.Fatalf("pending result = %+v, want a Pending result", res)
 		}
 		return res
 	}
 	wantRefusal := func(t *testing.T, out Result) {
 		t.Helper()
-		if out.HTTPStatus != 500 || out.Code != "internal_error" || out.Accepted || out.Pending {
+		if out.HTTPStatus != 500 || out.Code != "internal_error" || out.Accepted || IsPending(out) {
 			t.Fatalf("refused dispatch = %+v, want 500 internal_error", out)
 		}
 	}

@@ -207,6 +207,25 @@ jobs:
       - name: Check file length and folder size
         run: node tools/layout/check-layout.mjs
 
+  release-tools:
+    name: release tooling checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Self-test the release tools
+        run: |
+          for script in release/workflow-jobs release/required-checks release/docs-inventory release/lock-coverage release/registry-bytes matrix-expect/check-cells consumer/go-archive; do
+            node "tools/$script.mjs" --self-test
+          done
+      - name: Release documents list every job
+        run: node tools/release/docs-inventory.mjs --check
+      - name: Every dependency graph is scanned
+        run: node tools/release/lock-coverage.mjs --check
+
   rust:
     name: rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -258,6 +277,7 @@ jobs:
   rust-msrv:
     name: rust 1.88 check
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: rust
@@ -265,6 +285,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@5445741acf05630efa19e221cc588ebe0842b13d # 1.88.0
       - run: cargo check --locked --all-targets --all-features
+      - run: cargo test --locked --all-features
 
   ts:
     name: ts (${{ matrix.os }}, node ${{ matrix.node }})
@@ -506,7 +527,10 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
       - name: Run the webhook matrix
-        run: node interop/webhook.mjs
+        shell: bash
+        run: node interop/webhook.mjs | tee "$RUNNER_TEMP/webhook-matrix.log"
+      - name: Require exactly the pinned cells and skips
+        run: node tools/matrix-expect/check-cells.mjs webhook "$RUNNER_TEMP/webhook-matrix.log"
 
   stream-interop:
     name: stream interop harness self-test
@@ -637,7 +661,10 @@ jobs:
           JACK_BIN: ${{ runner.temp }}/jack
         # Known limitation: the official TypeScript server answers initialize with SSE and the
         # gateway refuses SSE by design. The skip is explicit and every skipped cell is listed.
-        run: node tools/mcp-e2e/run.mjs --allow-skip-ts-server
+        shell: bash
+        run: node tools/mcp-e2e/run.mjs --allow-skip-ts-server | tee "$RUNNER_TEMP/compat-matrix.log"
+      - name: Require exactly the pinned cells and skips
+        run: node tools/matrix-expect/check-cells.mjs compat "$RUNNER_TEMP/compat-matrix.log"
 
   mcp-rmcp-embedding:
     name: mcp rmcp embedding (${{ matrix.os }})
@@ -726,7 +753,7 @@ jobs:
         with:
           name: consumer-ts-node${{ matrix.node }}-artifact
           path: |
-            tools/consumer/.scratch/ts-consumer/mcp-jack-0.1.0.tgz
+            tools/consumer/.scratch/ts-consumer/mcp-jack-*.tgz
             tools/consumer/.scratch/ts-consumer/inventory.json
           if-no-files-found: error
 
@@ -750,7 +777,7 @@ jobs:
         with:
           name: consumer-rust-artifact
           path: |
-            tools/consumer/.scratch/rust-consumer/mcp-jack-0.1.0.crate
+            tools/consumer/.scratch/rust-consumer/mcp-jack-*.crate
             tools/consumer/.scratch/rust-consumer/inventory.json
           if-no-files-found: error
 
@@ -827,14 +854,17 @@ jobs:
       - name: Run the modern matrix
         if: ${{ !cancelled() }}
         timeout-minutes: 80
-        run: node tools/mcp-e2e-modern/run.mjs --jack-bin "$RUNNER_TEMP/jack" --artifacts "$RUNNER_TEMP/mcp-e2e-modern-artifacts" --keep
+        shell: bash
+        run: node tools/mcp-e2e-modern/run.mjs --jack-bin "$RUNNER_TEMP/jack" --artifacts "$RUNNER_TEMP/mcp-e2e-modern-artifacts" --keep | tee "$RUNNER_TEMP/modern-matrix.log"
+      - name: Require exactly the pinned cells and skips
+        run: node tools/matrix-expect/check-cells.mjs modern "$RUNNER_TEMP/modern-matrix.log"
       - name: Upload the modern matrix artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: mcp-e2e-modern-${{ github.sha }}
           path: ${{ runner.temp }}/mcp-e2e-modern-artifacts/
-          if-no-files-found: warn
+          if-no-files-found: error
 
   # Placeholder packages under tools/release/placeholder are markdown-only artifacts; this job proves they still pack to exactly the expected files before any real bootstrap run.
   placeholder-dry-run:

@@ -326,6 +326,36 @@ Every fix below has a regression test. SDKs in parentheses.
 
 Found while fixing: a pending webhook secret never passed the Jack signature check of `jack events receive` (fixed, with a test). A half-written last journal record, which stopped the receiver from starting, is now left out at start (fixed afterwards, with tests). Left as they are: a learned subscription ID of a pending secret is not restored after a restart; after a power loss a store may open with older state.
 
+## AI audit at `d4f11a9` (2026-12-22)
+
+**Method.** Six static AI source reviews: controls of the three SDKs, the CLI events journal, MCP compatibility and stream completion, cost of ordinary and durable paths, architecture, CI and release evidence. Each finding was checked against the code before a change. Priorities are the reviewers'. Behaviour changes have regression tests, which run in CI.
+
+| Id | Priority | Finding | Disposition |
+|---|---|---|---|
+| C1 | P1 | The events journal could hold an acknowledged record that the next start refused | Fixed: every written record loads; also covers invalid UTF-8 and maximal nesting |
+| P1 | P1 | After `-32022` the Auto client repeated a modern request instead of the handshake (Rust) | Fixed; the interop client keeps its own algorithm because the matrix contract pins values the SDK does not expose |
+| P2 | P1 | The write of `jack-end` had no time limit and an oversize event kept the slot until the handler returned (Go) | Fixed, with the opening header and a disconnect the handler ignores |
+| P3 | P1 | A late or failed SSE body was not cancelled or ended (TypeScript) | Fixed, in both adapters and after the stream started |
+| R1 | P1 | Publication did not require CI and scanner results for the exact commit | Fixed: a gate job fails closed |
+| R2 | P1 | Matrices passed with silent skips | Fixed: cells and allowed skips are pinned |
+| E2 | P1 | Durable keys were decoded on every comparison (TypeScript) | Fixed |
+| E1 | P1 | Two full snapshot rewrites per durable admission (Rust, TypeScript) | Redundant copies removed where ownership is exclusive; the two-phase rewrite stays and is documented |
+| S1 | P2 | Retention ignored the wait before the enqueue (all SDKs) | Fixed; the Go receiver also no longer holds its lock across `Enqueue` |
+| C2 | P2 | On-disk retention started before the output and the sync | Fixed |
+| C3 | P2 | A blocked or failing stdout made shutdown unbounded or silent | Fixed |
+| P4 | P2 | Ids were compared after parsing (TypeScript) | Fixed: compared as JSON lexemes, stated in spec 05 |
+| A1 | P2 | The bridge decided by the text of an error | Fixed |
+| A2 | P2 | Adapter internals were public at the TypeScript package root; Go public types exposed internal fields | Removed before the first release; the export list is pinned |
+| A3 | P3 | Gateway and server parsed `Jack-Accept` separately | One internal grammar |
+| A4 | P3 | An unreachable `initialize` check; one constant for two version rules | Fixed |
+| E3, E5 | P2 | A TLS configuration per exchange; the nonce pair built twice (Rust) | Fixed; a local-only `commands` feature was evaluated and not adopted (spec 07 section 3.1) |
+| A5 | P3 | A command without a handler was asserted by a cast (TypeScript) | Fixed: checked by types |
+| E4 | P3 | A verified response was copied twice (Go, TypeScript) | Fixed |
+| R3, R4 | P3 | Release documents lagged, nested dependency graphs were not scanned, the Go consumer did not use the built archive | Fixed |
+| C4, S2 | P3 | Documents overstated or omitted receiver, lease and webhook duties | Fixed |
+
+Left as they are: the official SDK end-to-end matrix cannot cover modern scenarios 5 and 7; the webhook matrix still excludes the TypeScript DNS-rebinding scenario (a unit test covers the protection); Go and TypeScript nonce caches sweep once per second; the CLI receipt sink handles one new message at a time.
+
 ## Enrollment disclosed the invite code (2026-12-22)
 
 Found by source review of a downstream project, not reproduced against a running server. The specification, and therefore all three SDKs and the CLI, sent the invite `code` as a plain argument of `jack.enroll` before the client could verify who was listening. A process holding the server's loopback address while the server was down could take the code and enroll its own key with it, as an administrator for an admin invite. TLS with a verified certificate prevented it; plain HTTP on loopback, which the profile allows, did not.

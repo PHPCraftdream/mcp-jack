@@ -138,6 +138,8 @@ export function serveNode(
       res.flushHeaders();
     } catch {
       stop();
+      // Nothing was started, so there is no response to end.
+      res.destroy();
       return;
     }
     if (reader === undefined) {
@@ -195,8 +197,13 @@ export function serveNode(
         }
       }
     } catch {
-      // A read error or a write into a dead socket: same disconnect path.
+      // A read error or a failed write: cancel, and end the response where it broke, adding no byte.
       stop();
+      try {
+        if (!res.destroyed && !res.writableEnded) res.end();
+      } catch {
+        res.destroy();
+      }
       return;
     }
     try {
@@ -330,7 +337,12 @@ export function serveNode(
       return;
     }
 
-    if (res.writableEnded || res.destroyed) return;
+    if (res.writableEnded || res.destroyed) {
+      // 3.7: nobody will read it. Not awaited: a producer may never settle its cancel.
+      void resp.body?.cancel().catch(noop);
+      finishResponseAdmission(resp);
+      return;
+    }
     // 05 2.1/1.4: only `text/event-stream` is streamed; every other answer is
     // buffered byte for byte as before.
     const contentType = resp.headers.get("content-type");
