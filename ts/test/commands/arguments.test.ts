@@ -62,15 +62,19 @@ test("JavaScript number and end-of-text traps are refused", () => {
 
 test("program label rule, output failures and a promise that never rejects", async () => {
   let err = "";
+  let help = "";
   const stderr = { write: (text: string) => { err += text; } };
   const quiet = { write: () => false };
   assert.equal(await runCommand(["help"], { program: "a".repeat(64), stdout: quiet, stderr }), 0);
   assert.equal(err, "");
-  for (const program of ["", " x", "x ", "a".repeat(65), "é", "a\n", "a\tb"]) {
+  for (const program of [" x", "x ", "a".repeat(65), "é", "a\n", "a\tb"]) {
     err = "";
     assert.equal(await runCommand(["help"], { program, stdout: quiet, stderr }), 1);
     assert.equal(err, "jack: invalid command or options; see help\n", JSON.stringify(program));
   }
+  help = "";
+  assert.equal(await runCommand(["help"], { program: "", stdout: { write: (text) => { help += text; } }, stderr }), 0);
+  assert.ok(help.startsWith("jack keygen "), "an empty label means jack");
   err = "";
   const broken = { write: () => { throw new Error("closed"); } };
   assert.equal(await runCommand(["help"], { program: "my tool $&", stdout: broken, stderr }), 1);

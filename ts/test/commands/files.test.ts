@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
+import { reserveFiles } from "../../src/commands/files/private.js";
 import { inviteIdOf } from "../../src/core/signing.js";
 import { encodeBase64URL } from "../../src/core/encoding.js";
 import { openFileState } from "../../src/server/registry/state-file.js";
@@ -60,6 +62,24 @@ test("bootstrap writes a loadable compact state and one admin invite", async (co
   await refused(CONFIG, "bootstrap", "--state", locked, "--invite-file", join(dir, "third"));
   assert.equal(existsSync(`${locked}.owner`), true);
   assert.equal(existsSync(locked), false);
+});
+
+test("a failing close does not stop the removal of reservations", (context) => {
+  const dir = privateDirectory(context);
+  const paths = [join(dir, "a"), join(dir, "b")];
+  const close = fs.closeSync;
+  fs.closeSync = (fd) => {
+    close(fd);
+    throw new Error("close failed");
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => reserveFiles([...paths, join(dir, "missing", "c")]), { code: "ENOENT" });
+  } finally {
+    fs.closeSync = close;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(paths.map((path) => existsSync(path)), [false, false]);
 });
 
 test("a read file must be a regular file within its size limit", async (context) => {

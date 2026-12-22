@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -72,7 +74,10 @@ test("answer checks in contract order", async (context) => {
   await expect({ headers: { "Content-Type": " Application/JSON ; charset=utf-8", "MCP-Protocol-Version": "2025-11-25" } }, null);
   for (const given of [{ signer: null }, { signer: new ClientUserKey(randomBytes(32)) }, { age: 3600 }, { tamper: true },
     { status: 500, signer: null }, { signer: null, headers: { "Content-Encoding": "gzip" } }]) await expect(given, REMOTE);
-  for (const status of [202, 302, 401, 500]) {
+  for (const status of [301, 302, 303, 307, 308]) {
+    for (const signer of [SERVER_KEY, null]) await expect({ status, signer, headers: { Location: "/other" } }, REMOTE);
+  }
+  for (const status of [202, 300, 401, 500]) {
     await expect({ status, headers: { Location: "/other", "Content-Type": "text/plain" } }, `authenticated HTTP ${status}; no retry performed`);
   }
   for (const headers of <Record<string, string | string[]>[]>[{ "Content-Encoding": "identity" }, { "Content-Type": "text/plain" },
@@ -103,6 +108,52 @@ test("the body must be an exact JSON-RPC result", async (context) => {
   const padded = (size: number): string => good + " ".repeat(size - good.length);
   await expect({ body: padded(1 << 20) }, null);
   await expect({ body: padded((1 << 20) + 1) }, REMOTE);
+});
+
+test("an answer is nested at most 64 levels", async (context) => {
+  const { expect } = await fake(context);
+  // The extra member sits in structuredContent, itself level 3.
+  const nested = (levels: number, inner: string): string =>
+    rpc(ME.replace("{", `{"x":${"[".repeat(levels - 3)}${inner}${"]".repeat(levels - 3)},`));
+  for (const inner of ["", "1"]) {
+    await expect({ body: nested(64, inner) }, null);
+    await expect({ body: nested(65, inner) }, REMOTE);
+  }
+  await expect({ body: nested(63, "{}") }, null);
+  await expect({ body: nested(64, "{}") }, REMOTE);
+});
+
+test("the request has exactly the headers of the contract", async (context) => {
+  const dir = privateDirectory(context);
+  let head = "";
+  const server = createServer((socket) => {
+    let received = Buffer.alloc(0);
+    socket.on("error", () => {});
+    socket.on("data", (chunk: Buffer) => {
+      received = Buffer.concat([received, chunk]);
+      const end = received.indexOf("\r\n\r\n");
+      const length = /\r\ncontent-length: *([0-9]+)\r\n/i.exec(received.toString("latin1"));
+      if (end < 0 || length === null || received.length < end + 4 + Number(length[1])) return;
+      head = received.subarray(0, end).toString("latin1");
+      socket.destroy();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  context.after(() => server.close());
+  const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const seed = privateFile(join(dir, "seed"), randomBytes(32));
+  const common = ["accept", "connection", "content-length", "content-type", "host", "jack-auth", "mcp-protocol-version"];
+  for (const era of ["legacy", "modern"]) {
+    head = "";
+    assert.equal((await run("whoami", "--config", clientConfig(dir, `${era}.json`, `http://${host}/mcp`, seed, { era }))).status, 1);
+    const [line, ...fields] = head.split("\r\n");
+    assert.equal(line, "POST /mcp HTTP/1.1");
+    const headers = new Map(fields.map((field) => [field.slice(0, field.indexOf(":")).toLowerCase(), field.slice(field.indexOf(":") + 1).trim()]));
+    assert.equal(headers.size, fields.length, "no repeated header");
+    assert.deepEqual([...headers.keys()].sort(), [...common, ...(era === "modern" ? ["mcp-method", "mcp-name"] : [])].sort());
+    assert.equal(headers.get("host"), host);
+    assert.equal(headers.get("connection"), "close");
+  }
 });
 
 test("the deadline covers the headers and the body", async (context) => {
@@ -149,6 +200,7 @@ test("enroll: a 401 has its own diagnostic, signed or not", async (context) => {
   await expect({ status: 401 }, UNAUTHORIZED, ...line);
   await expect({ status: 403 }, "authenticated HTTP 403; no retry performed", ...line);
   await expect({ status: 500, signer: null }, REMOTE, ...line);
+  await expect({ status: 302, headers: { Location: "/other" } }, REMOTE, ...line);
   await expect({ body: rpc('{"kid":"other","name":"x"}') }, REMOTE, ...line);
   assert.equal(readFileSync(invite).length, 43);
 });

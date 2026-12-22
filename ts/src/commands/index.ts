@@ -19,7 +19,7 @@ export interface CommandStream {
 }
 
 export interface CommandOptions {
-  /** 1-64 characters of printable ASCII without surrounding spaces; default `jack`. */
+  /** 1-64 characters of printable ASCII without surrounding spaces; absent or empty means `jack`. */
   readonly program?: string;
   readonly stdout: CommandStream;
   readonly stderr: CommandStream;
@@ -59,7 +59,7 @@ const HANDLERS: ReadonlyMap<string, Handler> = new Map<string, Handler>([
 export async function runCommand(args: readonly string[], options: CommandOptions): Promise<number> {
   let program = "jack";
   try {
-    const label = options.program ?? "jack";
+    const label = options.program === undefined || options.program === "" ? "jack" : options.program;
     if (typeof label !== "string" || !LABEL.test(label)) throw new CommandError("usage");
     program = label;
     if (Array.isArray(args) && args.length === 1 && (args[0] === "help" || args[0] === "--help")) {

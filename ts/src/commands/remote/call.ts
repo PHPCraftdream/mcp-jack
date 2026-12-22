@@ -1,5 +1,6 @@
 /** One signed tools/call and the answer checks of spec/07-commands.md section 6. */
 import { randomNonce, signRequest, verifyResponse } from "../../client/signing/auth.js";
+import { REDIRECT_STATUSES } from "../../client/transport/transport.js";
 import { parseRequestAuth } from "../../core/auth-header.js";
 import type { RawJsonNode } from "../../core/json-raw.js";
 import { buildRequestMirrors } from "../../modern/request.js";
@@ -13,8 +14,8 @@ import { post } from "./exchange.js";
 import type { Reply } from "./exchange.js";
 
 const LEGACY_VERSION = "2025-11-25";
-// The contract puts no depth bound on an answer; this one only protects the stack.
-const MAX_ANSWER_DEPTH = 1000;
+// Objects and arrays of an answer; the outer object is level 1.
+const MAX_ANSWER_LEVELS = 64;
 
 export interface Sent {
   readonly reply: Reply;
@@ -55,7 +56,7 @@ const JSON_MEDIA_TYPE = /^[ \t]*application\/json[ \t]*(;[ \t]*([!#$%&'*+.^_`|~0
 /** The verified `structuredContent` of the one answer. */
 export function structuredContent(connection: Connection, sent: Sent): ReadonlyMap<string, RawJsonNode> {
   const { status, answer } = sent.reply;
-  if (status === undefined || answer === undefined) throw new CommandError("remote");
+  if (status === undefined || answer === undefined || REDIRECT_STATUSES.has(status)) throw new CommandError("remote");
   try {
     try {
       verifyResponse(connection.serverKey, status, headerValues(answer.rawHeaders, "jack-auth"), sent.requestSig, answer.body, unixNow(), 0);
@@ -71,7 +72,7 @@ export function structuredContent(connection: Connection, sent: Sent): ReadonlyM
     }
     let root: RawJsonNode;
     try {
-      root = parseStrict(answer.body, MAX_ANSWER_DEPTH);
+      root = parseStrict(answer.body, MAX_ANSWER_LEVELS);
     } catch {
       throw new CommandError("remote");
     }

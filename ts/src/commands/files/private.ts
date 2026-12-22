@@ -91,8 +91,9 @@ export function reserveFiles(paths: readonly string[]): Reservation[] {
     return reserved;
   } catch (error) {
     for (const file of reserved) {
-      closeSync(file.fd);
-      unlinkSync(file.path);
+      // One failing cleanup must not leave the other reservations behind.
+      try { closeSync(file.fd); } catch { /* The removal still applies. */ }
+      try { unlinkSync(file.path); } catch { /* The first failure is reported. */ }
     }
     throw error;
   }

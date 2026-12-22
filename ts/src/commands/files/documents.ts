@@ -10,9 +10,9 @@ export function refuseDocument(): never {
 }
 
 /** UTF-8 without a byte order mark, one value, no duplicate member or unpaired surrogate at any depth. */
-export function parseStrict(bytes: Uint8Array, maxDepth?: number): RawJsonNode {
+export function parseStrict(bytes: Uint8Array, maxNesting?: number): RawJsonNode {
   // ignoreBOM keeps a BOM in the text, where the parser refuses it.
-  return parseCandidateJsonRaw(utf8.decode(bytes), maxDepth);
+  return parseCandidateJsonRaw(utf8.decode(bytes), maxNesting);
 }
 
 /** The members of an object that has every required name and no unlisted one. */
