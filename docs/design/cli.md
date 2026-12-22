@@ -1,5 +1,7 @@
 # Go CLI bundle: Tasks63/64/65
 
+> The command part of this document (management commands, options, output, diagnostics, files) is replaced by [spec/07-commands.md](../../spec/07-commands.md). This file is kept as a historical design record.
+
 Status: implementation sources and unrun parent-CI test sources. No acceptance,
 conformance, official-MCP interoperability, independent review, or release claim.
 This document selects a bounded implementation profile; it does not turn the

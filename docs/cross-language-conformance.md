@@ -132,6 +132,29 @@ Rust fences after a poisoned lock is observed on the next acquisition (`rust/src
 | X3 client profile loading | client/rpc.go (strict, no private key field) | rust/src/client (profile load) | ts/src/client | — | none | implemented-per-sdk-tests-only |
 | X4 registry/state-file loaders as SDK API | server.OpenFileState + spec.LoadRegistry (test pkg) | rust/src/server/registry/state_file.rs | `ts/src/server/registry/state-file.ts` | state-file-vectors, load-vectors | legacy-stored-* | identical-proven for the state file; registry document loader exists as API only in Go's spec package |
 
+### 3.7 spec/07-commands.md (management commands)
+
+Added after the dated audit. The rows name the tests that are meant to prove each behaviour; no run result is recorded here. Short names: GO = `commands/`, RS = `rust/tests/commands/` and `rust/src/commands/tests/`, TS = `ts/test/commands/`, ID = `interop/commands/identity.mjs` (scenarios in `interop/commands/scenarios/`), MX = `interop/commands/matrix.mjs`. CI jobs: `command identity (go, rust, ts, jack)` runs ID and MX on Linux; `command identity (go, rust, ts; windows)` runs ID on Windows; the `go`, `rust` and `ts` jobs run the per-SDK tests.
+
+| Behaviour (§) | Go | Rust | TypeScript | Identity / cross |
+|---|---|---|---|---|
+| Command list, help on stdout, program label (§1, §2) | GO `contract_test.go` | RS `contract.rs`, `local.rs` | TS `arguments.test.ts` | ID `command-names`, `help/*`, `label/*` |
+| Option grammar, refusals before any access (§2) | GO `contract_test.go` (`TestArgumentCases`) | RS `contract.rs` (`argument_cases`) | TS `arguments.test.ts` | ID `arguments/*` |
+| Configuration rules (§5) | GO `contract_test.go` (`TestConfigCases`) | RS `contract.rs` (`config_cases`, `receipts_are_strict`) | TS `documents.test.ts` | ID `config/*` |
+| `keygen`, `bootstrap`, never overwrite (§3, §4) | GO `local_test.go` | RS `local.rs`, `file_rules.rs` | TS `files.test.ts` | ID `keygen/*`, `bootstrap`, `existing/*`, `input/*` |
+| POSIX and Windows file rules (§4) | GO `local_test.go`, `internal/cmdkit/storage/*_test.go` | RS `file_rules.rs` | TS `files.test.ts`, `documents.test.ts` | ID `posix/*` |
+| One request, exact headers and body (§6) | GO `answers_test.go`, `remote_test.go` | RS `remote.rs` | TS `answers.test.ts`, `remote.test.ts` | ID `success/*` |
+| Answer checks and diagnostics (§6, §8) | GO `answers_test.go` | RS `answers.rs` | TS `answers.test.ts` | ID `answer/*` |
+| `enroll` 401 hint (§8) | GO `TestEnrollReportsEvery401` | RS `enroll_answers` | TS `enroll: a 401 has its own diagnostic` | ID `answer/*` |
+| `key-rotate` keeps the new key when the answer is lost (§6) | GO `TestKeyRotateKeepsTheKeyWhenTheAnswerIsLost` | RS `a_lost_answer_keeps_the_new_key` | TS `remote.test.ts` | ID `key-rotate/lost-answer` |
+| Key formats of the client config (§5) | GO `TestClientKeyFormatsAndLocalRefusalsSendNothing` | RS `key_formats` | TS `remote.test.ts` | ID `key/*` |
+| Each client SDK against each server SDK (§9) | - | - | - | MX |
+| Nonce store commands, `snake_case` output (§7) | GO `local_test.go` | RS `stores.rs` | TS `stores.test.ts` | ID `nonce/*` |
+| Server key commands, status changes nothing (§7) | GO `local_test.go` | RS `stores.rs` | TS `stores.test.ts` | ID `server-key/*` |
+| A store of another SDK is refused (§5) | - | - | - | ID `foreign/*` |
+| Store files are created with mode 0600 on unix | - | `rust/src/private_file_layer/mod.rs` test | TS `stores.test.ts` | - |
+| Gateway: `whoami`/`key-rotate` for every caller, no rotation to a server key | `internal/cli/internal/gateway/policy_test.go` (`TestGatewayRefusesRotationToServerKeys`) | gateway is Go only | gateway is Go only | - |
+
 ## 4. Divergences found (observable, with evidence)
 
 Rows D1-D4 record the original audit differences and their current dispositions. Rows D5-D10 are accepted current differences.
@@ -178,6 +201,7 @@ Rows D1-D4 record the original audit differences and their current dispositions.
 | rotation-interop (3x3, run on Linux) | 19 checks: announce, s1-s5, n1-n5b, c1, c2, r1-r5 (server and client clock rollback below the durable high water is refused, the latch fails closed, a restart after the latch still fails closed) | R1-R3, R8-R10 basics (announce, overlap refresh, cutoff, cursor errors, tamper refusal, no-fallback) | clock injected via clock files; documented limits: single-page refresh, no quarantine/conflict, no capacity/compaction, no concurrent publishers, restart coverage limited to the fail-closed rollback latch (no recovery flow), no bridge-expired case; the interop executables print different text for a latched open (Go: "explicit recovery required", Rust and TypeScript: `rotation_clock_unsafe`) while the wire answer is the same unsigned 503 `rotation_state_unavailable`, so r1-r5 assert refusal, not one code |
 | durable-interop (3x3, run on Linux; the stores also run on Windows in the per-SDK jobs) | `interop/durable.mjs`, every client×server pair, 3 checks: `durable-restart-replay` (a clean restart on the same store; the byte-identical signed request is refused `401 replayed_nonce`, a fresh nonce is accepted), `durable-crash-fail-closed` (SIGKILL after a committed request; the restart on the same store refuses to start), `durable-expiry-reuse` (window 2; the pair is reusable only after the retention expired) | `spec/candidate/durable-nonces.md` sections 2-3 on three real server processes; D-rows of the durable profile | 3x3 genuine; all 27 cells passed in CI (the `durable nonce interop matrix (3x3, linux)` job, first run in PR #86 and green on the review-fix PRs #90 and #91); documented limits: real wall clock only, no recovery inspect/reconcile coverage, no capacity or concurrent-owner coverage |
 | mcp-compat-e2e | official MCP SDK matrix: go-sdk 1.8.0, @modelcontextprotocol 2.4.0 (+node 2.1.2), rmcp 3.9.0, through the jack CLI gateway/bridge; per-cell 4 signed hops, tamper cells, G4 GET probes | end-to-end stdio↔gateway↔server path, A11/A15/A16 observables | KNOWN LIMITS: a TS-server cell that cannot run FAILS the run by default; CI passes the explicit `--allow-skip-ts-server` because the official TypeScript server answers initialize with SSE and the gateway refuses SSE by design (signed 501), so the matrix proves 2 server languages ×3 clients and every skipped cell is listed by name; tamper cells run for all 9 client×server pairs; the job has `needs: [go, rust, ts, fixtures]` |
+| command identity (Linux: go, rust, ts, jack; Windows: go, rust, ts) | one host program per SDK and `jack`; 3x3 cross test on Linux | `interop/commands/identity.mjs` compares output, diagnostics, exit status, files and every request; `interop/commands/matrix.mjs` runs one full life per client and server pair | spec 07 (section 3.7) |
 | fixtures / spec-fixtures.yml | Node-only | regenerates/validates vectors; candidate generation + semantic verify + `node --test spec/tests/candidate` | vector supply chain; SDK consumption happens inside the go/rust/ts test jobs |
 
 Rules exercised by NO interop scenario: 03§8 audit sinks, 03§9 concurrency/atomicity, 02§1 non-legacy load rejections (duplicate kid/name, kid≠hash, invalid name, bad time fields — covered only by load/state-file vectors), rotation pagination/conflict/capacity/recovery after a latch/bridge-expired, durable-profile recovery (inspect/reconcile), capacity and concurrent-owner cases.

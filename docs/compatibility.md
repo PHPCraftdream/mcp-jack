@@ -28,6 +28,19 @@ Clients negotiate/fallback based on verified replies, not unsigned status/body c
 
 Raw CR or LF in a verified signed-stream message aborts only that bridge stream and emits a diagnostic to stderr. Closing stdin cancels active calls; matching `notifications/cancelled` cancels the request.
 
+## Management commands
+
+The same command set runs in Go, Rust and TypeScript ([spec 07](../spec/07-commands.md)). No wire change: each remote command sends an ordinary `mcp-jack/v1` request.
+
+| Topic | Compatibility |
+|---|---|
+| Entry points | Go `commands.Run` and `jack`; Rust `mcp_jack::commands::run` (feature `commands`); TypeScript `runCommand` (`mcp-jack/commands`) |
+| Platforms | Linux, macOS, Windows. `gateway`, `bridge` and `events receive` do not run on Windows |
+| Era | Client config `era`: `legacy` (default), `modern`, `auto`. Commands do not probe: `auto` uses the legacy form |
+| Shared files | State file, client config and key files are common to the three SDKs |
+| Store files | Nonce and rotation stores belong to the SDK that created them |
+| Server | `whoami` and `key-rotate` need a server that serves `jack.whoami` and `jack.key.rotate`; the Go gateway does for every registered caller |
+
 ## 2026-07-28 changes and Jack handling
 
 The design's classification in `design/mcp-2026-07-28.md` §2 distinguishes transparent v1-carried changes (**T**), modern header/dispatch rules (**H**), signed streams (**S**) and webhooks (**W**). The normative details are in specs 04-06, not the earlier historical design wording.

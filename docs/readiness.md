@@ -14,6 +14,8 @@ The integration receipts for `444c69b` (PR #14) below are historical. Current ma
 - **Shared contract data:** `spec/fixtures/` contains authentication, key, response, admin, state-file, URL-policy, and independent user-key-transfer fixtures. Fixture files are conformance sources; their presence does not establish a passing lane.
 - **Interop and integration:** `interop/scenarios.json` is the current source of truth. The harness implements ordinary-handler verified-identity forwarding and malformed required-boolean admin-input controls. Historical matrix acceptance, package-consumer, coverage, and fuzz results for `444c69b` are recorded below. Rotation tests exist in all three SDKs: the Go `rotation/` package plus client rotation tests; Rust property/mutation tests plus rotation store tests; and TypeScript rotation controller, store, and HTTP client tests. The rotation layer is additionally covered by the 3×3 rotation interop matrix in CI.
 
+- **Management commands (spec 07):** Go `commands/*_test.go`, TypeScript `ts/test/commands/`, Rust `rust/tests/commands/` and `rust/src/commands/tests/`; identity and cross tests in `interop/commands/`, run by the CI jobs `command identity (go, rust, ts, jack)` and `command identity (go, rust, ts; windows)`.
+
 This inventory reports files and contract areas only. No local builds, tests, generators, harnesses, fuzz campaigns, or runtime probes were run for this review.
 
 ## Verified integration evidence — historical, exact earlier commit only
