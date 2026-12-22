@@ -174,7 +174,7 @@ fn vector_first_bridge_at_cutoff() {
     let clock = SharedClock::at(173_800);
     let mut store = open_trust(&sandbox.file(), &options, &clock);
     let error = drive_refresh(&mut store, case).expect_err("bridge expires at A");
-    expect_err(case, &error);
+    expect_err(case, error.error());
     // committed:false, callbacks:0 => the anchor snapshot is untouched.
     let (snapshot, _) = store.snapshot().expect("snapshot");
     assert_eq!(snapshot.revision, 1);
@@ -195,7 +195,7 @@ fn vector_unknown_outer_before_invalid_payload() {
     let clock = SharedClock::at(1_000);
     let mut store = open_trust(&sandbox.file(), &options, &clock);
     let error = drive_refresh(&mut store, case).expect_err("unknown key refused");
-    expect_err(case, &error);
+    expect_err(case, error.error());
     let (snapshot, _) = store.snapshot().expect("snapshot");
     assert_eq!(snapshot.revision, 1);
     eprintln!(
@@ -237,7 +237,7 @@ fn vector_new_key_lower_bound_minus_one_is_stale() {
     let clock = SharedClock::at(173_769);
     let mut store = open_trust(&sandbox.file(), &options, &clock);
     let error = drive_refresh(&mut store, case).expect_err("outside the window");
-    expect_err(case, &error);
+    expect_err(case, error.error());
     let (snapshot, _) = store.snapshot().expect("snapshot");
     assert_eq!(snapshot.revision, 2, "no adoption");
     eprintln!(
@@ -287,7 +287,10 @@ fn vector_late_callback_ack_retains_snapshot_but_rejects_carrier() {
     clock.enqueue(&[173_799; 5]);
     let mut store = open_trust(&sandbox.file(), &options, &clock);
     let error = drive_refresh(&mut store, case).expect_err("carrier fails the final gate");
-    expect_err(case, &error);
+    expect_err(case, error.error());
+    let committed = error.committed().expect("committed outcome is reported");
+    assert!(committed.committed);
+    assert_eq!(committed.revision, 2);
     assert_eq!(clock.samples(), 6, "five pre-callback samples, one final");
     store.close().expect("close after late-carrier failure");
     // committed stays true: reopen proves the ACK was retained.
@@ -315,7 +318,7 @@ fn vector_conflicting_duplicate_prefix_is_not_adopted() {
     let clock = SharedClock::at(173_800);
     let mut store = open_trust(&sandbox.file(), &options, &clock);
     let error = drive_refresh(&mut store, case).expect_err("conflicting duplicate");
-    expect_err(case, &error);
+    expect_err(case, error.error());
     let (snapshot, _) = store.snapshot().expect("snapshot");
     assert_eq!(snapshot.revision, 2, "conflicting record not adopted");
     assert_eq!(snapshot.records.len(), 1);
@@ -335,7 +338,7 @@ fn vector_gapped_prefix_cannot_be_claimed_by_head() {
     let clock = SharedClock::at(173_799);
     let mut store = open_trust(&sandbox.file(), &options, &clock);
     let error = drive_refresh(&mut store, case).expect_err("gap refused");
-    expect_err(case, &error);
+    expect_err(case, error.error());
     let (snapshot, _) = store.snapshot().expect("snapshot");
     assert_eq!(snapshot.revision, 2, "no adoption");
     assert_eq!(snapshot.records.len(), 1);
@@ -361,7 +364,7 @@ fn vector_whole_response_body_cap_plus_one() {
         "fixture body is exactly cap+1"
     );
     let error = drive_refresh(&mut store, case).expect_err("over the body cap");
-    expect_err(case, &error);
+    expect_err(case, error.error());
     let (snapshot, _) = store.snapshot().expect("snapshot");
     assert_eq!(snapshot.revision, 1);
     eprintln!(
@@ -399,7 +402,8 @@ fn vector_trust_callback_unknown_fences() {
                 case.input.expected_id.to_string().as_bytes(),
                 &cursor_of(&case.input.cursor),
             )
-            .expect_err("unknown CAS outcome"),
+            .expect_err("unknown CAS outcome")
+            .into(),
         Err(error) => error,
     };
     assert_eq!(error.code, "rotation_state_unknown");

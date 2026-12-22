@@ -11,8 +11,8 @@ use crate::client::url::{request_target, validate_base_url};
 use crate::error::JackError;
 use crate::rotation::{
     Checkpoint, OwnedBinding, ResultCursor, RotationController, RotationError,
-    RotationRefreshResult, RotationResponse, RotationTrustStore, TrustSnapshot, MAX_ORDINAL,
-    MAX_RESULT_BODY_BYTES, MAX_RETAINED_KEYS,
+    RotationRefreshError, RotationRefreshResult, RotationResponse, RotationTrustStore,
+    TrustSnapshot, MAX_ORDINAL, MAX_RESULT_BODY_BYTES, MAX_RETAINED_KEYS,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -248,11 +248,12 @@ impl RotationHttpClient {
 
     /// Exactly one signed `jack.server.key` POST for the current ACKed cursor and
     /// the controller accept_refresh. No retry/pagination/reset; the response never
-    /// extends trust by itself. An error does not roll back an already-confirmed ACK.
+    /// extends trust by itself. An error does not roll back an already-confirmed ACK
+    /// ([`RotationRefreshError::Committed`]).
     pub fn refresh<C: FnMut() -> Result<u64, RotationError>>(
         &self,
         store: &mut RotationTrustStore<C>,
-    ) -> Result<RotationRefreshResult, JackError> {
+    ) -> Result<RotationRefreshResult, RotationRefreshError> {
         let (response, cursor) = self.refresh_wire(store)?;
         let mut controller = RotationController::new(store)?;
         controller.accept_refresh(response, b"1", &cursor)

@@ -17,7 +17,9 @@ use trust_store::store_tests;
 use trust_store::{private_file, store, store_format};
 use wire::{chain, json_object, page, record, result, sign};
 
-pub use controller::{RotationController, RotationRefreshResult, RotationResponse};
+pub use controller::{
+    RotationController, RotationRefreshError, RotationRefreshResult, RotationResponse,
+};
 pub use server_inspect::{inspect_server, ServerInspection};
 pub use server_provider::{
     PinnedRotationSigner, RotationPublication, RotationServerKey, RotationServerProvider,

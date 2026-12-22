@@ -207,6 +207,7 @@ fn refresh_refuses_current_id_status_cursor_future_publication_and_tampered_proo
                     &anchor()
                 )
                 .unwrap_err()
+                .error()
                 .code,
             "unknown_server_key"
         );
@@ -292,6 +293,8 @@ fn refresh_refuses_current_id_status_cursor_future_publication_and_tampered_proo
                     &requested,
                 )
                 .unwrap_err();
+            assert!(error.committed().is_none(), "{case}");
+            let error = error.error();
             assert_eq!(
                 error.code,
                 if case == "cursor" {
@@ -352,13 +355,25 @@ fn first_bridge_equality_and_late_final_failure_preserve_exact_commit_outcome() 
                 )
                 .unwrap_err();
             assert_eq!(
-                error.code,
+                error.error().code,
                 if late_commit {
                     "rotation_key_interval"
                 } else {
                     "rotation_bridge_expired"
                 }
             );
+            // The committed outcome is visible exactly when the CAS happened.
+            match error {
+                RotationRefreshError::Committed { result, .. } => {
+                    assert!(late_commit);
+                    assert!(result.committed);
+                    assert!(result.complete);
+                    assert_eq!(result.revision, 2);
+                    assert_eq!(result.head, cursor(&records[0]));
+                    assert_eq!(result.terminal, cursor(&records[0]));
+                }
+                RotationRefreshError::NotConfirmed(_) => assert!(!late_commit),
+            }
             assert!(queue.borrow().is_empty());
         }
         let (snapshot, clock) = store.snapshot().unwrap();
@@ -366,6 +381,12 @@ fn first_bridge_equality_and_late_final_failure_preserve_exact_commit_outcome() 
         assert_eq!(snapshot.head.ordinal, u64::from(late_commit));
         assert_eq!(clock.high_water, activation);
         store.close().unwrap();
+        let mut reopened =
+            RotationTrustStore::open(&path, options(), move || Ok(activation)).unwrap();
+        let (snapshot, _) = reopened.snapshot().unwrap();
+        assert_eq!(snapshot.revision, if late_commit { 2 } else { 1 });
+        assert_eq!(snapshot.head.ordinal, u64::from(late_commit));
+        reopened.close().unwrap();
     }
 }
 
