@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"encoding/json"
+
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
@@ -27,7 +29,15 @@ func (n gatewayNative) Call(c *server.NativeCall) (server.NativeResult, *jack.Er
 	if c.Tool == server.ToolWebhookKey && n.webhookKeys != nil {
 		return n.webhookKeys.Call(c)
 	}
-	if c.Tool == server.ToolEnroll {
+	switch c.Tool {
+	case server.ToolEnroll, server.ToolWhoAmI:
+		return n.native.Call(c)
+	case server.ToolRotateKey:
+		// A caller must not take over one of the server's own keys.
+		if kid := rotationTarget(c.Arguments); kid != "" && (kid == n.serverKID || n.serverKIDs[kid]) {
+			c.Target = kid
+			return deny()
+		}
 		return n.native.Call(c)
 	}
 	if n.adminEnabled {
@@ -39,4 +49,19 @@ func (n gatewayNative) Call(c *server.NativeCall) (server.NativeResult, *jack.Er
 		}
 	}
 	return deny()
+}
+
+// rotationTarget returns the key id of the requested new key, or "" when the
+// argument is not usable; the native tool then refuses it.
+func rotationTarget(arguments json.RawMessage) string {
+	var members map[string]json.RawMessage
+	var encoded string
+	if json.Unmarshal(arguments, &members) != nil || json.Unmarshal(members["public_key"], &encoded) != nil {
+		return ""
+	}
+	key, err := jack.DecodeBase64URLFixed(encoded, 32)
+	if err != nil {
+		return ""
+	}
+	return jack.KeyID(key)
 }
