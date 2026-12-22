@@ -320,7 +320,7 @@ relay preset and the expected outcomes. Message kinds, key material and the gate
 that file; nothing else may be sent.
 
 Each scenario also carries driver switches. `gap` maps a sender language to the reason that language's cell is
-skipped: the driver prints `SKIP <id> (sender=<lang>: <reason>)`, counts the scenario out of that cell's total and
+skipped (CI pins the allowed skips in `tools/matrix-expect/webhook.json` and the summary line carries `skipped=<n>`): the driver prints `SKIP <id> (sender=<lang>: <reason>)`, counts the scenario out of that cell's total and
 never reports it as a pass, so a declared SDK gap is visible but cannot hide a failure. `cross_check: false` turns
 off the driver's comparison of the relay's recorded request with the matching receiver delivery line, which is needed
 when the relay rewrites a header after signing (the ids then legitimately differ); every other scenario keeps that

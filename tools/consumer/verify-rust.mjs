@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, stat, rename } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -28,7 +28,11 @@ if (relativeStage === "" || relativeStage === ".." || relativeStage.startsWith(`
   throw new Error("Rust consumer stage directory must be inside tools/consumer/.scratch");
 }
 
-const artifact = path.join(stageDir, "mcp-jack-0.1.0.crate");
+const version = /^version\s*=\s*"([0-9A-Za-z.+-]+)"$/m.exec(await readFile(path.join(rustRoot, "Cargo.toml"), "utf8"))?.[1];
+if (!version) throw new Error("rust/Cargo.toml version is missing or malformed");
+const crateName = `mcp-jack-${version}.crate`;
+const topName = `mcp-jack-${version}`;
+const artifact = path.join(stageDir, crateName);
 const inventoryPath = path.join(stageDir, "inventory.json");
 const inventory = JSON.parse(await readFile(inventoryPath, "utf8"));
 // .cargo_vcs_info.json is cargo's own generated VCS metadata; .gitignore is
@@ -36,7 +40,7 @@ const inventory = JSON.parse(await readFile(inventoryPath, "utf8"));
 // .gitignore). No other dotfiles are allowed here.
 const allowed = /^(?:Cargo\.toml|Cargo\.lock|Cargo\.toml\.orig|deny\.toml|\.gitignore|\.cargo_vcs_info\.json|README\.md|LICENSE-MIT|LICENSE-APACHE|src\/.+|tests\/.+)$/u;
 const forbidden = /(?:^|\/)(?:target\/|\.git(?:\/|$)|.*\.tgz$|.*\.crate$)/u;
-if (inventory.artifact !== "mcp-jack-0.1.0.crate" || inventory.version !== "0.1.0") {
+if (inventory.artifact !== crateName || inventory.version !== version) {
   throw new Error("staged package identity metadata changed");
 }
 if (!Array.isArray(inventory.members)) throw new Error("staged package inventory is incomplete");
@@ -54,10 +58,12 @@ const vendor = path.join(stageDir, "vendor");
 await mkdir(vendor);
 execFileSync("tar", ["-xzf", artifact, "-C", vendor], { stdio: "inherit", shell: process.platform === "win32" });
 const topEntries = (await readdir(vendor)).filter((name) => name !== ".");
-if (topEntries.length !== 1 || topEntries[0] !== "mcp-jack-0.1.0") {
-  throw new Error(`crate must extract to a single mcp-jack-0.1.0 top directory, got: ${topEntries.join(", ")}`);
+if (topEntries.length !== 1 || topEntries[0] !== topName) {
+  throw new Error(`crate must extract to a single ${topName} top directory, got: ${topEntries.join(", ")}`);
 }
-const packageRoot = path.join(vendor, "mcp-jack-0.1.0");
+// The consumer manifest names a version-free directory.
+const packageRoot = path.join(vendor, "mcp-jack");
+await rename(path.join(vendor, topName), packageRoot);
 
 async function enumerateFiles(directory, relative = "") {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -96,7 +102,7 @@ for (const [packagedLicense, rootLicense] of [["LICENSE-MIT", "LICENSE-MIT"], ["
 }
 
 const packagedManifest = await readFile(path.join(packageRoot, "Cargo.toml"), "utf8");
-if (!/^version\s*=\s*"0\.1\.0"$/m.test(packagedManifest)) throw new Error('packaged Cargo.toml lost version "0.1.0"');
+if (!new RegExp(`^version\\s*=\\s*"${version.replace(/[.+]/g, "\\$&")}"$`, "m").test(packagedManifest)) throw new Error(`packaged Cargo.toml lost version "${version}"`);
 if (!/^rust-version\s*=\s*"1\.88"$/m.test(packagedManifest)) throw new Error('packaged Cargo.toml lost rust-version "1.88"');
 if (!/^license\s*=\s*"MIT OR Apache-2\.0"$/m.test(packagedManifest)) throw new Error('packaged Cargo.toml lost license "MIT OR Apache-2.0"');
 for (const feature of ["default", "http", "client-http", "commands"]) {
@@ -146,4 +152,4 @@ if (!consumerLock.equals(productLock)) {
 } else {
   throw new Error("consumer Cargo.lock is byte-identical to the product lockfile; fresh resolution is not proven");
 }
-console.log(`Rust consumer verified from mcp-jack-0.1.0.crate (${inventory.members.length} package members)`);
+console.log(`Rust consumer verified from ${crateName} (${inventory.members.length} package members)`);

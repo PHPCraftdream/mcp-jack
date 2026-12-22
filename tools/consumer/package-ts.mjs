@@ -38,7 +38,6 @@ if (realStageRelative === "" || realStageRelative === ".." || realStageRelative.
 const buildDir = path.join(stageDir, "build");
 const packageStage = path.join(stageDir, "package");
 const npmCache = path.join(stageDir, "npm-cache");
-const archivePath = path.join(stageDir, "mcp-jack-0.1.0.tgz");
 const inventoryPath = path.join(stageDir, "inventory.json");
 
 async function exists(target) {
@@ -70,7 +69,8 @@ async function copyLibraryTree(source, destination, relative = "") {
 }
 
 const sourceManifest = JSON.parse(await readFile(path.join(tsRoot, "package.json"), "utf8"));
-if (sourceManifest.version !== "0.1.0") fail("source package version must be 0.1.0");
+if (!/^[0-9A-Za-z.+-]+$/.test(sourceManifest.version)) fail("source package version is missing or malformed");
+const archivePath = path.join(stageDir, `mcp-jack-${sourceManifest.version}.tgz`);
 if (sourceManifest.type !== "module" || sourceManifest.main !== "./dist/index.js" || sourceManifest.types !== "./dist/index.d.ts") {
   fail("source package ESM entry metadata is incomplete");
 }

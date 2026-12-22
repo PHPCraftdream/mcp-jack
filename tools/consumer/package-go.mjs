@@ -14,11 +14,9 @@ import { fileURLToPath } from "node:url";
 // CI passes fixed literal paths, so the stricter argv containment here is
 // a superset, not a divergence.
 //
-// NOTE ON RESOLUTION: there is no archive step. The staged module snapshot at
-// <stage>/module IS the module artifact; the consumer's go.mod documents the
-// resolution with a replace directive pointing at the snapshot
-// (`replace github.com/PHPCraftdream/mcp-jack => ../module`), never at the
-// repo checkout.
+// NOTE ON RESOLUTION: the workflow tars <stage>/module into
+// go-module-snapshot.tgz; verify-go.mjs unpacks that archive and builds the
+// consumer against it (`replace github.com/PHPCraftdream/mcp-jack => ../module`).
 // The root replacement needs no checksum, but external dependencies require
 // exact reviewed go.mod/go.sum. Both files are part of the staged snapshot.
 
