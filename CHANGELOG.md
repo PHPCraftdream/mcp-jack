@@ -4,6 +4,14 @@ This file records repository history. The dated `0.1.0` section below is the cur
 
 ## 0.1.0 (2026-11-26)
 
+- **Management commands in all three SDKs** ([spec 07](spec/07-commands.md)): the same 20 commands behind one embeddable call (Go package `commands`, Rust feature `commands`, TypeScript `mcp-jack/commands`), with identical options, help, output, diagnostics, exit status and files. `jack` runs them through the Go package and adds `gateway`, `bridge` and `events receive`.
+  - New commands `whoami` and `key-rotate`. Help goes to stdout. The only option form is `--name value`.
+  - The commands also run on Windows (the operator protects the directory); the three services still do not.
+  - The gateway accepts `jack.whoami` and `jack.key.rotate` from every registered caller and refuses a rotation to one of the server's own keys.
+  - `nonce-*` commands read their own small configuration; `nonce-inspect` output and the receipt file use `snake_case` members. A command works only with a store created by the same SDK.
+  - Rust and TypeScript nonce and rotation stores create their files with mode 0600 on macOS and other unix systems too.
+  - The gateway, bridge and events-receive configurations refuse member names in another letter case.
+  - Go internals moved from `internal/cli/internal/` to `internal/cmdkit/`; strict JSON to `internal/strictjson/`.
 - **Enrollment no longer sends the invite code** (protocol change, accepted by the repository owner before the first release). A process that held the server's address while the server was down could capture the code and enroll its own key, as an administrator if the invite allowed it. `jack.enroll` now takes `invite_key` and `invite_proof`: a signature by a key derived from the code over the audience, the new key id, the name and the time. The client calls keep their arguments. The old form is refused and there is no fallback; invites created by an earlier build must be created again ([transition](docs/protocol-transition.md)).
 - Used invites are kept for 7 days with the key they enrolled: `used_invites` in `jack.admin.invite.list`, `AdminUsedInviteList` / `admin_used_invite_list` / `adminUsedInviteList` in the SDKs and `jack invite-list-used` in the CLI. `InviteRecord` gains `used_by` and `used_at`; a custom `StateStore` must keep them, and the conformance kits check it.
 - Fixes the findings of an AI security audit of the whole code base (2026-12-22, [record](docs/independent-review.md)); the most important ones for an application:

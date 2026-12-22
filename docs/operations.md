@@ -1,6 +1,6 @@
 # Operating mcp-jack
 
-This guide is the operator runbook for the Go CLI in the unreleased 0.1.0 release line (`jack`) and its modern-profile additions. The gateway defaults to legacy, and the bridge defaults to legacy; modern behavior is opt-in. For the project overview see [../README.md](../README.md); for the historical design reference see [design/cli.md](design/cli.md).
+This guide is the operator runbook for the unreleased 0.1.0 release line: the Go CLI (`jack`), its modern-profile additions, and the management commands that all three SDKs share. The gateway defaults to legacy, and the bridge defaults to legacy; modern behavior is opt-in. For the project overview see [../README.md](../README.md); for the historical design reference see [design/cli.md](design/cli.md).
 
 ## Deployment shape
 
@@ -20,7 +20,7 @@ MCP client (stdio)
 - One owner per state: state files are created with `O_CREATE|O_EXCL` and carry an owner marker. Exactly one gateway may serve a given state file. There is no clustering, no HA mode, no lock bypass, and no automatic stale-owner recovery.
 - Known persistence caveat (owner-accepted limitation): filesystem operations — state writes and socket checks — are synchronous and not hard-bounded in time. Deploy on a healthy local filesystem.
 - The gateway rebuilds outbound headers from scratch. In all profiles it forwards only `Accept`, `Content-Type` and `MCP-Protocol-Version`; `modern` and `both` additionally forward `Jack-Accept`, `Mcp-Method`, `Mcp-Name` and syntactically valid `Mcp-Param-*` fields. It sets `X-Jack-Kid`, `X-Jack-Name` and `X-Jack-Admin` from the verified identity. `Jack-Auth` and arbitrary caller headers are never forwarded.
-- The bridge answers `tools/call` for `jack.*` tools locally with a generic JSON-RPC error (`-32602`); it does not point callers to a receiver. These calls are never signed or forwarded. Enrollment and administration use the dedicated `jack` commands, never the bridge. Callback receipt is separately available through `jack events receive`.
+- The bridge answers `tools/call` for `jack.*` tools locally with a generic JSON-RPC error (`-32602`); it does not point callers to a receiver. These calls are never signed or forwarded. Enrollment and administration use the [management commands](#management-commands), never the bridge. Callback receipt is separately available through `jack events receive`.
 - Only `jack.enroll` is permitted natively by default. `native_admin: true` additionally enables the user/invite admin tools. `jack.whoami` and user-key rotation (`jack.key.rotate`) are served natively to every registered caller except the server's own keys, and a rotation to one of the server's keys is refused. Server-key rotation (`jack.server.key`, unless a rotation profile is configured) and unknown `jack.*` tools are refused. No `jack.*` tool is forwarded upstream.
 
 ## Files and permissions
@@ -109,25 +109,99 @@ Invite handling: `jack invite-create` reserves a private output file first; the 
 
 `jack bootstrap` accepts only a completely absent state destination and there is no reset path. To start over, provision fresh state files (see Crash recovery).
 
-## Admin operations
+## Management commands
 
-Admin commands use a client config (`--config FILE`). A Go program can offer the same commands through `commands.Run` of the SDK. `jack help` prints the command set on stdout. Options are written only as `--name value`. A remote command sends exactly one request and never repeats it; with `era` `auto` it uses the legacy form, so set `modern` for a modern-only server.
+The Go, Rust and TypeScript SDKs contain the same 20 commands behind one call. A host program embeds them. The `jack` binary runs them through the same Go package and adds `gateway`, `bridge` and `events receive`. The contract is [../spec/07-commands.md](../spec/07-commands.md): commands, options, help, output, diagnostics, exit status and files are the same everywhere.
 
-| Command | Description |
+The call returns `0` on success and `1` on any failure. It does not exit the process, read standard input or read environment variables. A result is one line of JSON on stdout. A failure is one line on stderr. `help` or `--help` writes the help text to stdout. The only option form is `--name value`: `--name=value`, abbreviations and `--` are refused. The program label (default `jack`) is what help and diagnostics show.
+
+### Embedding
+
+Each example passes the arguments after the program name. If your program has its own subcommand prefix, strip it first.
+
+Go (`github.com/PHPCraftdream/mcp-jack/commands`):
+
+```go
+status := commands.Run(ctx, os.Args[1:], commands.Options{Program: "my-tool admin", Stdout: os.Stdout, Stderr: os.Stderr})
+os.Exit(status)
+```
+
+Rust (Cargo feature `commands`):
+
+```rust
+let args: Vec<String> = std::env::args().skip(1).collect();
+let status = mcp_jack::commands::run(&args, "my-tool admin", &mut std::io::stdout(), &mut std::io::stderr());
+std::process::ExitCode::from(status)
+```
+
+TypeScript (`mcp-jack/commands`):
+
+```ts
+import { runCommand } from "mcp-jack/commands";
+
+process.exitCode = await runCommand(process.argv.slice(2), { program: "my-tool admin", stdout: process.stdout, stderr: process.stderr });
+```
+
+`commands.Names()`, `commands::names()` and `commandNames` list the command names, so a host can detect a collision with its own commands.
+
+### Command list
+
+| Command | What it does |
 | --- | --- |
-| `jack whoami` | Show the identity of the configured key |
-| `jack key-rotate` | Replace the configured key: the new seed is written to `--new-key-file` before the request; then point `key_file` at it and set `key_format` to `raw-seed` |
-| `jack user-create` | Create a user identity in the registry |
-| `jack user-list` | List registered users |
-| `jack user-get` | Show one user record |
-| `jack user-set-admin` | Grant or revoke the admin flag on a user |
-| `jack user-revoke` | Revoke a user identity |
-| `jack invite-create` | Create an enrollment invite, writing the code to a reserved private file |
-| `jack invite-list` | List outstanding invites |
-| `jack invite-list-used` | List the invites used in the last 7 days, each with the key id (`used_by`) it enrolled |
-| `jack invite-revoke` | Revoke an outstanding invite |
+| `keygen server`, `keygen user` | Create a key pair in two new files |
+| `bootstrap` | Create a new state file with one administrator invite, valid 900 seconds |
+| `enroll` | Enroll the key of the client config with an invite |
+| `whoami` | Show the identity of the configured key |
+| `key-rotate` | Replace the configured key (procedure below) |
+| `user-list`, `user-get` | Show users |
+| `user-create`, `user-set-admin`, `user-revoke` | Create, change or revoke a user |
+| `invite-create` | Create an invite; the code goes only to a new private file |
+| `invite-list`, `invite-list-used` | Show live invites, or invites used in the last 7 days with the key id (`used_by`) each enrolled |
+| `invite-revoke` | Revoke an invite |
+| `nonce-init-unused`, `nonce-inspect`, `nonce-reconcile-terminal` | Create and recover a durable nonce store |
+| `server-key-init-unused`, `server-key-status`, `server-key-announce` | Server-key rotation |
 
-Admin tools are reachable only when the gateway runs with `"native_admin": true`; by default only `jack.enroll`, `jack.whoami` and `jack.key.rotate` are permitted natively. The response-signing identity is excluded as a native caller. After an unknown outcome of `key-rotate`, run `whoami` with each of the two keys to see which one the server knows.
+The `user-*` and `invite-*` commands need an administrator key and a gateway with `"native_admin": true`. By default the gateway serves only `jack.enroll`, `jack.whoami` and `jack.key.rotate` natively. It accepts `whoami` and `key-rotate` from every registered caller except the server's own keys, and it refuses a rotation to one of the server's keys.
+
+A remote command sends exactly one request and never repeats it. With `era` `auto` it uses the legacy form, so set `modern` for a modern-only server. `enroll` answered with HTTP 401, signed or not, prints a hint that the invite may be invalid, expired or used, or the key unknown. An unsigned 401 is not proof of anything.
+
+The `nonce-*` and `server-key-*` commands are offline: stop the server that uses the store first. A command works only with a store created by the same SDK, because the three SDKs keep nonces and the rotation ring in different formats. The state file, the client config and the key files are common to all three.
+
+### Files and Windows
+
+The commands run on Linux, macOS and Windows. `gateway`, `bridge` and `events receive` do not run on Windows. On Windows the commands neither check nor set permissions: restrict the directory yourself. See "Files and permissions" below.
+
+### Nonce store configuration
+
+The `nonce-*` commands read their own small configuration, not `gateway.json`. When the gateway uses the same store, `path`, `deployment_id` and `window` must equal `durable_nonces` of `gateway.json`.
+
+```json
+{
+  "version": 1,
+  "path": "/var/lib/jack/nonces.bolt",
+  "deployment_id": "<deployment id>",
+  "window": 30
+}
+```
+
+The commands accept a `window` of 1 to 120; the gateway accepts 1 to 30. `nonce-inspect` writes `snake_case` members, and the receipt file of `nonce-reconcile-terminal` is one receipt from that output with its members unchanged.
+
+### Rotating your own key
+
+1. Choose a new, absent file in a private directory on the same machine.
+2. Run `jack key-rotate --config /etc/jack/client.json --new-key-file /etc/jack/client.next.seed`. The new 32-byte seed is written and flushed before the request is sent.
+3. On success the command prints `{"kid":"..."}`. The config is not changed. Set `key_file` to the new file and `key_format` to `raw-seed`. Update every other config that used the old key.
+4. Run `jack whoami --config /etc/jack/client.json` to check.
+
+If the command fails after sending, the outcome is unknown: the server may or may not have switched keys. Do not delete the new file and do not repeat the command yet.
+
+1. Run `whoami` with the unchanged config (old key).
+2. Copy the config, point the copy at the new file with `key_format` `raw-seed`, and run `whoami` with it.
+3. If the new key is accepted, the rotation happened: use the new config.
+4. If the old key is accepted, it did not happen: keep the old config. To retry, pass a new `--new-key-file` path, because no command overwrites a file.
+5. If neither is accepted, keep both files. Check reachability and the server key pin, then ask an administrator to look at `user-list`.
+
+The same rule applies to the other remote commands: after an unknown outcome, look at the server's state (`user-list`, `invite-list`, `invite-list-used`, `whoami`) before doing anything again. A failed `invite-create` leaves its empty invite file in place.
 
 ## Server-key rotation runbook
 
@@ -229,9 +303,9 @@ All three server SDKs ship an optional durable nonce store on every platform: Li
 
 | SDK | Enable | Store format | Recovery |
 | --- | --- | --- | --- |
-| Go (library) | `durable/` package, bbolt-backed private file | bbolt store | library `durable.InitializeUnused`, `durable.InspectRecovery`, `durable.ReconcileUnknown`; CLI `jack nonce-init-unused`, `jack nonce-inspect`, `jack nonce-reconcile-terminal` |
-| TypeScript | `import { DurableNonceAdmission, DurableNonceStore } from "mcp-jack"`; `import type { DurableStoreOptions, DurableRecoverySnapshot, DurableReceipt } from "mcp-jack"`; `const options: DurableStoreOptions = ...`; call `DurableNonceStore.initializeUnused(path, options)` once then `DurableNonceStore.open(path, options)`, and set `VerifierConfig.durable` to `new DurableNonceAdmission({ store, now })` | one canonical JSON sealed document, atomically rewritten at the configured path; owner marker `<path>.owner` | library only: `DurableNonceStore.inspectRecovery(path: string, options: DurableStoreOptions): DurableRecoverySnapshot` and `DurableNonceStore.reconcileUnknown(path: string, options: DurableStoreOptions, expectedHash: string, receipt: DurableReceipt): void` |
-| Rust (all platforms) | open with `SharedDurableNonceStore::open(path, &options, clock)` (or `initialize_unused` with the same arguments), where `clock` is a `BoxedDurableClock` (`Box<dyn FnMut() -> i64 + Send>` returning Unix seconds), then configure with `VerifierBuilder::new(aud, state).with_durable_nonces(Arc<SharedDurableNonceStore>).try_build()` | canonical binary exact-byte format; owner marker `<path>.owner` | library `inspect_recovery(path, &options)` and `reconcile_unknown(path, &options, expected_hash, &receipt)` in `rust/src/server/durable/durable_recovery.rs`; library only |
+| Go (library) | `durable/` package, bbolt-backed private file | bbolt store | library `durable.InitializeUnused`, `durable.InspectRecovery`, `durable.ReconcileUnknown`; `nonce-init-unused`, `nonce-inspect`, `nonce-reconcile-terminal` ([management commands](#management-commands)) |
+| TypeScript | `import { DurableNonceAdmission, DurableNonceStore } from "mcp-jack"`; `import type { DurableStoreOptions, DurableRecoverySnapshot, DurableReceipt } from "mcp-jack"`; `const options: DurableStoreOptions = ...`; call `DurableNonceStore.initializeUnused(path, options)` once then `DurableNonceStore.open(path, options)`, and set `VerifierConfig.durable` to `new DurableNonceAdmission({ store, now })` | one canonical JSON sealed document, atomically rewritten at the configured path; owner marker `<path>.owner` | library only: `DurableNonceStore.inspectRecovery(path: string, options: DurableStoreOptions): DurableRecoverySnapshot` and `DurableNonceStore.reconcileUnknown(path: string, options: DurableStoreOptions, expectedHash: string, receipt: DurableReceipt): void`; `nonce-init-unused`, `nonce-inspect`, `nonce-reconcile-terminal` |
+| Rust (all platforms) | open with `SharedDurableNonceStore::open(path, &options, clock)` (or `initialize_unused` with the same arguments), where `clock` is a `BoxedDurableClock` (`Box<dyn FnMut() -> i64 + Send>` returning Unix seconds), then configure with `VerifierBuilder::new(aud, state).with_durable_nonces(Arc<SharedDurableNonceStore>).try_build()` | canonical binary exact-byte format; owner marker `<path>.owner` | library `inspect_recovery(path, &options)` and `reconcile_unknown(path, &options, expected_hash, &receipt)` in `rust/src/server/durable/durable_recovery.rs`; `nonce-init-unused`, `nonce-inspect`, `nonce-reconcile-terminal` (feature `commands`) |
 
 All three stores are optional, explicit opt-in and run on every platform: Linux keeps its strict private-file profile (owner, mode, no symlinks, filesystem allow-list), Windows and the portable profile (macOS and every other platform) leave directory privacy to the operator. Formats, recovery rules and fail-closed behavior are identical on every platform. Serving-open rejects dirty or unsafe state, unresolved intents, and the 64-tombstone recovery cap; recovery inspection is a separate read-only path, not serving-open. Go uses bbolt and a process-held exclusive lock. Rust and TS use bounded private files plus persistent owner markers; both apply bounded-read/bounded-size checks during recovery inspection, and only on Linux does TS additionally enforce its privacy checks (no-follow, mode/owner/link-count) there — Windows and the portable profile do not enforce those privacy checks, though portable TS does best-effort final symlink refusal and bounded file checks. Rust's binary format and TS's JSON format require a byte-exact canonical encoding. Recovery operations bind the supplied deployment and window; reconcile also requires the exact inspected snapshot hash and receipt.
 
@@ -240,8 +314,8 @@ All three stores are optional, explicit opt-in and run on every platform: Linux 
 **macOS and other platforms.** On macOS and every platform other than Linux and Windows the stores of all three SDKs run the portable profile: the same formats, recovery rules and fail-closed behavior as on Linux, and no platform refuses the store. As on Windows, the SDKs check neither who owns or can read the store directory and its ancestors nor the file system type; the operator protects the directory. Mechanics per SDK:
 
 - Go: bbolt updates the existing database in place (no temporary file, no rename). Creating a database syncs the parent directory; an open, sync or close failure returns `ErrUnavailable`.
-- Rust: exclusive same-directory temporary file, flush, rename; on Unix then `sync_all` on the parent directory, and a failure fails the operation with a store error (fail closed); other targets skip the directory flush.
-- TypeScript: the same replace; directory-open errors are tolerated only for `EACCES`, `EPERM`, `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, `EISDIR` and `EBADF`, directory `fsync` errors only for `EINVAL`, `ENOTSUP`, `EOPNOTSUPP` and `ENOSYS`; any other error propagates.
+- Rust: exclusive same-directory temporary file (mode 0600 on unix), flush, rename; on Unix then `sync_all` on the parent directory, and a failure fails the operation with a store error (fail closed); other targets skip the directory flush.
+- TypeScript: the same replace, also with mode 0600 on unix; directory-open errors are tolerated only for `EACCES`, `EPERM`, `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, `EISDIR` and `EBADF`, directory `fsync` errors only for `EINVAL`, `ENOTSUP`, `EOPNOTSUPP` and `ENOSYS`; any other error propagates.
 
 File flush on macOS: Go's `os.File.Sync` uses `F_FULLFSYNC` and falls back to `fsync` on `ENOTSUP` (for example an SMB mount); Rust's `File::sync_all` uses `F_FULLFSYNC` with no fallback, so such a volume fails closed; Node (libuv) tries `F_FULLFSYNC`, `F_BARRIERFSYNC`, then `fsync`, on Apple targets only (other portable Unix: plain `fsync`). CI runs the Go and Rust tests on Linux, Windows, macOS and FreeBSD; TypeScript is not run on FreeBSD, and no other Unix is run. UNVERIFIED: power-loss durability of the directory flush on macOS and FreeBSD (a passing test run does not establish it), and bbolt's `F_SETLK` lock scope on Solaris, illumos and AIX. Linux keeps its strict profile. Design: [design/portable-file-profile.md](design/portable-file-profile.md).
 
@@ -257,7 +331,7 @@ In the volatile profile above, define `W_old` and `W_new` as the old and new ver
 
 For Tor routing without SDK changes, client URL policy permits HTTPS for valid hosts and HTTP only for literal canonical loopback; non-loopback HTTP and destination rewriting are prohibited (`rust/src/client/network/url.rs:40-48, 156-165`; cross-SDK contract: `docs/design/interop.md:26-37, 49-55`; `client/rpc.go:105-110, 118-142`; `ts/src/client/rpc.ts:21-26`; `ts/src/client/transport/transport.ts:413-415`). A local forward works when the SDK connects to the configured literal loopback URL without rewriting it (canonical `127.x.y.z` or `[::1]`, for example `http://127.0.0.1:<port>`). An HTTPS onion URL requires a certificate valid for the onion hostname and trusted/validated by the transport, and a transport that reaches that hostname without rewriting it (`rust/src/client/transport.rs:189-202`). Configured `aud` and an ordinary static server-key pin are independent of route and are not changed by forwarding (`spec/01-authentication.md:58`; `client/rpc.go:112-129`; `rust/src/client/transport.rs:221-238, 281-289, 338-345`). For rotation, Go `NewHTTPWithTransport` uses the bound/configured endpoint and audience and delegates dialing, proxying, and TLS to the supplied base; response keys are verified through rotation trust state, not one immutable response-key pin (`client/rotation/http.go:42-68, 97-105, 115-131`; `client/rotation/controller.go:110-125`).
 
-Operator recovery for Rust and TypeScript is a library call, not a command: only the Go CLI (`jack nonce-inspect`, `jack nonce-reconcile-terminal`) exposes operator commands.
+Operator recovery commands exist in all three SDKs: `nonce-inspect` and `nonce-reconcile-terminal` (see [Management commands](#management-commands)). Each works only with a store created by the same SDK. The library calls in the table remain available.
 
 A committed admission lease spans response handling: Go releases it when middleware finishes the response path; Rust releases it when the response object is produced; TypeScript releases it after response construction, with the Node adapter also attempting an idempotent release after writing. These are response-lifecycle release points, not permission to overlap close with active request handling. Close behavior differs:
 
@@ -276,12 +350,12 @@ What fenced and dirty mean:
 
 ## Crash recovery runbook
 
-v0.1.0 ships NO operator command for serving release, tombstone disposition beyond the narrow reconcile below or ring recovery. A supported in-product recovery path is deferred to a later release. The `nonce-reconcile-terminal` caveat is unchanged: reconcile refuses on an expected-hash mismatch, a missing record keeps the fence, and success is not permission to restart. Operator nonce-recovery commands exist only in this Go CLI.
+v0.1.0 ships NO operator command for serving release, tombstone disposition beyond the narrow reconcile below or ring recovery. A supported in-product recovery path is deferred to a later release. The `nonce-reconcile-terminal` caveat is unchanged: reconcile refuses on an expected-hash mismatch, a missing record keeps the fence, and success is not permission to restart. The `nonce-*` recovery commands exist in all three SDKs; use those of the SDK that created the store.
 
 What failure looks like:
 
 - After a crash, kill or power loss, the ring and nonce stores stay dirty or unknown, and every SDK entry point refuses to serve (fail closed).
-- `jack nonce-inspect --config FILE` reads and reports the store state but does not clear dirty/unsafe flags and does not allow startup. The `nonce-*` commands do not read the gateway configuration: their `--config` is a nonce store configuration with exactly these members, `{"version":1,"path":"/var/lib/jack/nonces.db","deployment_id":"...","window":30}`, matching the `durable_nonces` of the gateway.
+- `jack nonce-inspect --config FILE` (or the same command of the SDK that created the store) reads and reports the store state but does not clear dirty/unsafe flags and does not allow startup. Its `--config` is the [nonce store configuration](#nonce-store-configuration), not `gateway.json`.
 
 What NOT to do:
 
@@ -307,7 +381,7 @@ Consequences for clients: a new ring needs a checkpoint clients already trust or
 - **Rotation ring.** Each signed response re-verifies the key ring, so keep it short. There is no spacing rule between announcements: up to 128 keys can be pending and every retired key counts towards the limit of 1024 retired keys, after which the gateway refuses to sign and clients refuse the ring; compaction is not implemented. To keep a ring from becoming unservable, an announcement is refused once the ring already holds more than 1024 keys, so a ring is good for at most 1024 rotations. Announce rarely, and treat the 48 hours as the overlap of one announcement, not as a limit on how often you may announce.
 - **Invites of a removed administrator.** Revoking an administrator, or taking its `admin` flag away, deletes the invites it created in the same edit; reissue the ones that were sent to other people.
 - **Invites.** The gateway stores at most 1024 invites. Expired invites are removed in the same atomic state edit that creates, enrolls with or revokes an invite (and in first-admin bootstrap), so only live invites count towards the limit; an expired invite is reported as unknown. Unused invites that have not yet expired still count, so do not create invites in bulk.
-- **Rust and TypeScript servers.** All three SDKs offer the optional durable nonce store on every platform (see "Durable nonce store across SDKs" above). Without it, the default nonce stores are in-memory and restart loses replay history (Rust also accepts a caller-supplied `NonceAdmission`). The Rust and TypeScript durable stores have no operator CLI; recovery there is a library call.
+- **Rust and TypeScript servers.** All three SDKs offer the optional durable nonce store on every platform (see "Durable nonce store across SDKs" above). Without it, the default nonce stores are in-memory and restart loses replay history (Rust also accepts a caller-supplied `NonceAdmission`). Recovery uses the management commands of the SDK that created the store, or its library calls.
 
 ## Monitoring and audit
 

@@ -16,7 +16,7 @@ import { commandNames, runCommand } from "mcp-jack/commands";
 process.exitCode = await runCommand(process.argv.slice(2), { program: "my-tool admin", stdout: process.stdout, stderr: process.stderr });
 ```
 
-The promise resolves to `0` or `1` and never rejects; `commandNames` lets a host detect a name collision with its own commands. The package root does not load this module.
+The promise resolves to `0` or `1` and never rejects; `commandNames` lets a host detect a name collision with its own commands. The package root does not load this module. The commands run on Linux, macOS and Windows; on Windows the operator protects the directory. The `nonce-*` and `server-key-*` commands work only with stores created by this SDK. Procedures, including key rotation after an unknown outcome: [docs/operations.md](../docs/operations.md#management-commands).
 
 ## Usage
 
