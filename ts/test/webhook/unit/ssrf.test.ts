@@ -155,8 +155,11 @@ test("checkDelivery refuses redirects with the status reason", () => {
   assert.deepEqual(result, { decision: "reject", code: "redirect_refused", reason: "status_302" });
 });
 
-/** Runs `dial` with the pinned HTTPS dialer over plain TCP to a server that writes `wire`; no certificate is involved. */
-async function dialPlain(wire: string, stall: boolean, maxResponseBytes: number) {
+/**
+ * Runs `run` while the pinned HTTPS dialer opens plain TCP to a local server that writes `wire`, whatever address
+ * it asked for; no certificate is involved.
+ */
+async function overPlainTcp<T>(wire: string, stall: boolean, run: (port: number) => Promise<T>): Promise<T> {
   const server = createServer((socket) => {
     socket.on("error", () => {});
     socket.once("data", () => { if (stall) socket.write(wire); else socket.end(wire); });
@@ -165,21 +168,33 @@ async function dialPlain(wire: string, stall: boolean, maxResponseBytes: number)
   const { port } = server.address() as AddressInfo;
   const prototype = Agent.prototype as unknown as { createConnection: (options: { host: string; port: number }) => Socket };
   const original = prototype.createConnection;
-  prototype.createConnection = (options) => {
-    const socket = connect(options.port, options.host);
+  prototype.createConnection = () => {
+    const socket = connect(port, "127.0.0.1");
     socket.once("connect", () => socket.emit("secureConnect"));
     return socket;
   };
   try {
-    return await defaultDialer(
-      { address: "127.0.0.1", hostHeader: "hooks.example.test", sni: "hooks.example.test", port, ipv6: false },
-      { method: "POST", path: "/hook", headers: {}, body: new Uint8Array(1), responseTimeoutMs: 300, maxResponseBytes },
-    );
+    return await run(port);
   } finally {
     prototype.createConnection = original;
     server.close();
   }
 }
+
+function dialPlain(wire: string, stall: boolean, maxResponseBytes: number) {
+  return overPlainTcp(wire, stall, (port) => defaultDialer(
+    { address: "127.0.0.1", hostHeader: "hooks.example.test", sni: "hooks.example.test", port, ipv6: false },
+    { method: "POST", path: "/hook", headers: {}, body: new Uint8Array(1), responseTimeoutMs: 300, maxResponseBytes },
+  ));
+}
+
+test("a connection that lands on another address than the validated one is dns_rebinding", { timeout: 30_000 }, async () => {
+  // The resolver answers a public address; the socket really reaches 127.0.0.1.
+  const transport = new HardenedTransport({ resolver: { async resolve() { return [PUBLIC_ADDRESS]; } } });
+  const outcome = await overPlainTcp("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false,
+    () => transport.request(CALLBACK, REQUEST));
+  assert.deepEqual(outcome, { ok: false, code: "dns_rebinding" });
+});
 
 test("a received status decides the attempt whatever happens to the body", { timeout: 30_000 }, async () => {
   const partial = 'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"a"';
