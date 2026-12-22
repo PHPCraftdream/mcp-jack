@@ -216,6 +216,10 @@ type StreamTimer interface {
 
 type streamAfterFunc func(time.Duration, func()) StreamTimer
 
+// endWriteTimeout bounds the writes that end a stream (final response or
+// signal, jack-end and their flush); it runs on the injected stream timer.
+const endWriteTimeout = 30 * time.Second
+
 // streamHook starts and writes a text/event-stream answer to a request that opted in
 // with Jack-Accept: s1.
 type streamHook struct {
@@ -292,6 +296,12 @@ func (s *streamHook) start(status int) bool {
 	if flusher, ok := s.w.(http.Flusher); ok {
 		flush = flusher.Flush
 	}
+	if s.timerNow == nil {
+		s.timerNow = time.Now
+	}
+	if s.timerAfterFunc == nil {
+		s.timerAfterFunc = func(d time.Duration, f func()) StreamTimer { return time.AfterFunc(d, f) }
+	}
 	session, err := stream.OpenSession(s.w, stream.SessionConfig{
 		Options:    s.handler.streams,
 		Key:        signing.key,
@@ -303,6 +313,13 @@ func (s *streamHook) start(status int) bool {
 		Flush:      flush,
 		Stop:       s.cancel,
 		Interrupt:  s.interruptWriter,
+		Deadline: func(expire func()) func() {
+			timer := s.timerAfterFunc(endWriteTimeout, expire)
+			return func() { timer.Stop() }
+		},
+		// 3.3: the slot and the lease are freed when the stream resolves, even
+		// while the wrapped handler is still running.
+		Done: s.releaseResources,
 	})
 	if err != nil {
 		// No unsigned stream byte is ever written: the open header failed.
@@ -318,12 +335,6 @@ func (s *streamHook) start(status int) bool {
 	s.w.WriteHeader(http.StatusOK)
 	flush()
 	s.session = session
-	if s.timerNow == nil {
-		s.timerNow = time.Now
-	}
-	if s.timerAfterFunc == nil {
-		s.timerAfterFunc = func(d time.Duration, f func()) StreamTimer { return time.AfterFunc(d, f) }
-	}
 	s.durationAt = s.timerNow().Add(s.handler.streams.MaxStreamDuration)
 	d := s.handler.streams.MaxStreamDuration
 	if cutoff, ok := s.signing.cutoffNow(); ok {
@@ -442,6 +453,8 @@ func (s *streamHook) stopWith(end func(*stream.Session) error) {
 				s.interruptWriter()
 			}
 			<-s.session.Done()
+			// net/http reuses the writer once the handler returned.
+			s.session.WaitWriter()
 		}
 	})
 }
@@ -453,9 +466,7 @@ func (s *streamHook) releaseResources() {
 				s.release()
 			}
 		}()
-		if s.signing.release != nil {
-			defer s.signing.release()
-		}
+		releaseResponseAuthorization(s.signing.release)
 	})
 }
 
