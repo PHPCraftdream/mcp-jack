@@ -8,7 +8,7 @@ Each SDK contains the same set of management commands and one call that runs the
 
 ## 1. The call
 
-The host passes the arguments after its own program name and command prefix, a **program label** used in help and diagnostics (default `jack`), an output stream and a diagnostic stream. The call returns the exit status: `0` success, `1` any failure. It MUST NOT exit the process, read standard input, read environment variables, change process state (umask, signal handlers, current directory) or start anything that outlives the call. The SDK also exports the ordered list of command names, so that a host can detect a collision with its own commands.
+The host passes the arguments after its own program name and command prefix, a **program label** used in help and diagnostics (default `jack`), an output stream and a diagnostic stream. The call returns the exit status: `0` success, `1` any failure. It MUST NOT exit the process, read standard input, read environment variables, change process state (umask, signal handlers, current directory) or start anything that outlives the call. The host may choose groups of commands (section 3.1). The SDK also exports the ordered list of command names of a choice, so that a host can detect a collision with its own commands.
 
 The program label is 1-64 characters of printable ASCII without leading or trailing space, and an empty label means `jack`; with any other label the call fails with the diagnostic `usage` under the label `jack`.
 
@@ -54,6 +54,18 @@ The program label is 1-64 characters of printable ASCII without leading or trail
 Ranges: `--not-before`, `--not-after` 0..999999999999, and `--not-before` less than `--not-after` when both are given; `--ttl-seconds` 1..604800, always sent, 3600 when omitted; `--key-ttl-seconds` 1..31536000, sent only when given.
 
 Output is one line: compact JSON with the members in the order shown, then LF. Absent times are `null`. In strings only `"`, `\` and characters below U+0020 are escaped (`\b \t \n \f \r`, otherwise `\u00xx` in lower case); everything else is written as UTF-8. Nothing is written to the output stream when the command fails before its result is verified. No command writes a code, a seed, a private key or a file path to either stream.
+
+### 3.1 Groups
+
+A program offers the commands of its own side. Every command belongs to a group:
+
+| Group | Commands | For |
+|---|---|---|
+| `client` | `keygen user`, `enroll`, `whoami`, `key-rotate` | a program that uses a key |
+| `admin` | `user-*`, `invite-*` | a program that administers a server with an administrator key |
+| `server` | `keygen server`, `bootstrap`, `nonce-*`, `server-key-*` | a program that runs a server |
+
+The host chooses any set of groups; choosing none means all of them, which is what `jack` does. A command or a `keygen` role outside the chosen groups does not exist: it is refused with `usage` before any file or network access, and it is not in the list of names or in the help text. The help text keeps the order of the table of section 3, shows `keygen server|user` with the roles that exist, and keeps only the closing lines about commands that exist; [fixtures/commands.json](fixtures/commands.json) gives the text of every choice. A choice that names an unknown group is a programming error of the host: every call fails with `usage`, and the list of names is empty. Groups limit what a program offers, not what a key may do: the server decides that for every request.
 
 ## 4. Files
 
@@ -129,4 +141,4 @@ A failure writes one line to the diagnostic stream: the program label, `: `, the
 
 ## 9. Conformance
 
-Each SDK checks its command list, option grammar, help text, diagnostics and configuration rules against `fixtures/commands.json`. The identity test runs the same scenarios through a small host program per SDK and through the `jack` binary, refusals included, and compares output, diagnostics, exit status, created files and every request: method, target, headers and body bytes. The cross test runs the remote commands of each SDK against a server of each SDK.
+Each SDK checks its command list, option grammar, help text, diagnostics and configuration rules against `fixtures/commands.json`. The identity test runs the same scenarios through a small host program per SDK and through the `jack` binary, refusals included, and compares output, diagnostics, exit status, created files and every request: method, target, headers and body bytes. It runs every choice of groups of section 3.1. The cross test runs the remote commands of each SDK against a server of each SDK.

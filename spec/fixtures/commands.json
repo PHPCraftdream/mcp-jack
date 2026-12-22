@@ -21,7 +21,11 @@
           "required": true
         }
       ],
-      "output": null
+      "output": null,
+      "role_groups": {
+        "server": "server",
+        "user": "client"
+      }
     },
     {
       "name": "bootstrap",
@@ -38,7 +42,8 @@
           "required": true
         }
       ],
-      "output": null
+      "output": null,
+      "group": "server"
     },
     {
       "name": "enroll",
@@ -60,7 +65,8 @@
           "required": true
         }
       ],
-      "output": null
+      "output": null,
+      "group": "client"
     },
     {
       "name": "whoami",
@@ -81,7 +87,8 @@
           "not_before",
           "not_after"
         ]
-      }
+      },
+      "group": "client"
     },
     {
       "name": "key-rotate",
@@ -103,7 +110,8 @@
         "members": [
           "kid"
         ]
-      }
+      },
+      "group": "client"
     },
     {
       "name": "user-list",
@@ -125,7 +133,8 @@
           "not_before",
           "not_after"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "user-get",
@@ -152,7 +161,8 @@
           "not_before",
           "not_after"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "user-create",
@@ -198,7 +208,8 @@
         "members": [
           "kid"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "user-set-admin",
@@ -226,7 +237,8 @@
           "kid",
           "admin"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "user-revoke",
@@ -248,7 +260,8 @@
         "members": [
           "kid"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "invite-create",
@@ -290,7 +303,8 @@
           "invite_id",
           "expires_at"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "invite-list",
@@ -311,7 +325,8 @@
           "created_at",
           "expires_at"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "invite-list-used",
@@ -334,7 +349,8 @@
           "used_by",
           "used_at"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "invite-revoke",
@@ -356,7 +372,8 @@
         "members": [
           "invite_id"
         ]
-      }
+      },
+      "group": "admin"
     },
     {
       "name": "nonce-init-unused",
@@ -373,7 +390,8 @@
           "required": true
         }
       ],
-      "output": null
+      "output": null,
+      "group": "server"
     },
     {
       "name": "nonce-inspect",
@@ -402,7 +420,8 @@
           "intents",
           "tombstones"
         ]
-      }
+      },
+      "group": "server"
     },
     {
       "name": "nonce-reconcile-terminal",
@@ -429,7 +448,8 @@
           "required": true
         }
       ],
-      "output": null
+      "output": null,
+      "group": "server"
     },
     {
       "name": "server-key-init-unused",
@@ -451,7 +471,8 @@
           "required": true
         }
       ],
-      "output": null
+      "output": null,
+      "group": "server"
     },
     {
       "name": "server-key-status",
@@ -480,7 +501,8 @@
           "retained_keys",
           "publication_present"
         ]
-      }
+      },
+      "group": "server"
     },
     {
       "name": "server-key-announce",
@@ -512,7 +534,8 @@
           "state_revision",
           "record"
         ]
-      }
+      },
+      "group": "server"
     }
   ],
   "help": [
@@ -2124,6 +2147,709 @@
       "type": "server-key",
       "accepted": false,
       "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\",\"signers\":[{\"reference\":\"a\",\"kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"seed_file\":\"seed\"}]}"
+    }
+  ],
+  "selections": [
+    {
+      "groups": [
+        "client"
+      ],
+      "names": [
+        "keygen",
+        "enroll",
+        "whoami",
+        "key-rotate"
+      ],
+      "help": [
+        "{program} keygen user --secret FILE --public FILE",
+        "{program} enroll --config FILE --invite-file FILE --name NAME",
+        "{program} whoami --config FILE",
+        "{program} key-rotate --config FILE --new-key-file FILE",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "key-rotate writes the new key before the request and does not change the config."
+      ]
+    },
+    {
+      "groups": [
+        "admin"
+      ],
+      "names": [
+        "user-list",
+        "user-get",
+        "user-create",
+        "user-set-admin",
+        "user-revoke",
+        "invite-create",
+        "invite-list",
+        "invite-list-used",
+        "invite-revoke"
+      ],
+      "help": [
+        "{program} user-list --config FILE",
+        "{program} user-get --config FILE --kid KID",
+        "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+        "{program} user-set-admin --config FILE --kid KID --admin true|false",
+        "{program} user-revoke --config FILE --kid KID",
+        "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+        "{program} invite-list --config FILE",
+        "{program} invite-list-used --config FILE",
+        "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "invite-create writes the code only to the new private file; after an error the file is kept."
+      ]
+    },
+    {
+      "groups": [
+        "server"
+      ],
+      "names": [
+        "keygen",
+        "bootstrap",
+        "nonce-init-unused",
+        "nonce-inspect",
+        "nonce-reconcile-terminal",
+        "server-key-init-unused",
+        "server-key-status",
+        "server-key-announce"
+      ],
+      "help": [
+        "{program} keygen server --secret FILE --public FILE",
+        "{program} bootstrap --state FILE --invite-file FILE",
+        "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+        "{program} nonce-inspect --config FILE",
+        "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+        "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+        "{program} server-key-status --config FILE",
+        "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        "The server that uses a store must be stopped before a nonce or server-key command."
+      ]
+    },
+    {
+      "groups": [
+        "client",
+        "admin"
+      ],
+      "names": [
+        "keygen",
+        "enroll",
+        "whoami",
+        "key-rotate",
+        "user-list",
+        "user-get",
+        "user-create",
+        "user-set-admin",
+        "user-revoke",
+        "invite-create",
+        "invite-list",
+        "invite-list-used",
+        "invite-revoke"
+      ],
+      "help": [
+        "{program} keygen user --secret FILE --public FILE",
+        "{program} enroll --config FILE --invite-file FILE --name NAME",
+        "{program} whoami --config FILE",
+        "{program} key-rotate --config FILE --new-key-file FILE",
+        "{program} user-list --config FILE",
+        "{program} user-get --config FILE --kid KID",
+        "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+        "{program} user-set-admin --config FILE --kid KID --admin true|false",
+        "{program} user-revoke --config FILE --kid KID",
+        "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+        "{program} invite-list --config FILE",
+        "{program} invite-list-used --config FILE",
+        "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "invite-create writes the code only to the new private file; after an error the file is kept.",
+        "key-rotate writes the new key before the request and does not change the config."
+      ]
+    },
+    {
+      "groups": [
+        "client",
+        "server"
+      ],
+      "names": [
+        "keygen",
+        "bootstrap",
+        "enroll",
+        "whoami",
+        "key-rotate",
+        "nonce-init-unused",
+        "nonce-inspect",
+        "nonce-reconcile-terminal",
+        "server-key-init-unused",
+        "server-key-status",
+        "server-key-announce"
+      ],
+      "help": [
+        "{program} keygen server|user --secret FILE --public FILE",
+        "{program} bootstrap --state FILE --invite-file FILE",
+        "{program} enroll --config FILE --invite-file FILE --name NAME",
+        "{program} whoami --config FILE",
+        "{program} key-rotate --config FILE --new-key-file FILE",
+        "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+        "{program} nonce-inspect --config FILE",
+        "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+        "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+        "{program} server-key-status --config FILE",
+        "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "key-rotate writes the new key before the request and does not change the config.",
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        "The server that uses a store must be stopped before a nonce or server-key command."
+      ]
+    },
+    {
+      "groups": [
+        "admin",
+        "server"
+      ],
+      "names": [
+        "keygen",
+        "bootstrap",
+        "user-list",
+        "user-get",
+        "user-create",
+        "user-set-admin",
+        "user-revoke",
+        "invite-create",
+        "invite-list",
+        "invite-list-used",
+        "invite-revoke",
+        "nonce-init-unused",
+        "nonce-inspect",
+        "nonce-reconcile-terminal",
+        "server-key-init-unused",
+        "server-key-status",
+        "server-key-announce"
+      ],
+      "help": [
+        "{program} keygen server --secret FILE --public FILE",
+        "{program} bootstrap --state FILE --invite-file FILE",
+        "{program} user-list --config FILE",
+        "{program} user-get --config FILE --kid KID",
+        "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+        "{program} user-set-admin --config FILE --kid KID --admin true|false",
+        "{program} user-revoke --config FILE --kid KID",
+        "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+        "{program} invite-list --config FILE",
+        "{program} invite-list-used --config FILE",
+        "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+        "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+        "{program} nonce-inspect --config FILE",
+        "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+        "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+        "{program} server-key-status --config FILE",
+        "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "invite-create writes the code only to the new private file; after an error the file is kept.",
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        "The server that uses a store must be stopped before a nonce or server-key command."
+      ]
+    },
+    {
+      "groups": [
+        "client",
+        "admin",
+        "server"
+      ],
+      "names": [
+        "keygen",
+        "bootstrap",
+        "enroll",
+        "whoami",
+        "key-rotate",
+        "user-list",
+        "user-get",
+        "user-create",
+        "user-set-admin",
+        "user-revoke",
+        "invite-create",
+        "invite-list",
+        "invite-list-used",
+        "invite-revoke",
+        "nonce-init-unused",
+        "nonce-inspect",
+        "nonce-reconcile-terminal",
+        "server-key-init-unused",
+        "server-key-status",
+        "server-key-announce"
+      ],
+      "help": [
+        "{program} keygen server|user --secret FILE --public FILE",
+        "{program} bootstrap --state FILE --invite-file FILE",
+        "{program} enroll --config FILE --invite-file FILE --name NAME",
+        "{program} whoami --config FILE",
+        "{program} key-rotate --config FILE --new-key-file FILE",
+        "{program} user-list --config FILE",
+        "{program} user-get --config FILE --kid KID",
+        "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+        "{program} user-set-admin --config FILE --kid KID --admin true|false",
+        "{program} user-revoke --config FILE --kid KID",
+        "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+        "{program} invite-list --config FILE",
+        "{program} invite-list-used --config FILE",
+        "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+        "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+        "{program} nonce-inspect --config FILE",
+        "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+        "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+        "{program} server-key-status --config FILE",
+        "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "invite-create writes the code only to the new private file; after an error the file is kept.",
+        "key-rotate writes the new key before the request and does not change the config.",
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        "The server that uses a store must be stopped before a nonce or server-key command."
+      ]
+    }
+  ],
+  "group_cases": [
+    {
+      "id": "client-keygen-user",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-keygen-server",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-whoami",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "whoami",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-enroll",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "a"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-bootstrap",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "bootstrap",
+        "--state",
+        "{P}",
+        "--invite-file",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-user-list",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "user-list",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-nonce-inspect",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "nonce-inspect",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-user-list",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "user-list",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "admin-invite-revoke",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "invite-revoke",
+        "--config",
+        "{P}",
+        "--invite-id",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "admin-whoami",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "whoami",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-keygen-user",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-keygen-server",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-server-key-status",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "server-key-status",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "server-keygen-server",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "server-keygen-user",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "server-bootstrap",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "bootstrap",
+        "--state",
+        "{P}",
+        "--invite-file",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "server-nonce-inspect",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "nonce-inspect",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "server-enroll",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "a"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "server-user-get",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-admin-key-rotate",
+      "groups": [
+        "client",
+        "admin"
+      ],
+      "args": [
+        "key-rotate",
+        "--config",
+        "{P}",
+        "--new-key-file",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-admin-bootstrap",
+      "groups": [
+        "client",
+        "admin"
+      ],
+      "args": [
+        "bootstrap",
+        "--state",
+        "{P}",
+        "--invite-file",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-server-user-get",
+      "groups": [
+        "admin",
+        "server"
+      ],
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "admin-server-keygen-user",
+      "groups": [
+        "admin",
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-server-keygen-user",
+      "groups": [
+        "client",
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-server-keygen-server",
+      "groups": [
+        "client",
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-server-user-list",
+      "groups": [
+        "client",
+        "server"
+      ],
+      "args": [
+        "user-list",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "repeated-group",
+      "groups": [
+        "client",
+        "client"
+      ],
+      "args": [
+        "whoami",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "unknown-group",
+      "groups": [
+        "client",
+        "operator"
+      ],
+      "args": [
+        "whoami",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "unknown-group-help",
+      "groups": [
+        "operator"
+      ],
+      "args": [
+        "help"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "server-help",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "--help"
+      ],
+      "accepted": true
     }
   ]
 }
