@@ -15,6 +15,7 @@ export type { RotationHTTPReply } from "./http/http.js";
 export * from "./snapshot/server-state.js";
 export * from "./snapshot/server-key.js";
 export { RotationServerStore } from "./server/store.js";
+export type { RotationServerInspection } from "./server/store.js";
 export type { RotationServerStoreOptions } from "./server/store-format.js";
 export { RotationServerProvider } from "./server/provider.js";
 export type { PinnedRotationSigner, RotationPublication, RotationResponseAuthorization, RotationResponseKeyRequest, RotationServerKey } from "./server/provider.js";

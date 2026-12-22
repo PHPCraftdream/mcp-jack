@@ -11,6 +11,23 @@ import { rotationTrustClockCompatible } from "../snapshot/trust.js";
 import type { RotationClockTuple } from "../snapshot/trust.js";
 
 export type { RotationServerStoreOptions } from "./store-format.js";
+/** Public diagnostics of the ring; neither serving permission nor rollback evidence. Signer references are not exposed. */
+export interface RotationServerInspection {
+  readonly storeId: string;
+  readonly ownerGeneration: number;
+  readonly window: number;
+  readonly highWater: number;
+  readonly clockRevision: number;
+  readonly unsafe: boolean;
+  readonly dirty: boolean;
+  readonly fenced: boolean;
+  readonly stateRevision: number;
+  readonly headOrdinal: number;
+  readonly headHash: string;
+  readonly retainedKeys: number;
+  readonly publicationPresent: boolean;
+}
+
 type NormalizedOptions = RotationStoreOptions & { readonly now: () => number };
 
 function normalized(input: RotationServerStoreOptions): { options: NormalizedOptions; anchor: RotationServerSnapshot; profile: string } {
@@ -63,6 +80,30 @@ export class RotationServerStore {
       file.fence();
       throw new RotationError("rotation_state_unknown");
     }
+  }
+
+  /**
+   * Offline read under the exclusive owner (Go durable.InspectServer): no clock call and no change of
+   * the store. Dirty, fenced and unsafe are reported, not refused.
+   */
+  static inspect(path: string, input: RotationServerStoreOptions): RotationServerInspection {
+    const { options, profile } = normalized(input);
+    const file = RotationFileOwner.open(path);
+    let report: RotationServerInspection;
+    try {
+      const { bundle, clock, snapshot } = unpackServer(file.read(), options, profile);
+      const trust = snapshot.trust;
+      report = Object.freeze({ storeId: bundle.storeId, ownerGeneration: bundle.owner, window: clock.window,
+        highWater: clock.highWater, clockRevision: clock.revision, unsafe: clock.unsafe || trust.clock.unsafe,
+        dirty: bundle.dirty, fenced: bundle.fenced || trust.fenced, stateRevision: trust.revision,
+        headOrdinal: trust.head.ordinal, headHash: trust.head.hash, retainedKeys: trust.keys.length,
+        publicationPresent: trust.records.length !== 0 });
+    } catch {
+      try { file.close(); } catch { /* A left marker stays a startup gate. */ }
+      return invalidStore();
+    }
+    file.close();
+    return report;
   }
 
   /** Does not clear dirty/fenced/unsafe: recovery requires a separate supported evidence contract. */
