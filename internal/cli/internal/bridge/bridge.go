@@ -232,14 +232,14 @@ func RelayFrame(ctx context.Context, c *transport.Connection, out io.Writer, b [
 		return command.ErrProtocol
 	}
 	if *state == 0 {
-		params, e := wire.Object(m["params"])
+		params, e := wire.Members(m["params"])
 		if !request || method != "initialize" || e != nil || wire.Text(params["protocolVersion"]) != wire.ProtocolVersion {
 			return command.ErrProtocol
 		}
-		if _, e := wire.Object(params["capabilities"]); e != nil {
+		if _, e := wire.Members(params["capabilities"]); e != nil {
 			return command.ErrProtocol
 		}
-		info, e := wire.Object(params["clientInfo"])
+		info, e := wire.Members(params["clientInfo"])
 		if e != nil || wire.Text(info["name"]) == "" || wire.Text(info["version"]) == "" {
 			return command.ErrProtocol
 		}
@@ -252,8 +252,14 @@ func RelayFrame(ctx context.Context, c *transport.Connection, out io.Writer, b [
 	}
 	// Native jack.* tools are answered locally: a stdio client must not gain
 	// signed access to enrollment or administration through the bridge.
-	if request && method == "tools/call" && strings.HasPrefix(nativeToolName(m), bridgeNativePrefix) {
-		return writeReply(ctx, out, bridgeNativeDenial(id))
+	if method == "tools/call" {
+		name, ok := toolName(m)
+		if !ok {
+			return writeReply(ctx, out, bridgeDenial(id, bridgeToolNameMessage))
+		}
+		if strings.HasPrefix(name, bridgeNativePrefix) {
+			return writeReply(ctx, out, bridgeDenial(id, bridgeNativeDenialMessage))
+		}
 	}
 	reply, status, err := c.Post(ctx, b)
 	if err != nil {
@@ -276,14 +282,14 @@ func RelayFrame(ctx context.Context, c *transport.Connection, out io.Writer, b [
 		return err
 	}
 	if *state == 0 {
-		result, e := wire.Object(resp["result"])
+		result, e := wire.Members(resp["result"])
 		if e != nil || wire.Text(result["protocolVersion"]) != wire.ProtocolVersion || len(resp["error"]) != 0 {
 			return command.ErrProtocol
 		}
-		if _, e := wire.Object(result["capabilities"]); e != nil {
+		if _, e := wire.Members(result["capabilities"]); e != nil {
 			return command.ErrProtocol
 		}
-		info, e := wire.Object(result["serverInfo"])
+		info, e := wire.Members(result["serverInfo"])
 		if e != nil || wire.Text(info["name"]) == "" || wire.Text(info["version"]) == "" {
 			return command.ErrProtocol
 		}
@@ -314,23 +320,27 @@ const (
 	bridgeNativePrefix        = "jack."
 	bridgeNativeDenialCode    = -32602
 	bridgeNativeDenialMessage = "native jack tools are not available through the bridge"
+	bridgeToolNameMessage     = "tools/call requires a string params.name"
 )
 
-// nativeToolName extracts params.name only when params is an object and the
-// name is a JSON string; any other shape is forwarded unchanged so the gateway
-// keeps rejecting it exactly as before.
-func nativeToolName(m map[string]json.RawMessage) string {
-	params, err := wire.Object(m["params"])
+// toolName returns params.name of a tools/call. A call whose name cannot be
+// read is never signed: the server might read it differently.
+func toolName(m map[string]json.RawMessage) (string, bool) {
+	params, err := wire.Members(m["params"])
 	if err != nil {
-		return ""
+		return "", false
 	}
-	return wire.Text(params["name"])
+	var name *string
+	if json.Unmarshal(params["name"], &name) != nil || name == nil {
+		return "", false
+	}
+	return *name, true
 }
 
-// bridgeNativeDenial builds the single-line local error response with the
+// bridgeDenial builds the single-line local error response with the
 // original id. Arguments are never echoed.
-func bridgeNativeDenial(id json.RawMessage) []byte {
+func bridgeDenial(id json.RawMessage, message string) []byte {
 	return []byte(`{"jsonrpc":"2.0","id":` + string(bytes.TrimSpace(id)) +
 		`,"error":{"code":` + strconv.Itoa(bridgeNativeDenialCode) +
-		`,"message":` + strconv.Quote(bridgeNativeDenialMessage) + `}}`)
+		`,"message":` + strconv.Quote(message) + `}}`)
 }

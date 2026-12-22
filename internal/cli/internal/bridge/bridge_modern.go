@@ -418,7 +418,7 @@ func readModernFrames(ctx context.Context, in io.Reader, frames chan<- Frame, ca
 		}
 		method := wire.Text(m["method"])
 		if method == "notifications/cancelled" {
-			p, e := wire.Object(m["params"])
+			p, e := wire.Members(m["params"])
 			if e != nil || len(m["id"]) != 0 || !wire.ValidID(p["requestId"]) {
 				select {
 				case terminal <- command.ErrProtocol:
@@ -465,8 +465,14 @@ func RelayModernFrame(ctx context.Context, c *transport.Connection, out io.Write
 	if request && method == "initialize" {
 		return command.ErrProtocol
 	}
-	if request && method == "tools/call" && strings.HasPrefix(nativeToolName(m), bridgeNativePrefix) {
-		return writeModernFrame(ctx, out, bridgeNativeDenial(id))
+	if method == "tools/call" {
+		name, ok := toolName(m)
+		if !ok {
+			return writeModernFrame(ctx, out, bridgeDenial(id, bridgeToolNameMessage))
+		}
+		if strings.HasPrefix(name, bridgeNativePrefix) {
+			return writeModernFrame(ctx, out, bridgeDenial(id, bridgeNativeDenialMessage))
+		}
 	}
 	if !request {
 		_, status, err := c.Post(ctx, body)
@@ -525,12 +531,12 @@ func RelayModernFrame(ctx context.Context, c *transport.Connection, out io.Write
 			return command.ErrProtocol
 		}
 		response, err := wire.Object(reply.Body)
-		result, resultErr := wire.Object(response["result"])
-		info, infoErr := wire.Object(result["serverInfo"])
+		result, resultErr := wire.Members(response["result"])
+		info, infoErr := wire.Members(result["serverInfo"])
 		if err != nil || resultErr != nil || infoErr != nil || len(response["error"]) != 0 || wire.Text(result["protocolVersion"]) != "2026-07-28" || wire.Text(info["name"]) == "" || wire.Text(info["version"]) == "" {
 			return command.ErrProtocol
 		}
-		if _, err := wire.Object(result["capabilities"]); err != nil {
+		if _, err := wire.Members(result["capabilities"]); err != nil {
 			return command.ErrProtocol
 		}
 	}
