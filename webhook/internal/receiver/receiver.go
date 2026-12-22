@@ -41,15 +41,17 @@ type WebhookKeyCheck struct {
 }
 
 // EnqueueFunc must durably store a message before returning nil. It runs for
-// verification envelopes too, while the receiver serializes deliveries. It must
-// not call back into that receiver.
+// verification envelopes too, with no receiver lock held: calls for different
+// webhook ids may run at once, so it must be safe for concurrent use. It never
+// runs twice at once for one id. It must not call back into that receiver.
 type EnqueueFunc func(Message) error
 
 // Config configures the receiver. Zero limits use the profile defaults, a nil
 // Jack disables w1, and a nil Keys provides no verification keys. Enqueue is required.
 //
 // New refuses limits weaker than spec 06: Window is 1 to 300 seconds, MaxBody
-// 1 to 262144 bytes, DedupRetention at least 1200 seconds.
+// 1 to 262144 bytes, DedupRetention at least 1200 seconds. A Window under 300 is
+// local policy: it can refuse deliveries the profile allows.
 type Config struct {
 	Window, MaxBody, DedupRetention  int64
 	EnforceServerIdentity            bool
@@ -60,8 +62,10 @@ type Config struct {
 	Jack                             *JackConfig
 	WebhookKey                       WebhookKeyCheck
 	Enqueue                          EnqueueFunc
-	// Clock measures how long Enqueue ran, so retention counts from the
-	// successful enqueue: Delivery.Now plus that duration. Nil means time.Now.
+	// Clock measures the time from the start of Handle to the successful
+	// enqueue, waiting included, so retention counts from acceptance:
+	// Delivery.Now plus that duration. Sample Delivery.Now right before Handle.
+	// Nil means time.Now.
 	Clock func() time.Time
 	// PreviouslyAccepted seeds authenticated duplicate detection from durable
 	// receipts. These IDs are acknowledged as duplicates after verification.
@@ -105,6 +109,11 @@ type Receiver struct {
 	accepted   map[string]int64
 	sweptAt    int64
 	persisted  map[string]struct{}
+	// The ids being enqueued, and whether one of them may bind a pending
+	// secret. settled is signalled when an enqueue ends.
+	inFlight map[string]struct{}
+	binding  bool
+	settled  sync.Cond
 }
 
 // maxJackWindow is the longest w1 window of R4.4, in seconds.
@@ -187,10 +196,13 @@ func New(cfg Config) (*Receiver, error) {
 	}
 	cfg.PreviouslyAccepted = nil
 	cfg.PreviouslyTerminated = nil
-	return &Receiver{
+	r := &Receiver{
 		cfg: cfg, serverKID: serverKID, routed: routed,
 		terminated: terminated, accepted: accepted, persisted: persisted,
-	}, nil
+		inFlight: make(map[string]struct{}),
+	}
+	r.settled.L = &r.mu
+	return r, nil
 }
 
 func defaultIfZero(value, fallback int64) int64 {
@@ -278,9 +290,9 @@ func validDeclaredLength(value string, maxBody int64) bool {
 	return err == nil && length <= maxBody
 }
 
-// enqueuedAt adds the enqueue duration to now, rounded up to whole seconds so
-// retention is never short, saturating instead of overflowing.
-func enqueuedAt(now int64, took time.Duration) int64 {
+// acceptedAt adds the time spent until acceptance to now, rounded up to whole
+// seconds so retention is never short, saturating instead of overflowing.
+func acceptedAt(now int64, took time.Duration) int64 {
 	if took <= 0 {
 		return now
 	}
@@ -307,9 +319,21 @@ func differenceExceeds(a, b, limit int64) bool {
 
 // Handle authenticates and processes a delivery, stopping at the first failure.
 func (r *Receiver) Handle(d Delivery) Result {
+	start := r.cfg.Clock() // before any waiting, for retention
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for {
+		if result := r.handle(d, start); result.Status != 0 {
+			return result
+		}
+		// Judged again from the start, on the state the other delivery left.
+		r.settled.Wait()
+	}
+}
 
+// handle runs one pass under r.mu. The zero Result asks the caller to wait for
+// an enqueue to end and to try again.
+func (r *Receiver) handle(d Delivery, start time.Time) Result {
 	snapshot := r.cfg.Keys.KeySet()
 	all := collectHeaders(d.Headers)
 	for _, name := range requiredHeaders { // R3.1: absence before duplication.
@@ -425,6 +449,9 @@ func (r *Receiver) Handle(d Delivery) Result {
 	if at, seen := r.accepted[id]; seen && !differenceExceeds(d.Now, at, r.cfg.DedupRetention) {
 		return Result{Status: 200, Body: []byte(`{"status":"duplicate"}`)}
 	}
+	if _, busy := r.inFlight[id]; busy {
+		return Result{}
+	}
 	message, code := wire.Parse(d.Body)
 	if code != "" {
 		return reject(code)
@@ -441,11 +468,14 @@ func (r *Receiver) Handle(d Delivery) Result {
 		// a message that this answer reports as unrouted.
 		return reject("subscription_not_routed")
 	}
-	start := r.cfg.Clock()
-	if err := r.cfg.Enqueue(queued); err != nil {
+	// Two envelopes must not bind one pending secret at the same time.
+	if deferred && r.binding {
+		return Result{}
+	}
+	if err := r.enqueue(queued, deferred); err != nil {
 		return reject("enqueue_failed")
 	}
-	now := enqueuedAt(d.Now, r.cfg.Clock().Sub(start))
+	now := acceptedAt(d.Now, r.cfg.Clock().Sub(start))
 
 	if differenceExceeds(now, r.sweptAt, sweepSeconds) || differenceExceeds(r.sweptAt, now, sweepSeconds) {
 		r.sweptAt = now
@@ -472,6 +502,24 @@ func (r *Receiver) Handle(d Delivery) Result {
 		Status: 200, Body: []byte(`{"status":"accepted"}`), Recorded: true,
 		Delivered: []json.RawMessage{message.Raw},
 	}
+}
+
+// enqueue releases r.mu around the application's callback, with the id
+// reserved. The deferred relock keeps a panic from leaving either behind.
+func (r *Receiver) enqueue(m Message, binding bool) error {
+	id := m.WebhookID
+	r.inFlight[id] = struct{}{}
+	r.binding = r.binding || binding
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.inFlight, id)
+		if binding {
+			r.binding = false
+		}
+		r.settled.Broadcast()
+	}()
+	return r.cfg.Enqueue(m)
 }
 
 // candidates returns the first registered secret, or every pending secret in

@@ -338,6 +338,27 @@ test("retention starts when the enqueue succeeds, not when the delivery arrives"
   assert.equal((await receiver.handle(signedRequest(GAP, WEBHOOK_ID, NOW + 1301))).recorded, true);
 });
 
+test("retention counts the wait for an in-flight enqueue of the same id", async () => {
+  let millis = 0;
+  let failFirst: (error: Error) => void = () => {};
+  const gate = new Promise<void>((_, reject) => { failFirst = reject; });
+  let calls = 0;
+  const receiver = new WebhookReceiver({
+    monotonicMs: () => millis,
+    secrets: [{ secret: SECRET, subscriptionId: SUBSCRIPTION_ID }],
+    routed: [SUBSCRIPTION_ID],
+    enqueue: async () => { if (++calls === 1) await gate; },
+  });
+  const first = receiver.handle(signedRequest(GAP));
+  const second = receiver.handle(signedRequest(GAP));
+  millis = 99_001; // Rounds up to 100 s.
+  failFirst(new Error("durable enqueue failed"));
+  assert.equal((await first).status, 503);
+  assert.equal((await second).recorded, true);
+  assert.equal((await receiver.handle(signedRequest(GAP, WEBHOOK_ID, NOW + 1300))).recorded, false);
+  assert.equal((await receiver.handle(signedRequest(GAP, WEBHOOK_ID, NOW + 1301))).recorded, true);
+});
+
 test("the core refuses limits weaker than the profile", () => {
   const build = (limits: Partial<WebhookReceiverConfig>) => () =>
     new WebhookReceiver({ secrets: [], enqueue: async () => {}, ...limits });
