@@ -126,8 +126,6 @@ status := commands.Run(ctx, os.Args[1:], commands.Options{Program: "my-tool admi
 os.Exit(status)
 ```
 
-`Options.Groups` limits the call to some of the groups `commands.Client`, `commands.Admin` and `commands.Server` (spec 07 section 3.1); empty means all, which is what `jack` offers. `commands.Names(groups...)` lists the names of the same choice. A command outside the choice is refused as unknown.
-
 Rust (Cargo feature `commands`):
 
 ```rust
@@ -136,14 +134,12 @@ let status = mcp_jack::commands::run(&args, "my-tool admin", &mut std::io::stdou
 std::process::ExitCode::from(status)
 ```
 
-To offer only some command groups, call `mcp_jack::commands::run_for(&[Group::Client], &args, ...)` instead; `names_for` lists the names of that choice, and an empty choice means all.
-
 TypeScript (`mcp-jack/commands`):
 
 ```ts
 import { runCommand } from "mcp-jack/commands";
 
-process.exitCode = await runCommand(process.argv.slice(2), { program: "my-tool admin", groups: ["client", "admin"], stdout: process.stdout, stderr: process.stderr });
+process.exitCode = await runCommand(process.argv.slice(2), { program: "my-tool admin", stdout: process.stdout, stderr: process.stderr });
 ```
 
 `commands.Names()`, `commands::names()` and `commandNames` list the command names, so a host can detect a collision with its own commands.
