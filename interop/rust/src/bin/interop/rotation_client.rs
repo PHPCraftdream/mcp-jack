@@ -407,7 +407,7 @@ fn run_refresh(
                     "revision": r.revision,
                 }))),
             },
-            Err(e) => StepResult::client_error(e.code),
+            Err(e) => StepResult::client_error(e.error().code.clone()),
         },
     };
     finish(&mut store, &flags.step, outcome)

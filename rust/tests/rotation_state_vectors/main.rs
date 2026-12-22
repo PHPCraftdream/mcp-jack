@@ -11,9 +11,10 @@ use mcp_jack::encoding::{decode_b64url, encode_b64url};
 use mcp_jack::error::JackError;
 use mcp_jack::rotation::{
     parse_record, selected_ordinal, Binding, Checkpoint, OwnedBinding, ResultCursor,
-    RotationController, RotationError, RotationRefreshResult, RotationResponse, RotationServerKey,
-    RotationServerProvider, RotationServerStore, RotationServerStoreOptions, RotationStoreOptions,
-    RotationTrustStore, GRACE_SECONDS, MAX_RESULT_BODY_BYTES,
+    RotationController, RotationError, RotationRefreshError, RotationRefreshResult,
+    RotationResponse, RotationServerKey, RotationServerProvider, RotationServerStore,
+    RotationServerStoreOptions, RotationStoreOptions, RotationTrustStore, GRACE_SECONDS,
+    MAX_RESULT_BODY_BYTES,
 };
 use mcp_jack::server::response_keys::{ResponseKeyAuthorization, ResponseKeyRequest, ResponseKeys};
 use serde::Deserialize;
@@ -482,7 +483,7 @@ fn cursor_of(cursor: &FixtureCursor) -> ResultCursor {
 fn drive_refresh(
     store: &mut RotationTrustStore<BoxClock>,
     case: &ClientCase,
-) -> Result<RotationRefreshResult, JackError> {
+) -> Result<RotationRefreshResult, RotationRefreshError> {
     let mut controller = RotationController::new(store).expect("controller");
     controller.accept_refresh(
         response_of(case),

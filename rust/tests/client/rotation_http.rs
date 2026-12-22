@@ -23,6 +23,7 @@ use mcp_jack::rotation::{
     RotationTrustStore, MAX_RESULT_BODY_BYTES,
 };
 use mcp_jack::signing::{request_signing_string, response_signing_string};
+use mcp_jack::JackError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -555,7 +556,10 @@ async fn assert_refresh_fails(action: ServerAction, want_code: &str) {
     RotationTrustStore::initialize_unused(&path, opts.clone(), || Ok(TS_U)).expect("initialize");
     let mut store = RotationTrustStore::open(&path, opts, || Ok(TS_U)).expect("open");
     let client = http_client(&endpoint);
-    let error = client.refresh(&mut store).expect_err("refresh must fail");
+    let error: JackError = client
+        .refresh(&mut store)
+        .expect_err("refresh must fail")
+        .into();
     assert_eq!(error.code, want_code);
     assert_eq!(error.http_status, 0);
     let requests = server.requests.load(Ordering::SeqCst);
@@ -684,7 +688,10 @@ async fn redirect_is_refused_and_never_followed() {
     RotationTrustStore::initialize_unused(&path, opts.clone(), || Ok(TS_U)).expect("initialize");
     let mut store = RotationTrustStore::open(&path, opts, || Ok(TS_U)).expect("open");
     let client = http_client(&endpoint);
-    let error = client.refresh(&mut store).expect_err("redirect refused");
+    let error: JackError = client
+        .refresh(&mut store)
+        .expect_err("redirect refused")
+        .into();
     assert_eq!(error.code, "rotation_redirect_refused");
     assert_eq!(error.http_status, 0);
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
@@ -733,9 +740,10 @@ async fn stalled_response_head_hits_the_absolute_deadline_without_retry() {
         Duration::from_secs(1),
     )
     .expect("bounded rotation http client");
-    let error = client
+    let error: JackError = client
         .refresh(&mut store)
-        .expect_err("stall must hit the absolute deadline");
+        .expect_err("stall must hit the absolute deadline")
+        .into();
     assert_eq!(error.code, "rotation_request_unavailable");
     assert_eq!(error.http_status, 0);
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
@@ -846,9 +854,10 @@ async fn failed_refresh_leaves_the_acked_state_unchanged() {
     let client = http_client(&endpoint);
     // Proof a page was AVAILABLE; the signed non-200 must still be refused.
     let _records = single_record(&endpoint);
-    let error = client
+    let error: JackError = client
         .refresh(&mut store)
-        .expect_err("signed non-200 refused");
+        .expect_err("signed non-200 refused")
+        .into();
     assert_eq!(error.code, "rotation_result_invalid");
     assert_eq!(error.http_status, 0);
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);

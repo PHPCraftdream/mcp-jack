@@ -498,9 +498,12 @@ and applies a final gate.
 `RotationRefreshResult` distinguishes declared `head` from ACKed `terminal` and
 reports complete/committed/revision. Empty or duplicate pages are no-ops and do
 not increment trust revision. A late final error can follow a confirmed durable
-ACK: an exception does not mean that trust stayed unchanged, and the SDK never
-rolls back that ACK. An uncertain CAS returns no ACK, retains the dirty/owner
-gates, and is not retried or automatically recovered.
+ACK: an error does not mean that trust stayed unchanged, and the SDK never
+rolls back that ACK. The error type, `RotationRefreshError`, tells the two apart:
+`Committed { error, result }` carries the committed revision and cursors (the
+response is still refused), `NotConfirmed(error)` means no ACK was confirmed. An
+uncertain CAS returns no ACK, retains the dirty/owner gates, and is not retried
+or automatically recovered. `?` into `JackError` drops the committed outcome.
 
 There is no automatic refresh, hidden key discovery, retry, or pagination.
 The caller explicitly requests any next page; the explicit HTTP sender is

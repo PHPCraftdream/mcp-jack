@@ -31,6 +31,7 @@ import { DurableNonceStore } from "../../../src/server/durable/store.js";
 import type { DurableStoreInternalOptions } from "../../../src/server/durable/store-internal.js";
 import { DurableNonceAdmission } from "../../../src/server/durable/admission.js";
 import { takeResultFinish } from "../../../src/server/durable/finish.js";
+import { finishAdmission } from "../../../src/index.js";
 import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
 const DEPLOYMENT = "durable-admission-test-deployment";
@@ -734,3 +735,90 @@ test("durable admission: a clock that throws after the commit fences and still h
   assert.throws(() => store.close());
   assert.equal(existsSync(path + ".owner"), false);
 });
+
+/** The direct-caller form of one signed request. */
+function directRequest(header: string, body: Uint8Array): VerifyRequest {
+  return { method: "POST", target: TARGET, authValues: [header], body };
+}
+
+/** close() succeeds and the reopened store still holds `live` reservations. */
+function assertClosesAndKeeps(store: DurableNonceStore, path: string, clock: () => number, live: number): void {
+  store.close();
+  const reopened = DurableNonceStore.open(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
+  assert.equal(reopened.state().counts.live, live, "committed reservation survived");
+  reopened.close();
+}
+
+test("durable admission: a direct verify caller finishes accepted results, idempotently", () => {
+  const path = directory();
+  const clock = scriptClock(100);
+  DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
+  const r = rig(clock, path);
+  const one = r.verifier.verify(directRequest(signOne(r.caller, 100).header, utf8(PING)));
+  const two = r.verifier.verify(directRequest(signOne(r.caller, 100).header, utf8(PING)));
+  assert.equal(one.accepted, true);
+  assert.equal(two.accepted, true);
+  finishAdmission(one);
+  finishAdmission(one);
+  assert.throws(() => r.store.close(), { code: "durability_unavailable" }, "a second finish releases nothing else");
+  finishAdmission(two);
+  assertClosesAndKeeps(r.store, path, clock, 2);
+});
+
+test("durable admission: a direct verify caller finishes a refusal made after the commit", () => {
+  const path = directory();
+  const clock = scriptClock(100);
+  DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
+  const r = rig(clock, path);
+  const body = utf8('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.nope"}}');
+  const header = signedHeader(r.caller, 100, encodeBase64URL(randomNonce()), body);
+  const res = r.verifier.verify(directRequest(header, body));
+  assert.equal(res.code, "operation_denied");
+  assert.equal(res.nonceRecorded, true);
+  assert.throws(() => r.store.close(), { code: "durability_unavailable" });
+  finishAdmission(res);
+  assertClosesAndKeeps(r.store, path, clock, 1);
+});
+
+test("durable admission: a direct verify caller finishes a stale post-commit refusal", () => {
+  const path = directory();
+  // init, open, verify, entry, intent, final, post-commit: 131 is stale.
+  const clock = scriptClock(100, 100, 100, 100, 100, 100, 131);
+  DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
+  const r = rig(clock, path);
+  const res = r.verifier.verify(directRequest(signOne(r.caller, 100).header, utf8(PING)));
+  assert.equal(res.code, "timestamp_out_of_window");
+  assert.equal(res.nonceRecorded, true);
+  assert.throws(() => r.store.close(), { code: "durability_unavailable" });
+  finishAdmission(res);
+  assertClosesAndKeeps(r.store, path, clock, 1);
+});
+
+for (const via of ["verify", "fetch handler"] as const) {
+  test(`durable admission: a throwing native tool releases the lease (${via})`, async () => {
+    const path = directory();
+    const clock = scriptClock(100);
+    DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
+    const store = DurableNonceStore.open(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
+    const caller = freshKey();
+    const boom = new Error("native tool failed");
+    const verifier = new Verifier({
+      aud: AUD,
+      state: registryWith({ kid: caller.kid, publicKey: encodeBase64URL(caller.pub), name: "svc" }),
+      native: { call: () => { throw boom; } },
+      now: clock,
+      durable: new DurableNonceAdmission({ store, now: clock }),
+    });
+    const body = utf8('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.whoami"}}');
+    const header = signedHeader(caller, 100, encodeBase64URL(randomNonce()), body);
+    const same = (error: unknown): boolean => error === boom;
+    if (via === "verify") {
+      assert.throws(() => verifier.verify(directRequest(header, body)), same);
+    } else {
+      const handle = jackFetchHandler({ verifier, serverKey: freshKey().priv }, async () => new Response(NEXT_JSON));
+      await assert.rejects(handle(new Request("http://localhost" + TARGET,
+        { method: "POST", headers: { "jack-auth": header }, body: Buffer.from(body) })), same);
+    }
+    assertClosesAndKeeps(store, path, clock, 1);
+  });
+}

@@ -393,7 +393,10 @@ export class Verifier {
     return this.serverKeys !== undefined;
   }
 
-  /** Runs the pipeline of spec 01 section 4 / spec 02 section 4; stops at the first failing step. */
+  /**
+   * Runs the pipeline of spec 01 section 4 / spec 02 section 4; stops at the first failing step.
+   * With `durable` set, call finishAdmission(result) once the answer is produced.
+   */
   verify(req: VerifyRequest): VerifyResult {
     const now = this.now();
     // Fail closed on a broken injected clock: NaN/undefined makes every
@@ -507,7 +510,18 @@ export class Verifier {
         forwardHeaders: [],
         rpcRefusal: undefined,
       };
-      const done = this.authorize(req, auth, outcome.finalNow, caller, b);
+      let done: ResultBuilder;
+      try {
+        done = this.authorize(req, auth, outcome.finalNow, caller, b);
+      } catch (error) {
+        // No result will carry the lease: release it here. The nonce stays committed.
+        try {
+          outcome.finish();
+        } catch {
+          /* the original error wins */
+        }
+        throw error;
+      }
       const res: VerifyResult = {
         accepted: done.accepted,
         kid: auth.kid,

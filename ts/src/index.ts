@@ -9,6 +9,7 @@ export * from "./user-key/key.js";
 export * from "./user-key/transfer.js";
 export * from "./server/audit.js";
 export * from "./server/durable/admission.js";
+export { finishAdmission } from "./server/durable/finish.js";
 export { DurableNonceStore } from "./server/durable/store.js";
 export type { DurableNonceAdmission as DurableNonceStoreRequest, DurableNonceReservation, DurableRecoverySnapshot,
   DurableStoreOptions, DocView as DurableDocView } from "./server/durable/store.js";
