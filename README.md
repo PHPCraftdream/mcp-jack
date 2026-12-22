@@ -153,7 +153,7 @@ The server can rotate its response-signing key without re-pinning clients. One `
 
 | # | Limitation |
 |---|---|
-| 1 | Recovery after an abnormal stop (kill, OOM, power loss) is a manual operator procedure: nonce and ring stores stay dirty/unknown and every entry point refuses to serve (fail closed) until it completes. All three SDKs ship `nonce-inspect` and `nonce-reconcile-terminal`; each works only with a store of its own SDK ([docs/operations.md](docs/operations.md)). |
+| 1 | Recovery after a process crash or kill (OOM included) is a manual operator procedure: nonce and ring stores stay dirty/unknown and every entry point refuses to serve (fail closed) until it completes. After a power loss or OS crash an older state can come back and open normally where the file system does not keep the latest writes; startup cannot detect it. All three SDKs ship `nonce-inspect` and `nonce-reconcile-terminal`; each works only with a store of its own SDK ([docs/operations.md](docs/operations.md)). |
 | 2 | One owner of the nonce/ring state per deployment; no cluster or HA mode. |
 | 3 | Legacy gateway profile refuses upstream event-stream answers with signed 501; modern-capable profiles support signed streams only with `Jack-Accept: s1` (see [operations](docs/operations.md)). |
 | 4 | Legacy CLI profile: bounded Streamable HTTP 2025-11-25 entered through stdio, one JSON-RPC object per POST, no sessions, no GET stream. |

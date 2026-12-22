@@ -17,13 +17,13 @@ use mcp_jack::auth_header::{format_response_auth, parse_request_auth, RequestAut
 use mcp_jack::client::rotation_http::RotationHttpClient;
 use mcp_jack::client::{InMemorySigner, Signer};
 use mcp_jack::encoding::{decode_b64url_fixed, encode_b64url, key_id};
+use mcp_jack::error::JackError;
 use mcp_jack::rotation::create_record;
 use mcp_jack::rotation::{
     Binding, Checkpoint, OwnedBinding, Record, ResultCursor, RotationStoreOptions,
     RotationTrustStore, MAX_RESULT_BODY_BYTES,
 };
 use mcp_jack::signing::{request_signing_string, response_signing_string};
-use mcp_jack::JackError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;

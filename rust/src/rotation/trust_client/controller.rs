@@ -36,7 +36,8 @@ pub enum RotationRefreshError {
     /// response. It is never rolled back.
     Committed {
         error: JackError,
-        result: RotationRefreshResult,
+        /// Boxed to keep the error small.
+        result: Box<RotationRefreshResult>,
     },
 }
 
@@ -300,7 +301,10 @@ impl<'a, C: FnMut() -> Result<u64, RotationError>> RotationController<'a, C> {
         result.revision = desired.revision;
         match self.final_gate(&desired, &owned.carrier) {
             Ok(()) => Ok(result),
-            Err(error) => Err(RotationRefreshError::Committed { error, result }),
+            Err(error) => Err(RotationRefreshError::Committed {
+                error,
+                result: Box::new(result),
+            }),
         }
     }
 }
