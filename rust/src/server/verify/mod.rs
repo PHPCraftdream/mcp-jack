@@ -27,6 +27,8 @@ use crate::server::webhook_key::TOOL_SERVER_WEBHOOK_KEY;
 use crate::signing::{request_signing_string, DEFAULT_WINDOW_SECONDS};
 
 mod body;
+#[cfg(feature = "commands")]
+pub(crate) use body::unacceptable_nesting;
 mod debug;
 mod pending;
 

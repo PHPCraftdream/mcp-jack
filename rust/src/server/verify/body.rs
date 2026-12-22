@@ -62,6 +62,11 @@ const MAX_BODY_DEPTH: usize = 128;
 /// bypasses serde_json's recursion limit and a lone surrogate would otherwise
 /// only fail where serde_json materializes a value).
 fn unacceptable_body(body: &[u8]) -> bool {
+    unacceptable_nesting(body, MAX_BODY_DEPTH)
+}
+
+/// The same rules with another nesting bound.
+pub(crate) fn unacceptable_nesting(body: &[u8], max_depth: usize) -> bool {
     // One frame per open container; Some(names) for an object.
     let mut stack: Vec<Option<HashSet<String>>> = Vec::new();
     let mut expect_key = false;
@@ -85,7 +90,7 @@ fn unacceptable_body(body: &[u8]) -> bool {
                 continue;
             }
             b'{' | b'[' => {
-                if stack.len() >= MAX_BODY_DEPTH {
+                if stack.len() >= max_depth {
                     return true;
                 }
                 let is_object = body[i] == b'{';

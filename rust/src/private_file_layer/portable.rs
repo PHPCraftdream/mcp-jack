@@ -61,10 +61,12 @@ fn child(parent: &Parent, name: &OsStr) -> PathBuf {
 }
 
 pub(crate) fn create_new(parent: &Parent, name: &OsStr) -> io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(child(parent, name))
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Store files, owner markers and temporaries stay with their user.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(child(parent, name))
 }
 
 fn check_file(

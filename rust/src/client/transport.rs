@@ -339,6 +339,22 @@ impl<T: Transport> SigningTransport<T> {
 
         self.verify_v1_response(resp, &signed.auth.sig)
     }
+    /// `round_trip_as` without the stream guard: the management commands verify
+    /// first and judge the content type afterwards (spec 07 section 6).
+    #[cfg(feature = "commands")]
+    pub(crate) fn round_trip_buffered(
+        &self,
+        signer: &dyn Signer,
+        pinned_ts: Option<i64>,
+        req: HttpRequest,
+    ) -> Result<HttpResponse, TransportError> {
+        let (wire_req, signed) = self.sign_wire_request(signer, pinned_ts, req)?;
+        let resp = self.transport.round_trip(wire_req)?;
+        if is_redirect_status(resp.status) {
+            return Err(redirect_refusal(resp.status));
+        }
+        self.verify_v1_response(resp, &signed.auth.sig)
+    }
     fn verify_v1_response(
         &self,
         resp: HttpResponse,

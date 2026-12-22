@@ -41,10 +41,10 @@ const MAX_KEY_TTL_SECONDS: i64 = 31_536_000;
 /// omitted during serialization when absent).
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StateDocument {
-    version: i64,
-    keys: Vec<RegistryEntry>,
-    invites: Vec<InviteRecord>,
+pub(crate) struct StateDocument {
+    pub(crate) version: i64,
+    pub(crate) keys: Vec<RegistryEntry>,
+    pub(crate) invites: Vec<InviteRecord>,
 }
 
 /// File-backed [`StateStore`]. On-disk format is

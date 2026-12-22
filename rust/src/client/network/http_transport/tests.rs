@@ -56,6 +56,7 @@ async fn stalled_dns_obeys_deadline_and_releases_socket() {
     options.ip_strategy = hickory_resolver::config::LookupIpStrategy::Ipv4Only;
     options.timeout = Duration::from_secs(10);
     let transport = HttpTransport {
+        refuse_event_stream: true,
         timeout: Duration::from_millis(200),
         roots: Arc::new(RootCertStore::empty()),
         dns: DnsSnapshot {
@@ -517,6 +518,7 @@ async fn private_dns_resolves_and_trusted_tls_round_trip_succeeds() {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(cert_der)).unwrap();
     let transport = HttpTransport {
+        refuse_event_stream: true,
         timeout: Duration::from_secs(3),
         roots: Arc::new(roots),
         dns: DnsSnapshot {
