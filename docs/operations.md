@@ -21,11 +21,11 @@ MCP client (stdio)
 - Known persistence caveat (owner-accepted limitation): filesystem operations — state writes and socket checks — are synchronous and not hard-bounded in time. Deploy on a healthy local filesystem.
 - The gateway rebuilds outbound headers from scratch. In all profiles it forwards only `Accept`, `Content-Type` and `MCP-Protocol-Version`; `modern` and `both` additionally forward `Jack-Accept`, `Mcp-Method`, `Mcp-Name` and syntactically valid `Mcp-Param-*` fields. It sets `X-Jack-Kid`, `X-Jack-Name` and `X-Jack-Admin` from the verified identity. `Jack-Auth` and arbitrary caller headers are never forwarded.
 - The bridge answers `tools/call` for `jack.*` tools locally with a generic JSON-RPC error (`-32602`); it does not point callers to a receiver. These calls are never signed or forwarded. Enrollment and administration use the dedicated `jack` commands, never the bridge. Callback receipt is separately available through `jack events receive`.
-- Only `jack.enroll` is permitted natively by default. `native_admin: true` additionally enables the user/invite admin tools. `jack.whoami`, user-key rotation, server-key rotation and unknown `jack.*` tools are never forwarded upstream.
+- Only `jack.enroll` is permitted natively by default. `native_admin: true` additionally enables the user/invite admin tools. `jack.whoami` and user-key rotation (`jack.key.rotate`) are served natively to every registered caller except the server's own keys, and a rotation to one of the server's keys is refused. Server-key rotation (`jack.server.key`, unless a rotation profile is configured) and unknown `jack.*` tools are refused. No `jack.*` tool is forwarded upstream.
 
 ## Files and permissions
 
-Every path argument and every path inside configuration must be an absolute, clean native path. Directories are never created implicitly.
+Every path argument and every path inside configuration must be an absolute, clean native path of at most 4096 bytes. Directories are never created implicitly. The management commands follow [../spec/07-commands.md](../spec/07-commands.md) section 4: the table below is the POSIX profile. On Windows they accept only drive paths with backslashes and no reserved device names, read only regular files that are not symbolic links or junctions, and neither check nor set permissions: restrict the directory yourself.
 
 | Rule | Detail |
 | --- | --- |
@@ -33,10 +33,10 @@ Every path argument and every path inside configuration must be an absolute, cle
 | Directory mode | Containing directory must be owner-owned with mode exactly `0700` |
 | Symlinks | Symlink files and symlink ancestors are rejected |
 | Ancestors | Must be root- or current-user-owned and not group/world-writable (a root-owned sticky directory is acceptable) |
-| Creation | `O_CREATE|O_EXCL` mode `0600`; never overwrites an existing file, pin, symlink or stale owner marker |
+| Creation | `O_CREATE|O_EXCL` mode `0600`, file and directory flushed; never overwrites an existing file, pin, symlink or stale owner marker |
 | Scope | Permission checks assume a trusted local operator account; they do not protect against root or another process with the same account |
 
-Configuration is strict JSON: version 1, unknown and duplicate fields rejected, maximum 16 KiB. Secrets appear only as file paths, never inline.
+Configuration is strict JSON: version 1, unknown and duplicate fields rejected, maximum 16 KiB. Secrets appear only as file paths, never inline. The configurations of the management commands are stricter: member names are exact, and a missing or `null` member, an integer with a fraction or exponent and an unpaired surrogate are refused.
 
 Key and document formats:
 
@@ -49,9 +49,9 @@ Key and document formats:
 
 | Capability | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| CLI binary (`jack`) | Qualified | Qualified (darwin/arm64: help, keygen, bootstrap, enroll, static legacy gateway, legacy bridge) | Fails closed on private-file operations (help works) |
-| Static legacy gateway + legacy bridge | Yes | Yes | No (private-file operations fail closed) |
-| Modern gateway profiles, bridge eras and events receiver | Implemented; platform qualification not stated | Implemented; platform qualification not stated | Private-file operations fail closed; bridge stdio unsupported |
+| CLI binary (`jack`) | Qualified | Qualified (darwin/arm64: help, keygen, bootstrap, enroll, static legacy gateway, legacy bridge) | Management commands run, tested in CI; permissions are the operator's responsibility |
+| Static legacy gateway + legacy bridge | Yes | Yes | No (fail closed) |
+| Modern gateway profiles, bridge eras and events receiver | Implemented; platform qualification not stated | Implemented; platform qualification not stated | No (fail closed) |
 | Durable nonce store (optional, in all three SDKs) | Qualified (strict private-file profile) | Supported, tested in CI; portable profile, privacy is the operator's responsibility (see "Durable nonce store across SDKs") | Supported, tested in CI; privacy is the operator's responsibility (see "Durable nonce store across SDKs") |
 | Rotation stores (server and client trust store; file backends) | Qualified (strict private-file profile) | Supported, tested in CI; portable profile, privacy is the operator's responsibility (see "Durable nonce store across SDKs") | Supported, tested in CI; privacy is the operator's responsibility (see "Durable nonce store across SDKs") |
 | Go/Rust/TypeScript SDKs | Tested | Tested | Tested (CI) |
@@ -111,10 +111,12 @@ Invite handling: `jack invite-create` reserves a private output file first; the 
 
 ## Admin operations
 
-Admin commands use a client config (`--config FILE`).
+Admin commands use a client config (`--config FILE`). A Go program can offer the same commands through `commands.Run` of the SDK. `jack help` prints the command set on stdout. Options are written only as `--name value`. A remote command sends exactly one request and never repeats it; with `era` `auto` it uses the legacy form, so set `modern` for a modern-only server.
 
 | Command | Description |
 | --- | --- |
+| `jack whoami` | Show the identity of the configured key |
+| `jack key-rotate` | Replace the configured key: the new seed is written to `--new-key-file` before the request; then point `key_file` at it and set `key_format` to `raw-seed` |
 | `jack user-create` | Create a user identity in the registry |
 | `jack user-list` | List registered users |
 | `jack user-get` | Show one user record |
@@ -125,13 +127,13 @@ Admin commands use a client config (`--config FILE`).
 | `jack invite-list-used` | List the invites used in the last 7 days, each with the key id (`used_by`) it enrolled |
 | `jack invite-revoke` | Revoke an outstanding invite |
 
-Admin tools are reachable only when the gateway runs with `"native_admin": true`; by default exactly `jack.enroll` is permitted natively. The response-signing identity is excluded as a native caller.
+Admin tools are reachable only when the gateway runs with `"native_admin": true`; by default only `jack.enroll`, `jack.whoami` and `jack.key.rotate` are permitted natively. The response-signing identity is excluded as a native caller. After an unknown outcome of `key-rotate`, run `whoami` with each of the two keys to see which one the server knows.
 
 ## Server-key rotation runbook
 
 ### Profile
 
-For rotation, the gateway config uses `server_rotation_file` in place of `server_seed_file` (exactly one signing profile). Rotation mode requires an initialized durable-nonces profile with the same immutable window, so the rotation `window` is also limited to 1 to 30 seconds and `jack server-key-init-unused` refuses a larger value (the ring window cannot be changed later); the ring and nonce stores must be distinct files and the ring file must differ from the registry state; the profile audience must equal the gateway audience.
+For rotation, the gateway config uses `server_rotation_file` in place of `server_seed_file` (exactly one signing profile). Rotation mode requires an initialized durable-nonces profile with the same immutable window, so a ring that the gateway serves needs a `window` of 1 to 30 seconds. The offline `server-key-*` commands accept 1 to 120, the gateway refuses to start with a larger one, and the ring window cannot be changed later; the ring and nonce stores must be distinct files and the ring file must differ from the registry state; the profile audience must equal the gateway audience.
 
 The rotation profile may include a `signers` array; entries are `{reference, kid, seed_file}`, where `seed_file` holds 32 raw seed bytes from `jack keygen server`. Distinct key IDs may share an opaque reference.
 
@@ -243,7 +245,7 @@ All three stores are optional, explicit opt-in and run on every platform: Linux 
 
 File flush on macOS: Go's `os.File.Sync` uses `F_FULLFSYNC` and falls back to `fsync` on `ENOTSUP` (for example an SMB mount); Rust's `File::sync_all` uses `F_FULLFSYNC` with no fallback, so such a volume fails closed; Node (libuv) tries `F_FULLFSYNC`, `F_BARRIERFSYNC`, then `fsync`, on Apple targets only (other portable Unix: plain `fsync`). CI runs the Go and Rust tests on Linux, Windows, macOS and FreeBSD; TypeScript is not run on FreeBSD, and no other Unix is run. UNVERIFIED: power-loss durability of the directory flush on macOS and FreeBSD (a passing test run does not establish it), and bbolt's `F_SETLK` lock scope on Solaris, illumos and AIX. Linux keeps its strict profile. Design: [design/portable-file-profile.md](design/portable-file-profile.md).
 
-The `jack` CLI, its bridge and its gateway are not supported on Windows and fail closed there. The repository ships the SDKs, so a client bridge for Windows is built by the consumer on the SDK.
+The `jack` gateway, bridge and events receiver are not supported on Windows and fail closed there; the management commands run. The repository ships the SDKs, so a client bridge for Windows is built by the consumer on the SDK.
 
 ### Rust server embedder notes
 
@@ -279,7 +281,7 @@ v0.1.0 ships NO operator command for serving release, tombstone disposition beyo
 What failure looks like:
 
 - After a crash, kill or power loss, the ring and nonce stores stay dirty or unknown, and every SDK entry point refuses to serve (fail closed).
-- `jack nonce-inspect --config FILE` reads and reports the store state but does not clear dirty/unsafe flags and does not allow startup.
+- `jack nonce-inspect --config FILE` reads and reports the store state but does not clear dirty/unsafe flags and does not allow startup. The `nonce-*` commands do not read the gateway configuration: their `--config` is a nonce store configuration with exactly these members, `{"version":1,"path":"/var/lib/jack/nonces.db","deployment_id":"...","window":30}`, matching the `durable_nonces` of the gateway.
 
 What NOT to do:
 
@@ -294,7 +296,7 @@ Procedure:
 3. Provision clean state: fresh store files and a fresh deployment/binding. `nonce-init-unused` and `server-key-init-unused` are only for never-used deployments/bindings; use them on the fresh state only.
 4. Handle client consequences (below).
 
-Tombstone reconcile: `jack nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID` is the one offline evidence action. Run it over an already closed dirty nonce store; it converts one exact receipt (a `NonceReceipt` from `nonce-inspect` evidence) into a terminal no-redelivery tombstone. `HASH` must be the exact current logical graph hash reported by `nonce-inspect`. Limits: it never loads signer material, sends HTTP, redelivers, clears dirty/unsafe, releases serving, or resets storage; success does not undo prior handler effects and is not permission to restart.
+Tombstone reconcile: `jack nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID` is the one offline evidence action. Run it over an already closed dirty nonce store; it converts one exact receipt (one element of `live` or `intents` of the `nonce-inspect` output, saved as its own private file with its `snake_case` members unchanged) into a terminal no-redelivery tombstone. `HASH` must be the exact current logical graph hash reported by `nonce-inspect`. Limits: it never loads signer material, sends HTTP, redelivers, clears dirty/unsafe, releases serving, or resets storage; success does not undo prior handler effects and is not permission to restart.
 
 Consequences for clients: a new ring needs a checkpoint clients already trust or a new out-of-band server-key pin. Rotation records cannot bridge a discarded ring. Static clients keep their old pin and will fail closed until the operator re-pins them out of band.
 

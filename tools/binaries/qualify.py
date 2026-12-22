@@ -111,7 +111,7 @@ def qualify(source, output, expected_sha, feature_sha):
             entry = inventory_entry(*binaries, system, arch, settings, "cross-compile-only-not-native-qualified")
             if [system, arch] == host:
                 help_result = run([str(binaries[0]), "help"], source)
-                if help_result.stdout or b"jack keygen" not in help_result.stderr:
+                if help_result.stderr or b"jack keygen" not in help_result.stdout:
                     raise ValueError("native help smoke failed")
                 entry["execution"] = "native-help-smoke-only-lifecycle-qualified-separately"
             entries.append(entry)

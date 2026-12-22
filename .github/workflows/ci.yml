@@ -93,7 +93,7 @@ jobs:
             freebsd-version
             pw useradd -n tester -m -s /bin/sh
             chown -R tester "$GITHUB_WORKSPACE"
-            su tester -c 'test "$(id -u)" != 0 && cd "$GITHUB_WORKSPACE" && go version && go test -count=1 . ./durable/... ./client/... ./server/... ./rotation/... ./webhook/... && cd rust && rustc --version && cargo test --locked --all-features'
+            su tester -c 'test "$(id -u)" != 0 && cd "$GITHUB_WORKSPACE" && go version && go test -count=1 . ./durable/... ./client/... ./server/... ./rotation/... ./webhook/... ./commands/... ./internal/cmdkit/... ./internal/strictjson/... && cd rust && rustc --version && cargo test --locked --all-features'
 
   go-race:
     name: go race
