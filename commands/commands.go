@@ -20,14 +20,19 @@ type Options struct {
 	// Program is the label of help and diagnostics: 1-64 printable ASCII
 	// characters without leading or trailing space. Empty means "jack".
 	Program string
+	// Groups are the offered command groups; empty means all. With an unknown
+	// group every call fails with the usage diagnostic.
+	Groups []Group
 	// Stdout receives the result line or the help text, Stderr the diagnostic.
 	Stdout, Stderr io.Writer
 }
 
-// Names returns the ordered command names, so a host can detect collisions.
-func Names() []string {
-	names := make([]string, len(table))
-	for i, c := range table {
+// Names returns the ordered command names of the groups, so a host can detect
+// collisions. No argument means all; an unknown group gives an empty result.
+func Names(groups ...Group) []string {
+	chosen, _ := choose(groups)
+	names := make([]string, len(chosen.commands))
+	for i, c := range chosen.commands {
 		names[i] = c.name
 	}
 	return names
@@ -42,10 +47,14 @@ func Run(ctx context.Context, args []string, options Options) int {
 		program = defaultProgram
 	}
 	var err error
-	if !validProgram(program) {
+	chosen, known := choose(options.Groups)
+	switch {
+	case !validProgram(program):
 		program, err = defaultProgram, failure.ErrUsage
-	} else {
-		err = run(ctx, args, program, options.Stdout)
+	case !known:
+		err = failure.ErrUsage
+	default:
+		err = run(ctx, chosen, args, program, options.Stdout)
 	}
 	if err == nil {
 		return 0
@@ -85,14 +94,14 @@ func diagnostic(err error) string {
 	return failure.ErrConfig.Error()
 }
 
-func run(ctx context.Context, args []string, program string, stdout io.Writer) error {
+func run(ctx context.Context, chosen choice, args []string, program string, stdout io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
-		return write(stdout, []byte(helpText(program)))
+		return write(stdout, []byte(chosen.help(program)))
 	}
-	in, ok := parse(args)
+	in, ok := chosen.parse(args)
 	if !ok {
 		return failure.ErrUsage
 	}

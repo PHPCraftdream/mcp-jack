@@ -126,6 +126,8 @@ status := commands.Run(ctx, os.Args[1:], commands.Options{Program: "my-tool admi
 os.Exit(status)
 ```
 
+`Options.Groups` limits the call to some of the groups `commands.Client`, `commands.Admin` and `commands.Server` (spec 07 section 3.1); empty means all, which is what `jack` offers. `commands.Names(groups...)` lists the names of the same choice. A command outside the choice is refused as unknown.
+
 Rust (Cargo feature `commands`):
 
 ```rust
