@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 )
 
 type ownedPipeAttempt struct {

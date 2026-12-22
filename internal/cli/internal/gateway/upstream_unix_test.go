@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
 	"io"
 	"net"
 	"net/http"
@@ -22,12 +23,11 @@ import (
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/keys"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
 
@@ -72,7 +72,7 @@ func gatewayCoverageSocket(t *testing.T, _ string) string {
 func gatewayCoverageConfig(t *testing.T, dir, socket, listen string) gatewayconfig.Config {
 	t.Helper()
 	statePath, invitePath := filepath.Join(dir, "state.json"), filepath.Join(dir, "invite")
-	if err := keys.Bootstrap(statePath, invitePath); err != nil {
+	if err := cmdtest.Bootstrap(statePath, invitePath); err != nil {
 		t.Fatal("could not create gateway state fixture")
 	}
 	return gatewayconfig.Config{

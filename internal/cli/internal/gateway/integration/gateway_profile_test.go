@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
 	"io"
 	"net"
 	"net/http"
@@ -21,7 +22,6 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gateway"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/keys"
 	"github.com/PHPCraftdream/mcp-jack/server"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
@@ -39,7 +39,7 @@ func TestGatewayModernProfileStartsWithoutStreamClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, invite := filepath.Join(dir, "state.json"), filepath.Join(dir, "invite")
-	if err := keys.Bootstrap(state, invite); err != nil {
+	if err := cmdtest.Bootstrap(state, invite); err != nil {
 		t.Fatal(err)
 	}
 	path := clitest.SaveJSON(t, dir, "gateway.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "server.seed", serverKey.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, Profile: "modern"})
@@ -88,7 +88,7 @@ func TestGatewayModernProfileSignsUpstreamEventStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, invite := filepath.Join(dir, "state.json"), filepath.Join(dir, "invite")
-	if err := keys.Bootstrap(state, invite); err != nil {
+	if err := cmdtest.Bootstrap(state, invite); err != nil {
 		t.Fatal(err)
 	}
 	issued, retained, err := userkey.IssueLocalPair()
@@ -172,7 +172,7 @@ func TestGatewayModernProfileRefusesUnoptedUpstreamEventStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, invite := filepath.Join(dir, "state.json"), filepath.Join(dir, "invite")
-	if err := keys.Bootstrap(state, invite); err != nil {
+	if err := cmdtest.Bootstrap(state, invite); err != nil {
 		t.Fatal(err)
 	}
 	issued, retained, err := userkey.IssueLocalPair()
