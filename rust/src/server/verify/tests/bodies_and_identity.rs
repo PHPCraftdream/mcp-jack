@@ -404,7 +404,10 @@ fn hidden_nesting_is_refused_before_and_after_authentication() {
             &nonce(100 + n),
         );
         let res = v.verify(&req);
-        assert_eq!((res.http_status, res.code), (401, codes::UNKNOWN_KEY));
+        assert_eq!(
+            (res.http_status, res.code.as_str()),
+            (401, codes::UNKNOWN_KEY)
+        );
     }
     for (n, body) in (0u64..).zip(&bodies[..3]) {
         let req = signed(
@@ -417,7 +420,10 @@ fn hidden_nesting_is_refused_before_and_after_authentication() {
             &nonce(110 + n),
         );
         let res = v.verify(&req);
-        assert_eq!((res.http_status, res.code), (400, codes::INVALID_REQUEST));
+        assert_eq!(
+            (res.http_status, res.code.as_str()),
+            (400, codes::INVALID_REQUEST)
+        );
     }
 }
 
