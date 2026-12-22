@@ -466,6 +466,8 @@ fn classification_refusal_for_tools_call_without_name() {
 /// The rules read the bodies the verifier accepts: a number outside `f64`, the
 /// deepest allowed nesting and the private member name of `serde_json` neither
 /// hide nor replace the `_meta` version, so a stripped header is still found.
+/// The private name as a first member never gets here: the verifier refuses it
+/// (`private_serde_json_name_is_refused_only_as_a_first_member`).
 #[test]
 fn every_accepted_body_keeps_its_meta_version() {
     const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#;
@@ -476,7 +478,7 @@ fn every_accepted_body_keeps_its_meta_version() {
         ("nesting", format!(r#"{{{META},"x":{deep}}}"#)),
         (
             "private name",
-            format!(r#"{{"$serde_json::private::RawValue":"{{}}",{META}}}"#),
+            format!(r#"{{{META},"$serde_json::private::RawValue":"{{}}"}}"#),
         ),
     ] {
         let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{params}}}"#);
