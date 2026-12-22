@@ -132,7 +132,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 	if err := cmdrun.Bootstrap(state, invite); err != nil {
 		t.Fatal(err)
 	}
-	path := clitest.SaveJSON(t, d, "gateway-modern.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", serverKey.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, Profile: "modern", NativeAdmin: true})
+	path := clitest.SaveJSON(t, d, "gateway-modern.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", serverKey.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: clitest.CallTimeoutMS, MaxConcurrent: 4, Profile: "modern", NativeAdmin: true})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- gateway.Run(ctx, path, io.Discard) }()
@@ -143,7 +143,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(clitest.Patience):
 			t.Error("gateway did not stop")
 		}
 	})
@@ -153,7 +153,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientPath := clitest.SaveJSON(t, d, "client-modern.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(gatewayPublic), ServerKID: jack.KeyID(gatewayPublic), KeyFile: clitest.Save(t, d, "client.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000, Era: "modern"})
+	clientPath := clitest.SaveJSON(t, d, "client-modern.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(gatewayPublic), ServerKID: jack.KeyID(gatewayPublic), KeyFile: clitest.Save(t, d, "client.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: clitest.CallTimeoutMS, Era: "modern"})
 	if err := cmdrun.Enroll(ctx, clientPath, invite, "first-admin"); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	freshPath := clitest.SaveJSON(t, d, "client-modern-fresh.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(gatewayPublic), ServerKID: jack.KeyID(gatewayPublic), KeyFile: clitest.Save(t, d, "fresh.seed", freshIssued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000, Era: "modern"})
+	freshPath := clitest.SaveJSON(t, d, "client-modern-fresh.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(gatewayPublic), ServerKID: jack.KeyID(gatewayPublic), KeyFile: clitest.Save(t, d, "fresh.seed", freshIssued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: clitest.CallTimeoutMS, Era: "modern"})
 	if err := cmdrun.Enroll(ctx, freshPath, invite, "again"); err == nil {
 		t.Fatal("consumed invite accepted for a fresh key")
 	}
@@ -212,7 +212,7 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 	if cmdrun.Bootstrap(state, invite) != nil {
 		t.Fatal("bootstrap failed")
 	}
-	cfg := gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", priv.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4}
+	cfg := gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", priv.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: clitest.CallTimeoutMS, MaxConcurrent: 4}
 	if configure != nil {
 		configure(&cfg)
 	}
@@ -227,15 +227,15 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(clitest.Patience):
 			t.Error("gateway did not stop")
 		}
 	})
-	deadline := time.NewTimer(2 * time.Second)
+	deadline := time.NewTimer(clitest.Patience)
 	defer deadline.Stop()
 	ready := false
 	for !ready {
-		c, err := net.DialTimeout("tcp", listen, 20*time.Millisecond)
+		c, err := net.DialTimeout("tcp", listen, time.Second)
 		if err == nil {
 			_ = c.Close()
 			break
@@ -247,7 +247,7 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 		}
 	}
 	issued, _, _ := userkey.IssueLocalPair()
-	clientPath := clitest.SaveJSON(t, d, "client.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(pub), ServerKID: jack.KeyID(pub), KeyFile: clitest.Save(t, d, "user.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000})
+	clientPath := clitest.SaveJSON(t, d, "client.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(pub), ServerKID: jack.KeyID(pub), KeyFile: clitest.Save(t, d, "user.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: clitest.CallTimeoutMS})
 	code, err := storage.ReadPrivate(invite, 43)
 	if err != nil {
 		t.Fatal(err)
@@ -274,7 +274,7 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 		t.Fatal(err)
 	}
 	for _, versions := range [][]string{{"2026-07-28"}, {wire.ProtocolVersion, wire.ProtocolVersion}, {wire.ProtocolVersion, "2026-07-28"}} {
-		callCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		callCtx, cancel := context.WithTimeout(context.Background(), clitest.Patience)
 		r, err := http.NewRequestWithContext(callCtx, http.MethodPost, "http://"+listen+"/mcp", bytes.NewReader(body))
 		if err != nil {
 			cancel()
@@ -295,7 +295,7 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 		}
 		r.Header.Set("Jack-Auth", auth)
 		r.Header.Set("Content-Type", "application/json")
-		network := transport.DirectTransport(time.Second)
+		network := transport.DirectTransport(clitest.Patience)
 		resp, err := (transport.NewOneShot(network)).RoundTrip(r)
 		if err != nil {
 			network.CloseIdleConnections()

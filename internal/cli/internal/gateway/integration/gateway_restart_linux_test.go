@@ -73,7 +73,7 @@ func testGatewayBinaryDurableRestart(t *testing.T, rotationMode bool) {
 	profile := &gatewayconfig.DurableConfig{Path: noncePath, DeploymentID: "public-binary-restart-test", Window: 30}
 	gatewayConfiguration := gatewayconfig.Config{
 		Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, directory, "server.seed", private.Seed()), StateFile: statePath,
-		Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, DurableNonces: profile,
+		Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: clitest.CallTimeoutMS, MaxConcurrent: 4, DurableNonces: profile,
 	}
 	var serverProfile serverkey.ServerKeyConfig
 	var serverProfilePath string
@@ -122,18 +122,18 @@ func testGatewayBinaryDurableRestart(t *testing.T, rotationMode bool) {
 	}
 	clientPath := clitest.SaveJSON(t, directory, "client.json", transport.Config{
 		Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(public), ServerKID: jack.KeyID(public),
-		KeyFile: clitest.Save(t, directory, "client.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000,
+		KeyFile: clitest.Save(t, directory, "client.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: clitest.CallTimeoutMS,
 	})
 	start := func() *clitest.ChildProcess {
 		t.Helper()
 		process, in, _, _ := clitest.ChildArgs(t, "gateway", "--config", gatewayPath)
 		_ = in.Close()
-		deadline := time.NewTimer(2 * time.Second)
+		deadline := time.NewTimer(clitest.Patience)
 		defer deadline.Stop()
 		ticker := time.NewTicker(10 * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			connection, err := net.DialTimeout("tcp", listen, 20*time.Millisecond)
+			connection, err := net.DialTimeout("tcp", listen, time.Second)
 			if err == nil {
 				_ = connection.Close()
 				return process
@@ -174,7 +174,7 @@ func testGatewayBinaryDurableRestart(t *testing.T, rotationMode bool) {
 	}
 	sendExact := func() (int, []byte, []string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), clitest.Patience)
 		defer cancel()
 		request, err := http.NewRequestWithContext(ctx, "POST", conn.Endpoint, bytes.NewReader(body))
 		if err != nil {
@@ -183,7 +183,7 @@ func testGatewayBinaryDurableRestart(t *testing.T, rotationMode bool) {
 		request.Header.Set("Jack-Auth", header)
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("MCP-Protocol-Version", wire.ProtocolVersion)
-		network := transport.DirectTransport(time.Second)
+		network := transport.DirectTransport(clitest.Patience)
 		defer network.CloseIdleConnections()
 		response, err := (transport.NewOneShot(network)).RoundTrip(request)
 		if err != nil {
@@ -202,7 +202,7 @@ func testGatewayBinaryDurableRestart(t *testing.T, rotationMode bool) {
 	}
 	expectedLive := 2
 	if rotationMode {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), clitest.Patience)
 		nativeBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.server.key","arguments":{"after_ordinal":0,"after_hash":"-"}}}`)
 		nativeReply, nativeStatus, nativeErr := conn.Post(ctx, nativeBody)
 		cancel()

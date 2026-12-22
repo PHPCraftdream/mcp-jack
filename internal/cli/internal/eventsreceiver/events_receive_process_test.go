@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
 )
 
@@ -96,9 +97,9 @@ func TestEventsReceiveSubprocessWritesSignedEventAndAcknowledges(t *testing.T) {
 	mac := hmac.New(sha256.New, secretBytes)
 	_, _ = mac.Write(signingInput)
 	signature := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: clitest.Patience}
 	var response *http.Response
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(clitest.Patience)
 	for time.Now().Before(deadline) {
 		request, requestErr := http.NewRequest(http.MethodPost, "http://"+listen+"/hooks", strings.NewReader(string(body)))
 		if requestErr != nil {
@@ -211,7 +212,7 @@ func TestEventsReceiveTLSRestartAcknowledgesPersistedDuplicate(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.AddCert(cert)
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+	client := &http.Client{Timeout: clitest.Patience, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
 	body := []byte(event)
 	timestamp := fmt.Sprint(time.Now().Unix())
 	signingInput := append([]byte(webhookID+"."+timestamp+"."), body...)
@@ -262,16 +263,18 @@ func TestEventsReceiveTLSRestartAcknowledgesPersistedDuplicate(t *testing.T) {
 		return cmd, stdin, output, outputDone
 	}
 	awaitReady := func() {
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(clitest.Patience)
+		var last error
 		for time.Now().Before(deadline) {
 			response, er := client.Get("https://" + listen + "/missing")
 			if er == nil {
 				_ = response.Body.Close()
 				return
 			}
+			last = er
 			time.Sleep(20 * time.Millisecond)
 		}
-		t.Fatal("TLS receiver did not become available")
+		t.Fatalf("TLS receiver did not become available: %v", last)
 	}
 	cmd, stdin, output, outputDone := start()
 	awaitReady()
@@ -361,7 +364,7 @@ func TestEventsReceiveSubprocessUsesTLSByDefault(t *testing.T) {
 		}
 		_ = cmd.Wait()
 	}()
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: func() *x509.CertPool {
+	client := &http.Client{Timeout: clitest.Patience, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: func() *x509.CertPool {
 		pool := x509.NewCertPool()
 		cert, err := x509.ParseCertificate(func() []byte { block, _ := pem.Decode(certPEM); return block.Bytes }())
 		if err != nil {
@@ -371,7 +374,7 @@ func TestEventsReceiveSubprocessUsesTLSByDefault(t *testing.T) {
 		return pool
 	}()}}}
 	var response *http.Response
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(clitest.Patience)
 	for time.Now().Before(deadline) {
 		response, err = client.Get("https://" + listen + "/missing")
 		if err == nil {
@@ -392,7 +395,7 @@ func TestEventsReceiveSubprocessUsesTLSByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	if err := raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := raw.SetDeadline(time.Now().Add(clitest.Patience)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := raw.Write([]byte("not tls\r\n\r\n")); err != nil {

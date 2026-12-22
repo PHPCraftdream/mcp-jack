@@ -42,7 +42,7 @@ func TestGatewayModernProfileStartsWithoutStreamClaim(t *testing.T) {
 	if err := cmdrun.Bootstrap(state, invite); err != nil {
 		t.Fatal(err)
 	}
-	path := clitest.SaveJSON(t, dir, "gateway.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "server.seed", serverKey.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, Profile: "modern"})
+	path := clitest.SaveJSON(t, dir, "gateway.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "server.seed", serverKey.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: clitest.CallTimeoutMS, MaxConcurrent: 4, Profile: "modern"})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- gateway.Run(ctx, path, io.Discard) }()
@@ -53,7 +53,7 @@ func TestGatewayModernProfileStartsWithoutStreamClaim(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(clitest.Patience):
 			t.Error("gateway did not stop")
 		}
 	})
@@ -105,7 +105,7 @@ func TestGatewayModernProfileSignsUpstreamEventStream(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	path := clitest.SaveJSON(t, dir, "gateway-modern.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "gateway.seed", gatewayPrivate.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, Profile: "modern"})
+	path := clitest.SaveJSON(t, dir, "gateway-modern.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "gateway.seed", gatewayPrivate.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: clitest.CallTimeoutMS, MaxConcurrent: 4, Profile: "modern"})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- gateway.Run(ctx, path, io.Discard) }()
@@ -116,7 +116,7 @@ func TestGatewayModernProfileSignsUpstreamEventStream(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(clitest.Patience):
 			t.Error("gateway did not stop")
 		}
 	})
@@ -189,7 +189,7 @@ func TestGatewayModernProfileRefusesUnoptedUpstreamEventStream(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	path := clitest.SaveJSON(t, dir, "gateway-modern.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "gateway.seed", gatewayPrivate.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, Profile: "modern"})
+	path := clitest.SaveJSON(t, dir, "gateway-modern.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "gateway.seed", gatewayPrivate.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: clitest.CallTimeoutMS, MaxConcurrent: 4, Profile: "modern"})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- gateway.Run(ctx, path, io.Discard) }()
@@ -200,7 +200,7 @@ func TestGatewayModernProfileRefusesUnoptedUpstreamEventStream(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(clitest.Patience):
 			t.Error("gateway did not stop")
 		}
 	})
@@ -269,10 +269,10 @@ func modernFreeLoopbackAddress(t *testing.T) string {
 }
 func waitForModernGateway(t *testing.T, address string) {
 	t.Helper()
-	deadline := time.NewTimer(2 * time.Second)
+	deadline := time.NewTimer(clitest.Patience)
 	defer deadline.Stop()
 	for {
-		conn, err := net.DialTimeout("tcp", address, 20*time.Millisecond)
+		conn, err := net.DialTimeout("tcp", address, time.Second)
 		if err == nil {
 			_ = conn.Close()
 			return

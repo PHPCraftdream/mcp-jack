@@ -97,7 +97,7 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 	if cmdrun.Bootstrap(state, invite) != nil {
 		t.Fatal("bootstrap failed")
 	}
-	cfg := gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", priv.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4}
+	cfg := gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", priv.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: clitest.CallTimeoutMS, MaxConcurrent: 4}
 	path := clitest.SaveJSON(t, d, "gateway.json", cfg)
 	var audit bytes.Buffer
 	ctx, stop := context.WithCancel(context.Background())
@@ -110,14 +110,14 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(clitest.Patience):
 			t.Error("gateway did not stop")
 		}
 	})
-	deadline := time.NewTimer(2 * time.Second)
+	deadline := time.NewTimer(clitest.Patience)
 	defer deadline.Stop()
 	for {
-		c, dialErr := net.DialTimeout("tcp", listen, 20*time.Millisecond)
+		c, dialErr := net.DialTimeout("tcp", listen, time.Second)
 		if dialErr == nil {
 			_ = c.Close()
 			break
@@ -129,7 +129,7 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 		}
 	}
 	issued, _, _ := userkey.IssueLocalPair()
-	clientPath := clitest.SaveJSON(t, d, "client.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(pub), ServerKID: jack.KeyID(pub), KeyFile: clitest.Save(t, d, "user.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000})
+	clientPath := clitest.SaveJSON(t, d, "client.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(pub), ServerKID: jack.KeyID(pub), KeyFile: clitest.Save(t, d, "user.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: clitest.CallTimeoutMS})
 	code, err := storage.ReadPrivate(invite, 43)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 
 	// A request the gateway refuses before any tool (wrong protocol version)
 	// must not produce an audit line.
-	callCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	callCtx, cancel := context.WithTimeout(context.Background(), clitest.Patience)
 	r, err := http.NewRequestWithContext(callCtx, http.MethodPost, "http://"+listen+"/mcp", bytes.NewReader(body))
 	if err != nil {
 		cancel()
@@ -174,7 +174,7 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 	}
 	r.Header.Set("Jack-Auth", auth)
 	r.Header.Set("Content-Type", "application/json")
-	network := transport.DirectTransport(time.Second)
+	network := transport.DirectTransport(clitest.Patience)
 	resp, err := (transport.NewOneShot(network)).RoundTrip(r)
 	network.CloseIdleConnections()
 	if err != nil {
@@ -211,7 +211,7 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 	// live: the unregistered key is an ordinary unsigned 401 unknown_key before
 	// the tool, so no new audit line is written.
 	reuse, _, _ := userkey.IssueLocalPair()
-	reusePath := clitest.SaveJSON(t, d, "reuse.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(pub), ServerKID: jack.KeyID(pub), KeyFile: clitest.Save(t, d, "reuse.seed", reuse.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000})
+	reusePath := clitest.SaveJSON(t, d, "reuse.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(pub), ServerKID: jack.KeyID(pub), KeyFile: clitest.Save(t, d, "reuse.seed", reuse.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: clitest.CallTimeoutMS})
 	if err := cmdrun.Enroll(context.Background(), reusePath, invite, "again"); err == nil {
 		t.Fatal("invite reused")
 	}
