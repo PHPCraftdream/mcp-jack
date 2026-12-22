@@ -200,3 +200,20 @@ fn receiver_builder_try_build_preserves_old_validation_error() {
     assert_eq!(error.code, INVALID_PARAMS);
     assert_eq!(error.message, "the body limit is above the profile maximum");
 }
+
+#[test]
+fn receiver_config_debug_hides_the_tool_result_and_the_secret() {
+    let config = crate::webhook::receiver::config::ReceiverConfig {
+        webhook_key_tool: Some(json!({"d": "private-marker"})),
+        secrets: vec![ReceiverSecret {
+            secret: secret(),
+            subscription_id: Some(SUBSCRIPTION_ID.into()),
+            callback_url: None,
+        }],
+        ..Default::default()
+    };
+    let text = format!("{config:?}");
+    assert!(text.contains("ToolResult"), "{text}");
+    assert!(!text.contains("private-marker"), "{text}");
+    assert!(text.contains("<redacted>"), "{text}");
+}

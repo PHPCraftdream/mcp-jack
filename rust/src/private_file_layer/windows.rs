@@ -43,6 +43,24 @@ pub(crate) fn normalized_path(path: &Path) -> bool {
         .eq(path.as_os_str().encode_wide())
 }
 
+/// Refuses the names Windows maps to another one: a trailing dot or space, a
+/// stream suffix, and the 8.3 short name of an existing file.
+pub(crate) fn own_file_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(OsStr::to_string_lossy) else {
+        return false;
+    };
+    if name.ends_with(['.', ' ']) || name.contains(':') {
+        return false;
+    }
+    // A file that does not exist yet, or a volume that cannot resolve names, has no alias to find.
+    let Ok(resolved) = fs::canonicalize(path) else {
+        return true;
+    };
+    resolved
+        .file_name()
+        .is_some_and(|own| own.to_string_lossy().to_lowercase() == name.to_lowercase())
+}
+
 pub(crate) fn directory(path: &Path, _kind: FileKind) -> io::Result<Parent> {
     if !normalized_path(path) {
         return Err(invalid_path());
@@ -168,4 +186,61 @@ pub(crate) fn replace(parent: &Parent, from: &OsStr, to: &OsStr) -> io::Result<(
 
 pub(crate) fn sync_parent(_parent: &Parent) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::durable_store::{DurableNonceStore, DurableStoreOptions};
+
+    fn sandbox() -> PathBuf {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).expect("entropy");
+        let directory = std::env::temp_dir().join(format!(
+            "jack-own-name-{}",
+            crate::encoding::encode_b64url(&random)
+        ));
+        fs::create_dir(&directory).expect("create test directory");
+        directory
+    }
+
+    /// The 8.3 name of `path`, or `None` when the volume does not create them.
+    fn short_name(path: &Path) -> Option<String> {
+        let output = std::process::Command::new("cmd")
+            .args(["/d", "/c", "for %I in (*.long-store) do @echo %~snxI"])
+            .current_dir(path.parent()?)
+            .output()
+            .ok()?;
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        name.contains('~').then_some(name)
+    }
+
+    #[test]
+    fn a_store_cannot_be_owned_twice_through_an_alias() {
+        let directory = sandbox();
+        let path = directory.join("nonces.long-store");
+        let options = DurableStoreOptions::new("own-name-test", 30);
+        DurableNonceStore::initialize_unused(&path, &options, || 100).expect("initialize");
+        let owner = DurableNonceStore::open(&path, &options, || 100).expect("first owner");
+
+        let mut aliases = vec![
+            "nonces.long-store.".to_owned(),
+            "nonces.long-store::$DATA".to_owned(),
+        ];
+        aliases.extend(short_name(&path));
+        for alias in aliases {
+            let alias = directory.join(alias);
+            assert!(!own_file_name(&alias), "{}", alias.display());
+            assert!(
+                DurableNonceStore::open(&alias, &options, || 100).is_err(),
+                "{} took a second owner",
+                alias.display()
+            );
+        }
+        // Another case is the same marker file, so it is not an alias.
+        assert!(own_file_name(&directory.join("NONCES.long-store")));
+        assert!(own_file_name(&directory.join("not-created-yet")));
+        owner.close().expect("close");
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
 }

@@ -66,7 +66,10 @@ impl FileOwner {
         let name = path.file_name().ok_or_else(unavailable)?.to_os_string();
         let mut canonical = parent_path.clone();
         canonical.push(&name);
-        if !private_file_layer::normalized_path(path) || canonical.as_os_str() != path.as_os_str() {
+        if !private_file_layer::normalized_path(path)
+            || canonical.as_os_str() != path.as_os_str()
+            || !private_file_layer::own_file_name(path)
+        {
             return Err(unavailable());
         }
         let parent = directory(&parent_path)?;

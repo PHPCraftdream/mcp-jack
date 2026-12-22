@@ -157,7 +157,10 @@ impl OwnerFile {
             .to_os_string();
         let mut canonical = parent_path.clone();
         canonical.push(&name);
-        if !private_file_layer::normalized_path(path) || canonical.as_os_str() != path.as_os_str() {
+        if !private_file_layer::normalized_path(path)
+            || canonical.as_os_str() != path.as_os_str()
+            || !private_file_layer::own_file_name(path)
+        {
             return Err(unavailable_store());
         }
         let parent = private_file_layer::directory(&parent_path, FileKind::Durable)
