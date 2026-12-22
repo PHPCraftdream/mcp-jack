@@ -11,6 +11,7 @@ use crate::signing::{request_signing_string, response_signing_string};
 use crate::user_key::ServerSigningKey;
 use std::sync::{Arc, Mutex};
 
+mod handshake;
 mod version_fallback;
 
 // keys.json seeds, the conformance fixture is the oracle.

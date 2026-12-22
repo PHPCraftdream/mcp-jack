@@ -347,7 +347,7 @@ struct Negotiated {
 /// Runs the legacy handshake: `initialize` with no `MCP-Protocol-Version`
 /// header, then `notifications/initialized` carrying the negotiated version and
 /// the session id. Nothing is cached here; the caller stores the result
-/// atomically after the notification was sent.
+/// atomically after the notification was accepted with a 2xx.
 fn handshake(
     client: &Client,
     signer: Option<&dyn Signer>,
@@ -378,7 +378,7 @@ fn handshake(
     if let Some(session) = &negotiated.session {
         headers.push(("Mcp-Session-Id".to_owned(), session.clone()));
     }
-    send_rpc(
+    let resp = send_rpc(
         client,
         signer,
         pinned_ts,
@@ -387,6 +387,12 @@ fn handshake(
         "{}",
         &headers,
     )?;
+    if !is_success(resp.status) {
+        return Err(handshake_error(format!(
+            "the notifications/initialized reply has HTTP status {}",
+            resp.status
+        )));
+    }
     Ok(negotiated)
 }
 
