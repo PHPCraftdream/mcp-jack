@@ -333,6 +333,7 @@ Found while fixing: a pending webhook secret never passed the Jack signature che
 | Id | Priority | Finding | Disposition |
 |---|---|---|---|
 | C1 | P1 | The events journal could hold an acknowledged record that the next start refused | Fixed: every written record loads; also covers invalid UTF-8 and maximal nesting |
+| P1 | P1 | After `-32022` the Auto client repeated a modern request instead of the handshake (Rust) | Fixed; the interop client keeps its own algorithm because the matrix contract pins values the SDK does not expose |
 | P2 | P1 | The write of `jack-end` had no time limit and an oversize event kept the slot until the handler returned (Go) | Fixed, with the opening header and a disconnect the handler ignores |
 | P3 | P1 | A late or failed SSE body was not cancelled or ended (TypeScript) | Fixed, in both adapters and after the stream started |
 | R1 | P1 | Publication did not require CI and scanner results for the exact commit | Fixed: a gate job fails closed |
@@ -347,6 +348,7 @@ Found while fixing: a pending webhook secret never passed the Jack signature che
 | A2 | P2 | Adapter internals were public at the TypeScript package root; Go public types exposed internal fields | Removed before the first release; the export list is pinned |
 | A3 | P3 | Gateway and server parsed `Jack-Accept` separately | One internal grammar |
 | A4 | P3 | An unreachable `initialize` check; one constant for two version rules | Fixed |
+| E3, E5 | P2 | A TLS configuration per exchange; the nonce pair built twice (Rust) | Fixed; a local-only `commands` feature was evaluated and not adopted (spec 07 section 3.1) |
 | A5 | P3 | A command without a handler was asserted by a cast (TypeScript) | Fixed: checked by types |
 | E4 | P3 | A verified response was copied twice (Go, TypeScript) | Fixed |
 | R3, R4 | P3 | Release documents lagged, nested dependency graphs were not scanned, the Go consumer did not use the built archive | Fixed |
