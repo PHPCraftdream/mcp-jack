@@ -539,7 +539,7 @@ func (c *Client) roundTrip(ctx context.Context, signer Signer, body []byte, head
 		return 0, nil, nil, &RedirectRefusedError{Status: resp.StatusCode}
 	}
 
-	raw, err := readCapped(resp.Body, maxBodyBytes)
+	raw, err := readVerified(resp.Body)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("jack client: reading response body: %w", err)
 	}
