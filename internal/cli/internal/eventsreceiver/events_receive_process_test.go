@@ -386,11 +386,28 @@ func TestEventsReceiveSubprocessUsesTLSByDefault(t *testing.T) {
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("TLS unknown route status=%d, want 404", response.StatusCode)
 	}
+	// Not TLS at all. The server logs before it closes, so EOF means logged.
+	raw, err := net.Dial("tcp", listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Write([]byte("not tls\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, raw)
 	if err := stdin.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("TLS receiver subprocess failed: %v; stderr: %s", err, stderr.String())
+	}
+	// The documented exception to fixed stderr text (docs/operations.md).
+	if !strings.Contains(stderr.String(), "http: TLS handshake error from 127.0.0.1:") {
+		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
 

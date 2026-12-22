@@ -27,6 +27,12 @@ Authenticated ordinary MCP requests pass through unchanged. The application auth
 
 User-key rotation, server response-key rotation (`spec/candidate/server-key-rotation.md`), and the optional durable nonce profile are implemented. An authenticated session channel is future v0.2 direction.
 
+### Authorization boundaries
+
+1. `admin` protects only the built-in `jack.admin.*` operations. It does not protect application tools: every other method and tool, `tools/list` included, is forwarded for every authenticated key. A tool that is not for everyone must check the verified identity itself and refuse. Behind `jack gateway` the upstream reads that identity from `X-Jack-Kid`, `X-Jack-Name` and `X-Jack-Admin`.
+2. `Mcp-Param-*` headers (modern profile) prove nothing about rights or ownership of data. Request headers are not signed, and Jack forwards these without comparing them with the arguments. Decide access from the verified identity and the signed body.
+3. The server profile `both` still accepts legacy-era requests, and no mirror-header rule runs on them. Choose `modern` when every request must pass those rules ([spec 04](spec/04-modern-profile.md#3-profile-selection-and-the-era-decision)).
+
 ## Why
 
 MCP has a good "tool plus description" model, but the practice around it is weak for privileged operations:
@@ -56,26 +62,35 @@ The three SDKs contain the same 20 commands (keys, bootstrap, enroll, `whoami`, 
 
 The full flow needs a gateway and bridge, which do not run on Windows; the management commands do. On Linux and macOS, files must be owner-owned with mode 0600 inside mode 0700 directories; on Windows the operator restricts the directory. The upstream application must listen only on the configured Unix socket.
 
+The first user enrolled with the bootstrap invite is an administrator. Keep that key for administration and give the MCP client a separate ordinary user: whoever can start the bridge can use every tool its key can reach.
+
 ```sh
 # Provision the directories first; the CLI never creates them.
-# 1. Generate the server response-signing key and the admin user key.
+# 1. Generate the server response-signing key and the administrator key.
 jack keygen server --secret /etc/jack/server.seed --public /etc/jack/server.public.json
-jack keygen user   --secret /etc/jack/admin-user.seed --public /etc/jack/admin-user.public.json
+jack keygen user --secret /etc/jack/admin.seed --public /etc/jack/admin.public.json
 
-# 2. Bootstrap: create the state file and the first admin invite.
+# 2. Bootstrap: create the state file and the first administrator invite (valid 900 seconds).
 jack bootstrap --state /var/lib/jack/state.json --invite-file /etc/jack/invite.first
 
-# 3. Run the gateway in front of the upstream app's Unix socket.
+# 3. Run the gateway in front of the upstream app's Unix socket. It stays in the foreground.
 jack gateway --config /etc/jack/gateway.json
 
-# 4. Enroll the admin user against the running gateway (talks to the endpoint in client.json).
-jack enroll --config /etc/jack/client.json --invite-file /etc/jack/invite.first --name root
+# 4. In another terminal, enroll the administrator against the running gateway.
+jack enroll --config /etc/jack/admin.json --invite-file /etc/jack/invite.first --name root
 
-# 5. Bridge: the local stdio entry an MCP client spawns.
+# 5. Create the everyday key and register it as an ordinary (non-admin) user.
+jack keygen user --secret /etc/jack/agent.seed --public /etc/jack/agent.public.json
+jack user-create --config /etc/jack/admin.json --public /etc/jack/agent.public.json --name agent --admin false
+
+# 6. Check that the new key is known and is not an administrator.
+jack whoami --config /etc/jack/bridge.json
+
+# 7. Bridge: the local stdio entry an MCP client spawns.
 jack bridge --config /etc/jack/bridge.json
 ```
 
-Client config used by `jack enroll` and `jack bridge` (`bridge.json` points at the gateway instead of the upstream). `server_public_key` and `server_kid` are provisioned out of band from the keygen public file (`/etc/jack/server.public.json`):
+Client config of the ordinary user (`/etc/jack/bridge.json`). `server_public_key` and `server_kid` are provisioned out of band from the keygen public file (`/etc/jack/server.public.json`):
 
 ```json
 {
@@ -84,13 +99,15 @@ Client config used by `jack enroll` and `jack bridge` (`bridge.json` points at t
   "aud": "jack-gateway",
   "server_public_key": "<base64url server public key>",
   "server_kid": "<server key id>",
-  "key_file": "/etc/jack/admin-user.seed",
+  "key_file": "/etc/jack/agent.seed",
   "key_format": "raw-seed",
   "call_timeout_ms": 10000
 }
 ```
 
-Gateway config (`/etc/jack/gateway.json`; the optional `durable_nonces` profile selects the durable nonce store — omit it for the volatile in-memory store):
+The administrator's config (`/etc/jack/admin.json`) is the same except `"key_file": "/etc/jack/admin.seed"`. Outside a trial, keep `admin.seed` where the account that runs the MCP client cannot read it (another OS account or another machine), and generate `agent.seed` where the bridge runs: `user-create` needs only its public file.
+
+Gateway config (`/etc/jack/gateway.json`). `native_admin` lets an administrator run `user-create` through the gateway. This example uses the volatile in-memory nonce store; the optional `durable_nonces` profile needs a store created first with `jack nonce-init-unused` ([operations](docs/operations.md#nonce-store-configuration)):
 
 ```json
 {
@@ -103,11 +120,7 @@ Gateway config (`/etc/jack/gateway.json`; the optional `durable_nonces` profile 
   "upstream_url": "http://upstream/mcp",
   "call_timeout_ms": 10000,
   "max_concurrent": 8,
-  "durable_nonces": {
-    "path": "/var/lib/jack/nonces.bolt",
-    "deployment_id": "<deployment id>",
-    "window": 30
-  }
+  "native_admin": true
 }
 ```
 

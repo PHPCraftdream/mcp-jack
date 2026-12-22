@@ -304,7 +304,7 @@ Jack MUST NOT accept `Mcp-Name` on a method without a source field: there is no 
 
 `S7` — `Mcp-Param-*` (modern era).
 
-- Every `Mcp-Param-*` header is forwarded unchanged: name, value bytes, order and repetition preserved.
+- Every `Mcp-Param-*` header is forwarded unchanged: name, value bytes, order and repetition preserved, as far as the HTTP stack exposes them (section 5.0).
 - Jack MUST NOT decode these values and MUST NOT compare them with `params.arguments`, because it does not know tool schemas.
 - The wrapped handler validates them against the tool's `inputSchema` and answers `-32020` itself; its refusal is signed like any response and the nonce is already consumed.
 - A missing `Mcp-Param-*` for an annotated argument present in the body is therefore the handler's `-32020`, not Jack's.
@@ -320,6 +320,7 @@ Jack MUST NOT accept `Mcp-Name` on a method without a source field: there is no 
 
 - The handler receives the exact verified body bytes, the original method and target, and the original header list in original order minus the `S8` removals.
 - Nothing else is added, removed or rewritten; header names keep their received casing.
+- "Original" means what the adapter received from its HTTP stack; section 5.0 states what each one keeps.
 
 `S10` — refusal shape.
 
@@ -339,6 +340,19 @@ Jack MUST NOT accept `Mcp-Name` on a method without a source field: there is no 
 - `S1` and `S8` apply to a notification in the modern era like to any other request.
 
 `S12` — client-sent response objects: no mirror obligation; forwarded after `S1` and `S8`.
+
+### 5.0 What the HTTP adapters preserve
+
+`S1`, `S7` and `S9` are written over the received list of header instances, and the classification functions of the three SDKs apply them to that list exactly. Most HTTP stacks do not keep that list. An adapter guarantees only the following.
+
+| Adapter | Repeated instances of one name | Order among them | Order across different names | Name casing |
+|---|---|---|---|---|
+| Go `net/http` middleware | kept | received | not preserved (the handler gets a map) | canonical (`Mcp-Param-Region`) |
+| Rust `http` / tower layer | kept | received | not preserved (`HeaderMap`) | lowercase |
+| TypeScript `serveNode`, read with `jackHeaders(req)` | kept | received | received | received |
+| TypeScript bare Fetch `Request` | merged into one value joined with `, ` | received, inside that value | not preserved (sorted by name) | lowercase |
+
+So a handler on any stack may rely on each `Mcp-Param-*` name and its values, and never on the order of different names or on casing. On a bare Fetch `Request`, two instances of one `Mcp-Param-*` cannot be told from one value containing a comma. There `S1` still reports a repeated `MCP-Protocol-Version` or `Mcp-Method` (their valid values hold no comma, so the adapter splits them), but a repeated `Mcp-Name` is one joined value: it is refused as `name_header_mismatch`, not `header_repeated`, unless the body value equals the joined text. Deployments that need the exact instances use an adapter that keeps them. A proxy in front of the server may merge or reorder headers before any adapter sees them.
 
 ### 5.1 Reason table
 

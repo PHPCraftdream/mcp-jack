@@ -22,6 +22,7 @@ MCP client (stdio)
 - The gateway rebuilds outbound headers from scratch. In all profiles it forwards only `Accept`, `Content-Type` and `MCP-Protocol-Version`; `modern` and `both` additionally forward `Jack-Accept`, `Mcp-Method`, `Mcp-Name` and syntactically valid `Mcp-Param-*` fields. It sets `X-Jack-Kid`, `X-Jack-Name` and `X-Jack-Admin` from the verified identity. `Jack-Auth` and arbitrary caller headers are never forwarded.
 - The bridge answers `tools/call` for `jack.*` tools locally with a generic JSON-RPC error (`-32602`); it does not point callers to a receiver. These calls are never signed or forwarded. Enrollment and administration use the [management commands](#management-commands), never the bridge. Callback receipt is separately available through `jack events receive`.
 - Only `jack.enroll` is permitted natively by default. `native_admin: true` additionally enables the user/invite admin tools. `jack.whoami` and user-key rotation (`jack.key.rotate`) are served natively to every registered caller except the server's own keys, and a rotation to one of the server's keys is refused. Server-key rotation (`jack.server.key`, unless a rotation profile is configured) and unknown `jack.*` tools are refused. No `jack.*` tool is forwarded upstream.
+- The gateway does not authorize application traffic: `admin` gates only `jack.admin.*`, and every other call of every registered key reaches the upstream, which must decide from `X-Jack-*` itself. `Mcp-Param-*` values are unsigned, unchecked against the arguments and must not decide access. Profile `both` still accepts legacy-era requests, without any mirror-header check.
 
 ## Files and permissions
 
@@ -36,7 +37,7 @@ Every path argument and every path inside configuration must be an absolute, cle
 | Creation | `O_CREATE|O_EXCL` mode `0600`, file and directory flushed; never overwrites an existing file, pin, symlink or stale owner marker |
 | Scope | Permission checks assume a trusted local operator account; they do not protect against root or another process with the same account |
 
-Configuration is strict JSON: version 1, unknown and duplicate fields rejected, maximum 16 KiB. Secrets appear only as file paths, never inline. The configurations of the management commands are stricter: member names are exact, and a missing or `null` member, an integer with a fraction or exponent and an unpaired surrogate are refused.
+Configuration is strict JSON: version 1, unknown and duplicate fields rejected, maximum 16 KiB. Keys, seeds and invite codes are given as file paths, never inline. The one inline secret is `subscriptions[].secret` in the `jack events receive` config, so that file is a secret itself: the receiver reads it only under the rules of the table above. The configurations of the management commands are stricter: member names are exact, and a missing or `null` member, an integer with a fraction or exponent and an unpaired surrogate are refused.
 
 Key and document formats:
 
@@ -106,6 +107,8 @@ Client config (`/etc/jack/client.json`, written by the operator; `jack enroll` o
 Invite handling: `jack invite-create` reserves a private output file first; the invite code is written only after a verified reply. A failed or unknown operation leaves the reservation file in place; it is not reset or retried automatically.
 
 `jack enroll` never sends the invite code; it sends a proof made with a key derived from it. If the command fails without a verified answer, the key may or may not be enrolled: run `jack invite-list-used` as an administrator and compare `used_by` with the key id of the new user before issuing another invite.
+
+The user enrolled with the bootstrap invite is an administrator. Do not give its key to `jack bridge`: register a separate non-admin user for everyday use, as in the [quickstart](../README.md#quickstart-go-cli).
 
 `jack bootstrap` accepts only a completely absent state destination and there is no reset path. To start over, provision fresh state files (see Crash recovery).
 
@@ -395,8 +398,11 @@ Consequences for clients: a new ring needs a checkpoint clients already trust or
 
 - The CLI gateway writes best-effort JSON-lines audit events to process stderr for audited native calls that reach the tool; pre-tool refusals emit no event. `Record`/write errors are ignored, so these events are not complete or durable proof; capture stderr for retention.
 - Plan a second administrator key: if the only administrator key expires there is no in-band recovery, and a crash can leave a stale `<state>.owner` marker that blocks the gateway until it is removed by hand (see the crash recovery runbook).
-- Stderr diagnostics are fixed secret-free strings; no command prints a seed, invite code, or supplied path/URL.
-- Bridge stdout carries only verified protocol frames.
+- Failure diagnostics of `jack` on stderr are fixed strings, and no command prints a seed, invite code, or supplied path/URL. Stderr also carries other output:
+  1. `gateway`: the audit JSON lines above. They name the tool, outcome, key id, user name and target, which include values a caller chose, such as a new user's name.
+  2. `bridge`: `jack: stream was aborted` when it drops one stream and keeps running.
+  3. `events receive`: messages of Go's standard `net/http` server logger, which it does not replace, for example `http: TLS handshake error from <address>: ...`. Their text is not fixed and contains peer addresses. The gateway discards these.
+- Bridge stdout carries verified protocol frames and, as the only exception, the bridge's own unsigned JSON-RPC error (`-32602`) for a `tools/call` it refuses locally: a `jack.*` tool, or an unreadable `params.name`.
 
 Observable gateway behaviors for dashboards:
 
