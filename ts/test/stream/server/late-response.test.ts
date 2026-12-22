@@ -8,9 +8,11 @@ import { createServer, request as httpRequest } from "node:http";
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
+import { encodeBase64URL } from "../../../src/core/encoding.js";
 import { serveNode } from "../../../src/server/http/node.js";
-import { jackStream } from "../../../src/server/http/stream.js";
-import { authOf, newStreamServer, signedPost, sseResponse } from "../support/stream-harness.js";
+import { jackStream, resolveStreamOptions, startSignedStream, StreamAdmission } from "../../../src/server/http/stream.js";
+import { fixtureNow, seedSignerByName } from "../../support/client-harness.js";
+import { authOf, newStreamServer, parseFrames, readAll, signedPost, sseResponse } from "../support/stream-harness.js";
 import type { StreamHarness } from "../support/stream-harness.js";
 
 const noop = (): void => {};
@@ -63,6 +65,53 @@ test("stream server: the fetch adapter takes nothing for a response that comes a
   assert.equal(response.body, null, "no stream is built");
   assert.ok(!authOf(response), "no key signs an answer nobody reads");
   await assertSlotFree(harness);
+});
+
+test("stream server: a fetch abort ends a started stream nobody cancels, and frees the slot", { timeout: 30_000 }, async () => {
+  const harness = newStreamServer({ streams: { maxConcurrentStreams: 1 } });
+  const client = new AbortController();
+  const cancelled = deferred();
+  harness.setNext(async () => sseResponse(['data: {"jsonrpc":"2.0","method":"notifications/events/active"}\n\n'],
+    { stayOpen: true, onCancel: cancelled.resolve }));
+  const signed = signedPost({ jackAccept: "s1" });
+  const request = new Request(signed.request.url, {
+    method: "POST", headers: signed.request.headers, body: signed.body, signal: client.signal,
+  });
+  const response = await harness.handler(request);
+  assert.equal(response.status, 200);
+  client.abort();
+  assert.ok(request.signal.aborted);
+  await assertSlotFree(harness);
+  await cancelled.promise;
+  assert.ok(parseFrames(await readAll(response)).every((frame) => frame.kind !== "jack-end"), "no end frame for a gone client");
+});
+
+test("stream server: the slot and the key lease of an aborted stream are released once", { timeout: 30_000 }, async () => {
+  const abort = new AbortController();
+  const admission = new StreamAdmission(1);
+  let released = 0;
+  const response = startSignedStream({
+    options: resolveStreamOptions(undefined),
+    admission,
+    identity: "alice",
+    sid: encodeBase64URL(new Uint8Array(16)),
+    rpcId: "1",
+    abort,
+    handlerResponse: new Response(new ReadableStream<Uint8Array>(), SSE),
+    body: new Uint8Array(0),
+    clock: () => fixtureNow,
+    requestSig: encodeBase64URL(new Uint8Array(64)),
+    tool: "",
+    openKey: () => ({ key: seedSignerByName("svc"), openerTs: fixtureNow, release: () => { released += 1; } }),
+    refuseLimit: () => new Response(null, { status: 429 }),
+    refuseRotation: () => new Response(null, { status: 503 }),
+  });
+  abort.abort();
+  assert.equal(released, 1);
+  assert.ok(admission.acquire("alice") !== undefined, "the slot is free");
+  assert.equal((await readAll(response)).length, 0, "not a byte follows the abort");
+  await response.body?.cancel();
+  assert.equal(released, 1);
 });
 
 test("stream server: the node adapter cancels a silent body returned after the disconnect", { timeout: 30_000 }, async () => {
