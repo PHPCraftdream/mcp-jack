@@ -12,6 +12,8 @@ The crate's current minimum supported Rust version is **1.88**. This is required
 
 `mcp_jack::commands::run(args, program, stdout, stderr)` runs the management commands of [spec 07](../spec/07-commands.md) for a host program and returns the exit status; `mcp_jack::commands::names()` lists them. The call is synchronous, may be made from inside a Tokio runtime thread, and never exits the process or reads standard input or the environment. The feature includes `client-http`.
 
+A host that is only one side offers only that side: `run_for(&[Group::Client], args, program, stdout, stderr)` and `names_for(&[Group::Client])` take any of `Group::Client`, `Group::Admin` and `Group::Server` (spec 07 section 3.1), and an empty choice means all. A command or `keygen` role outside the choice is refused as a usage error before any file or network access and is not in the help. The choice limits the program, not the key: the server decides what a key may do.
+
 ## Server signing keys
 
 `mcp_jack::user_key::ServerSigningKey` is the SDK-owned, non-`Clone`, non-serializable Ed25519 signing key for static responses, signed streams and webhooks. Use `from_seed(&[u8])` for an explicitly supplied 32-byte Ed25519 seed or `generate()` for OS entropy; it is not a loader for `server.seed`. `public_key()` returns the raw 32-byte public key, `kid()` the key id, and `sign()` the deterministic RFC 8032 signature bytes. Debug output is redacted; secret storage follows the existing best-effort zeroization policy, not a secure-erasure guarantee.

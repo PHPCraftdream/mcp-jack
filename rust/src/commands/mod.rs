@@ -12,6 +12,7 @@ mod tests;
 
 use std::io::Write;
 
+pub use grammar::Group;
 use grammar::Invocation;
 use output::Fail;
 
@@ -19,6 +20,21 @@ use output::Fail;
 /// collision with its own commands.
 pub fn names() -> &'static [&'static str] {
     &grammar::NAMES
+}
+
+/// The command names of a choice of groups, in the order of [`names`]. An empty
+/// choice means all groups.
+///
+/// ```
+/// use mcp_jack::commands::{names_for, Group};
+///
+/// assert_eq!(
+///     names_for(&[Group::Client]),
+///     ["keygen", "enroll", "whoami", "key-rotate"]
+/// );
+/// ```
+pub fn names_for(groups: &[Group]) -> Vec<&'static str> {
+    grammar::names_for(groups)
 }
 
 /// Runs one management command and returns its exit status, `0` or `1`.
@@ -35,9 +51,34 @@ pub fn names() -> &'static [&'static str] {
 /// assert!(out.starts_with(b"jack keygen"));
 /// ```
 pub fn run(args: &[String], program: &str, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    run_for(&[], args, program, stdout, stderr)
+}
+
+/// [`run`] for a host that offers only some groups of commands (spec 07 section
+/// 3.1); an empty choice means all of them. A command or `keygen` role outside
+/// the choice is refused as `usage` before any file or network access, and the
+/// help does not show it. The choice limits the program, not the key: the server
+/// decides what a key may do.
+///
+/// ```
+/// use mcp_jack::commands::{run_for, Group};
+///
+/// let (mut out, mut err) = (Vec::new(), Vec::new());
+/// let args = ["help".to_owned()];
+/// let status = run_for(&[Group::Admin], &args, "jack", &mut out, &mut err);
+/// assert_eq!(status, 0);
+/// assert!(out.starts_with(b"jack user-list"));
+/// ```
+pub fn run_for(
+    groups: &[Group],
+    args: &[String],
+    program: &str,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
     let (label, result) = match program {
-        "" => ("jack", dispatch(args, "jack", stdout)),
-        label if valid_label(label) => (label, dispatch(args, label, stdout)),
+        "" => ("jack", dispatch(groups, args, "jack", stdout)),
+        label if valid_label(label) => (label, dispatch(groups, args, label, stdout)),
         _ => ("jack", Err(Fail::Usage)),
     };
     let Err(fail) = result else {
@@ -57,13 +98,18 @@ fn valid_label(label: &str) -> bool {
         && !label.ends_with(' ')
 }
 
-fn dispatch(args: &[String], program: &str, stdout: &mut dyn Write) -> Result<(), Fail> {
+fn dispatch(
+    groups: &[Group],
+    args: &[String],
+    program: &str,
+    stdout: &mut dyn Write,
+) -> Result<(), Fail> {
     if let [only] = args {
         if only == "help" || only == "--help" {
-            return output::write(stdout, &output::help(program));
+            return output::write(stdout, &output::help(program, groups));
         }
     }
-    let call = grammar::parse(args)?;
+    let call = grammar::parse(args, groups)?;
     let line = execute(&call)?;
     match line {
         Some(mut line) => {
