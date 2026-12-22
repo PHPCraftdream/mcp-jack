@@ -711,3 +711,31 @@ npm --prefix ts run build
 ```
 
 <!-- CI NOTE for parent PR only; no workflow edited. Run `node interop/stream.mjs --self-test` then `node interop/stream.mjs`. Build plans above are not evidence; do not represent lifecycle jobs as passing until gaps are resolved. -->
+
+## Management command tests
+
+Spec 07 section 9 has two tests, both in `interop/commands/`. They run in the CI jobs `command identity (go, rust, ts, jack)` (Linux) and `command identity (go, rust, ts; windows)`.
+
+Subjects are one small host per SDK, which only passes its arguments to the SDK call under the label `jack` (`interop/go/commandhost`, the Rust binary `command-host`, `interop/ts/commandhost.mjs`), and the `jack` binary. A host given `--host-names` as its only argument prints the exported command names as JSON.
+
+Build from the repository root, then run:
+
+```sh
+go build -o interop/bin/go-command-host ./interop/go/commandhost
+go build -o interop/bin/jack ./cmd/jack
+go build -o interop/bin/go-server ./interop/go/server
+(cd interop/rust && cargo build --locked --release --bin command-host --bin interop-server)
+(cd ts && npm ci && npm run build)
+
+node interop/commands/identity.mjs --self-test
+node interop/commands/identity.mjs [--subjects go,rust,ts,jack] [--scenario <id prefix>] [--list]
+node interop/commands/matrix.mjs [--clients go,rust,ts] [--servers go,rust,ts]
+```
+
+On Windows add the `.exe` suffix to the Go outputs.
+
+The identity test runs every scenario through every subject in a new private directory against a scripted server, and compares exit status, both streams, created, changed and deleted files with their modes and contents, and every request byte. Fresh values are first checked for meaning and then replaced by labels. Each observation must equal the expectation of its scenario and the observation of the first subject. The `Connection` and `User-Agent` headers belong to the HTTP library: no expectation names them, but they must be the same for all subjects. For `jack` the help text only has to start with the shared text. A failure names the subject, the scenario and the first difference; long tokens are redacted.
+
+Scenarios with file modes or symbolic links, and the dirty nonce store (made by killing the durable interop server of the subject's SDK), run on POSIX systems only. The self-test needs no SDK: it checks that a deliberate difference of each kind makes the comparison fail.
+
+The cross test takes the commands of each SDK through one life against the interop server of each SDK, started on the state file that the same SDK bootstrapped.
