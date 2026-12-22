@@ -5,6 +5,7 @@ package eventsreceiver
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
+	"github.com/PHPCraftdream/mcp-jack/webhook"
 )
 
 // startReceiver runs the command in this process on a free port. stop ends it
@@ -60,37 +62,83 @@ func writeReceiverConfig(t *testing.T, c config) string {
 	return path
 }
 
+// deliver posts one signed delivery and returns the status and the answer.
+func deliver(t *testing.T, address string, key []byte, subscriptionID, id, body, timestamp, jackAuth string) string {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, "http://"+address+"/hooks", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = io.WriteString(mac, id+"."+timestamp+"."+body)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Webhook-Id", id)
+	request.Header.Set("Webhook-Timestamp", timestamp)
+	request.Header.Set("Webhook-Signature", "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	request.Header.Set("X-MCP-Subscription-Id", subscriptionID)
+	if jackAuth != "" {
+		request.Header.Set("Jack-Webhook-Auth", jackAuth)
+	}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strconv.Itoa(response.StatusCode) + " " + string(answer)
+}
+
+func TestPendingSecretAcceptsJackSignedDeliveries(t *testing.T) {
+	key := bytes.Repeat([]byte{9}, 32)
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(public)
+	kid := base64.RawURLEncoding.EncodeToString(digest[:])
+	jwk := json.RawMessage(`{"kty":"OKP","crv":"Ed25519","kid":"` + kid + `","x":"` + base64.RawURLEncoding.EncodeToString(public) + `"}`)
+	const subscriptionID, audience, callbackURL = "sub_0123456789abcdef", "receiver-under-test", "https://receiver.example.test/hooks"
+	c := config{Version: 1, Listen: "127.0.0.1:0", CallbackPath: "/hooks", StateFile: filepath.Join(eventsPrivateDir(t), "events.jsonl"),
+		Subscriptions:      []subscription{{Secret: "whsec_" + base64.StdEncoding.EncodeToString(key), CallbackURL: callbackURL}},
+		AllowPendingSecret: true, JackAudience: audience, ServerKeys: []json.RawMessage{jwk}}
+	out := &bytes.Buffer{}
+	address, stop := startReceiver(t, out, io.Discard, "--config", writeReceiverConfig(t, c), "--loopback-http-test")
+	send := func(id, body string) string {
+		t.Helper()
+		timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+		auth, err := webhook.JackHeader(private, kid, webhook.JackParts{Aud: audience, SubscriptionID: subscriptionID,
+			WebhookID: id, Timestamp: timestamp, CallbackURL: callbackURL, Body: []byte(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return deliver(t, address, key, subscriptionID, id, body, timestamp, auth)
+	}
+	if got := send("msg_verify", `{"type":"verification","challenge":"AAAAAAAAAAAAAAAAAAAAAA"}`); got != `200 {"challenge":"AAAAAAAAAAAAAAAAAAAAAA"}` {
+		t.Fatalf("echo = %s", got)
+	}
+	const event = `{"data":{},"eventId":"first","name":"order.created","timestamp":"2026-11-24T00:00:00Z"}`
+	if got := send("msg_event", event); got != `200 {"status":"accepted"}` {
+		t.Fatalf("delivery = %s", got)
+	}
+	stop()
+	if want := `{"subscription_id":"` + subscriptionID + `","event":` + event + "}\n"; out.String() != want {
+		t.Fatalf("output = %q, want %q", out.String(), want)
+	}
+}
+
 func TestReceiverRestartsAfterVerification(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, 32)
 	const subscriptionID = "sub_0123456789abcdef"
 	c := config{Version: 1, Listen: "127.0.0.1:0", CallbackPath: "/hooks", StateFile: filepath.Join(eventsPrivateDir(t), "events.jsonl"),
 		Subscriptions: []subscription{{ID: subscriptionID, Secret: "whsec_" + base64.StdEncoding.EncodeToString(key)}}}
 	configPath := writeReceiverConfig(t, c)
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	send := func(address, id, body string) string {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodPost, "http://"+address+"/hooks", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-		mac := hmac.New(sha256.New, key)
-		_, _ = io.WriteString(mac, id+"."+timestamp+"."+body)
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Webhook-Id", id)
-		request.Header.Set("Webhook-Timestamp", timestamp)
-		request.Header.Set("Webhook-Signature", "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
-		request.Header.Set("X-MCP-Subscription-Id", subscriptionID)
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		answer, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strconv.Itoa(response.StatusCode) + " " + string(answer)
+		return deliver(t, address, key, subscriptionID, id, body, strconv.FormatInt(time.Now().Unix(), 10), "")
 	}
 	const challenge = `{"type":"verification","challenge":"AAAAAAAAAAAAAAAAAAAAAA"}`
 	out := &bytes.Buffer{}

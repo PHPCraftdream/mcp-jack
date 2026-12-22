@@ -214,8 +214,7 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer, diag *diag
 			if er != nil {
 				return command.ErrConfig
 			}
-			secrets = append(secrets, webhook.Secret{SubscriptionID: "", Key: raw})
-			callbacks[""] = s.CallbackURL
+			secrets = append(secrets, webhook.Secret{SubscriptionID: "", Key: raw, CallbackURL: s.CallbackURL})
 			continue
 		}
 		raw, er := webhook.SecretKey(s.Secret)
