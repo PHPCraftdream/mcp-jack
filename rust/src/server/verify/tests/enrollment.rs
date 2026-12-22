@@ -47,7 +47,10 @@ fn unknown_key_vs_enrollment_exception() {
     // (b) Enrollment whose submitted key does not hash to kid: ends at
     // step 4 unknown_key (enrollment shape matches, the submitted key is
     // valid, but key_id(submitted) != kid).
-    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&alice.public_key)));
+    let body = call_body(
+        TOOL_ENROLL,
+        Some(&enroll_args_at(&alice.public_key, &mallory.kid, NOW)),
+    );
     let req = signed(
         "POST",
         "/mcp",
@@ -63,7 +66,10 @@ fn unknown_key_vs_enrollment_exception() {
     // Ends at spec 03 section 3.2 step 3: validity precedes the hash
     // comparison.
     let bad_pub = encode_b64url(&[1u8; 32]);
-    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&bad_pub)));
+    let body = call_body(
+        TOOL_ENROLL,
+        Some(&enroll_args_at(&bad_pub, &mallory.kid, NOW)),
+    );
     let req = signed(
         "POST",
         "/mcp",
@@ -84,7 +90,7 @@ fn unknown_key_vs_enrollment_exception() {
     let state = seeded_state(&[&alice]);
     add_invite(&state, NOW + 60);
     let v = verifier(config(NOW, state, None));
-    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&carol.public_key)));
+    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&carol)));
     let req = signed(
         "POST",
         "/mcp",
@@ -105,7 +111,7 @@ fn unknown_key_vs_enrollment_exception() {
     let state = seeded_state(&[&alice]);
     add_invite(&state, NOW + 60);
     let v = verifier(config(NOW, state, Some(stub())));
-    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&carol.public_key)));
+    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&carol)));
     let req = signed(
         "POST",
         "/mcp",
@@ -151,11 +157,7 @@ fn unknown_key_vs_enrollment_exception() {
     // unknown_key.
     let body = call_body(
         TOOL_ENROLL,
-        Some(&format!(
-            r#"{{"code":"{}","public_key":"{}","x":1e999}}"#,
-            invite_code(),
-            carol.public_key
-        )),
+        Some(&enroll_args(&carol).replacen('{', r#"{"x":1e999,"#, 1)),
     );
     let req = signed(
         "POST",
@@ -179,27 +181,44 @@ fn unknown_key_vs_enrollment_exception() {
 #[test]
 fn enrollment_exception_requires_live_invite() {
     let (_, carol) = test_key("carol");
-    let bad_code = format!("{}=", invite_code());
-    let cases: [(&str, Option<i64>, String); 5] = [
-        ("no invite in state", None, enroll_args(&carol.public_key)),
-        ("expired at now", Some(NOW), enroll_args(&carol.public_key)),
+    let (_, mallory) = test_key("mallory");
+    let good = enroll_args(&carol);
+    let change = |from: &str, to: &str| {
+        assert!(good.contains(from), "{from}");
+        good.replacen(from, to, 1)
+    };
+    let bearer = |member: &str| {
+        format!(
+            r#"{{"{member}":"{}","invite_proof":"{}","name":"fresh","public_key":"{}"}}"#,
+            invite_code(),
+            encode_b64url(&[0u8; 64]),
+            carol.public_key
+        )
+    };
+    let live = Some(NOW + 60);
+    let cases: [(&str, Option<i64>, String); 11] = [
+        ("no invite in state", None, good.clone()),
+        ("expired at now", Some(NOW), good.clone()),
+        ("the code as a bearer value", live, bearer("code")),
+        ("the code as the invite key", live, bearer("invite_key")),
         (
-            "non-canonical code",
-            Some(NOW + 60),
-            format!(
-                r#"{{"code":"{bad_code}","public_key":"{}"}}"#,
-                carol.public_key
-            ),
+            "padded key",
+            live,
+            change(r#"","invite_proof""#, r#"=","invite_proof""#),
+        ),
+        ("padded proof", live, change(r#"","name""#, r#"=","name""#)),
+        ("another name", live, change("fresh", "other")),
+        ("no name", live, change(r#""name":"fresh","#, "")),
+        ("name is not a string", live, change(r#""fresh""#, "7")),
+        (
+            "a proof captured from another key",
+            live,
+            enroll_args_at(&carol.public_key, &mallory.kid, NOW),
         ),
         (
-            "code is not a string",
-            Some(NOW + 60),
-            format!(r#"{{"code":7,"public_key":"{}"}}"#, carol.public_key),
-        ),
-        (
-            "code absent",
-            Some(NOW + 60),
-            format!(r#"{{"public_key":"{}"}}"#, carol.public_key),
+            "a proof for another time",
+            live,
+            enroll_args_at(&carol.public_key, &carol.kid, NOW - 1),
         ),
     ];
     for (label, expires_at, args) in cases {
@@ -230,7 +249,7 @@ fn enrollment_exception_accepts_live_invite() {
     add_invite(&state, NOW + 1);
     let v = verifier(config(NOW, state, Some(stub())));
     let (_, carol) = test_key("carol");
-    let (req, _) = enroll_request(&enroll_args(&carol.public_key), 1);
+    let (req, _) = enroll_request(&enroll_args(&carol), 1);
     let res = v.verify(&req);
     assert!(res.accepted, "code: {}", res.code);
     assert!(res.nonce_recorded);
@@ -242,12 +261,7 @@ fn enrollment_with_duplicate_members_is_unknown_key() {
     add_invite(&state, NOW + 60);
     let v = verifier(config(NOW, state, Some(stub())));
     let (_, carol) = test_key("carol");
-    let args = format!(
-        r#"{{"code":"{}","public_key":"{}","public_key":"{}"}}"#,
-        invite_code(),
-        carol.public_key,
-        carol.public_key
-    );
+    let args = enroll_args(&carol).replacen('{', r#"{"name":"fresh","#, 1);
     let (req, _) = enroll_request(&args, 1);
     let res = v.verify(&req);
     assert_eq!(res.http_status, 401);
@@ -292,7 +306,7 @@ fn unknown_key_body_is_not_parsed_without_a_live_invite() {
     assert!(memory.has_live_invite(NOW + 59));
     assert!(!memory.has_live_invite(NOW + 60));
 
-    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&entry.public_key)));
+    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&entry)));
     let request = signed(
         "POST",
         "/mcp",
@@ -311,4 +325,55 @@ fn unknown_key_body_is_not_parsed_without_a_live_invite() {
     assert_eq!(refused.code, codes::UNKNOWN_KEY);
     assert!(!refused.nonce_recorded);
     assert_eq!(store.1.load(Ordering::SeqCst), 0, "the body was parsed");
+}
+
+/// A used invite is never live again, and an invite stored by an earlier build
+/// (whose id is the hash of the code) cannot be used with the code as its key.
+#[test]
+fn used_and_legacy_invites_enroll_nobody() {
+    let (_, carol) = test_key("carol");
+    let raw = decode_b64url_fixed(&invite_code(), 32).unwrap();
+    let id = invite_id(&invite_code()).unwrap();
+    for (label, record, args) in [
+        (
+            "used",
+            InviteRecord {
+                invite_id: id,
+                used_by: Some("k1".to_owned()),
+                used_at: Some(NOW - 1),
+                ..InviteRecord::default()
+            },
+            enroll_args(&carol),
+        ),
+        (
+            "legacy",
+            InviteRecord {
+                invite_id: key_id(&raw),
+                ..InviteRecord::default()
+            },
+            format!(
+                r#"{{"invite_key":"{}","invite_proof":"{}","name":"fresh","public_key":"{}"}}"#,
+                invite_code(),
+                encode_b64url(&[0u8; 64]),
+                carol.public_key
+            ),
+        ),
+    ] {
+        let state = seeded_state(&[]);
+        state
+            .update(&mut |edit| {
+                edit.put_invite(InviteRecord {
+                    created_by: "root".to_owned(),
+                    created_at: NOW - 10,
+                    expires_at: NOW + 60,
+                    ..record.clone()
+                });
+                Ok(())
+            })
+            .unwrap();
+        let (req, _) = enroll_request(&args, 1);
+        let res = verifier(config(NOW, state, Some(stub()))).verify(&req);
+        assert_eq!(res.code, codes::UNKNOWN_KEY, "{label}");
+        assert!(!res.nonce_recorded, "{label}");
+    }
 }

@@ -9,13 +9,14 @@ use std::sync::Arc;
 use crate::common::fixtures;
 use crate::common::harness;
 
-use mcp_jack::encoding::{decode_b64url, decode_b64url_fixed, encode_b64url};
+use mcp_jack::encoding::{decode_b64url, encode_b64url};
 use mcp_jack::server::audit::{AuditSink, MemoryAuditSink};
 use mcp_jack::server::native::{Native, NativeOptions};
 use mcp_jack::server::nonce::NonceStore;
 use mcp_jack::server::state::{InviteRecord, MemoryState, RegistryEntry, StateStore};
 use mcp_jack::server::state_file::FileState;
 use mcp_jack::server::verify::{Clock, Request, Verifier, VerifierBuilder};
+use mcp_jack::signing::invite_id;
 use sha2::{Digest, Sha256};
 
 /// The generator's seeded invite codes: base64url(SHA-256("seeded invite <label>")).
@@ -23,14 +24,13 @@ fn seeded_code(label: &str) -> String {
     encode_b64url(&Sha256::digest(format!("seeded invite {label}").as_bytes()))
 }
 
-/// base64url(SHA-256(code bytes)) (gen-fixtures.mjs inviteIdOf).
+/// The key id of the invite key (gen-fixtures.mjs inviteIdOf).
 fn invite_id_of(code: &str) -> String {
-    let raw = decode_b64url_fixed(code, 32).expect("seeded code is canonical 32-byte b64u");
-    encode_b64url(&Sha256::digest(raw.as_slice()))
+    invite_id(code).expect("seeded code is canonical 32-byte b64u")
 }
 
-/// The labels gen-fixtures.mjs actually seeds (grep inv(' there).
-const SEEDED_LABELS: [&str; 3] = ["i1", "live", "old"];
+/// The labels gen-fixtures.mjs actually seeds (grep inv(' and used(' there).
+const SEEDED_LABELS: [&str; 7] = ["i1", "i2", "i3", "live", "old", "u1", "u2"];
 
 /// Asserts each seeded fixture invite id equals the id derived from the
 /// documented code derivation for one of the generator's seeded labels.
@@ -72,6 +72,8 @@ fn seed_state(state: &MemoryState, case: &fixtures::AdminCase) {
                     created_at: i.created_at,
                     expires_at: i.expires_at,
                     key_ttl_seconds: i.key_ttl_seconds,
+                    used_by: i.used_by.clone(),
+                    used_at: i.used_at,
                 });
             }
             Ok(())

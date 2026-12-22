@@ -91,6 +91,20 @@ pub struct InviteListEntry {
     pub expires_at: i64,
 }
 
+/// One used invite and the key it enrolled (spec 03 section 3.3). The server
+/// keeps the record for 604800 seconds.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct UsedInviteEntry {
+    pub invite_id: String,
+    pub admin: bool,
+    pub created_by: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub used_by: String,
+    pub used_at: i64,
+}
+
 /// Confirms a revoked invite.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -127,10 +141,11 @@ pub struct InviteCreateParams {
 // Argument structs below: declaration order is wire order (spec 03 sections
 // 3.1-3.2; matches the admin-vectors fixtures).
 
-/// Ordered code,name,public_key (spec 03 section 3.2).
+/// Ordered invite_key,invite_proof,name,public_key (spec 03 section 3.2).
 #[derive(serde::Serialize)]
 struct EnrollArgs {
-    code: String,
+    invite_key: String,
+    invite_proof: String,
     name: String,
     public_key: String,
 }
@@ -168,11 +183,13 @@ struct UsersWrapper {
     users: Vec<Entry>,
 }
 
-/// Decodes the {"invites":[...]} envelope.
+/// Decodes the {"invites":[...],"used_invites":[...]} envelope.
 #[derive(serde::Deserialize)]
 struct InvitesWrapper {
     #[serde(default)]
     invites: Vec<InviteListEntry>,
+    #[serde(default)]
+    used_invites: Vec<UsedInviteEntry>,
 }
 
 fn args_json<T: serde::Serialize>(args: &T) -> Result<String, ClientError> {
@@ -187,22 +204,27 @@ fn decode_out<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T,
 
 impl Client {
     /// Enrolls a NEW key with an invite code; the WHOLE request is signed by
-    /// the new key (spec 03 section 3.2). Go's nil-signer check is
-    /// unrepresentable for `&dyn Signer`.
+    /// the new key (spec 03 section 3.2). The code itself is never sent: the
+    /// request carries a proof made with the key derived from it, whose ts must
+    /// equal the header ts, so the clock is pinned for this one call.
     pub fn enroll(
         &self,
         code: &str,
         name: &str,
         new_signer: &dyn Signer,
     ) -> Result<EnrollResult, ClientError> {
+        let now = (self.now)();
+        let proof = crate::signing::enroll_proof(code, &self.aud, new_signer.kid(), name, now)
+            .map_err(|e| ClientError::Client(format!("jack client: {}", e.message)))?;
         let args = EnrollArgs {
-            code: code.to_string(),
+            invite_key: proof.invite_key,
+            invite_proof: proof.invite_proof,
             name: name.to_string(),
             public_key: encode_b64url(&new_signer.public_key()),
         };
         let out: EnrollResult = decode_out(self.call_raw(
             Some(new_signer),
-            None,
+            Some(now),
             TOOL_ENROLL,
             Some(&args_json(&args)?),
         )?)?;
@@ -304,7 +326,7 @@ impl Client {
         )?)
     }
 
-    /// Lists all invites.
+    /// Lists the live invites.
     pub fn admin_invite_list(&self) -> Result<Vec<InviteListEntry>, ClientError> {
         Ok(decode_out::<InvitesWrapper>(self.call_raw(
             None,
@@ -313,6 +335,18 @@ impl Client {
             None,
         )?)?
         .invites)
+    }
+
+    /// Lists the used invites the server still keeps, each with the kid it
+    /// enrolled.
+    pub fn admin_used_invite_list(&self) -> Result<Vec<UsedInviteEntry>, ClientError> {
+        Ok(decode_out::<InvitesWrapper>(self.call_raw(
+            None,
+            None,
+            TOOL_ADMIN_INVITE_LIST,
+            None,
+        )?)?
+        .used_invites)
     }
 
     /// Revokes one invite.
@@ -351,13 +385,14 @@ mod tests {
     #[test]
     fn enroll_and_rotate_args_wire_order() {
         let enroll = EnrollArgs {
-            code: "c".to_string(),
+            invite_key: "k".to_string(),
+            invite_proof: "s".to_string(),
             name: "newbie".to_string(),
             public_key: "p".to_string(),
         };
         assert_eq!(
             serde_json::to_string(&enroll).expect("serialize"),
-            r#"{"code":"c","name":"newbie","public_key":"p"}"#
+            r#"{"invite_key":"k","invite_proof":"s","name":"newbie","public_key":"p"}"#
         );
         let rotate = RotateArgs {
             public_key: "pk".to_string(),

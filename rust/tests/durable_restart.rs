@@ -19,7 +19,7 @@ use mcp_jack::server::durable_recovery::{inspect_recovery, reconcile_unknown};
 use mcp_jack::server::durable_store::{DurableNonceStore, DurableStoreOptions};
 use mcp_jack::server::state::{MemoryState, RegistryEntry, StateStore};
 use mcp_jack::server::verify::{Clock, Request, Verifier, VerifierBuilder};
-use mcp_jack::signing::request_signing_string;
+use mcp_jack::signing::{enroll_proof, invite_id, request_signing_string};
 
 const AUD: &str = "candidate-vector-test";
 const WINDOW: i64 = 30;
@@ -559,7 +559,8 @@ fn reservation_refuses_when_enrollment_kid_becomes_registered() {
     let kid = key_id(&public);
     let raw_code: [u8; 32] = Sha256::digest(b"invite-code").into();
     let code = encode_b64url(&raw_code);
-    let invite_id = encode_b64url(&Sha256::digest(raw_code));
+    let invite_id = invite_id(&code).unwrap();
+    let proof = enroll_proof(&code, AUD, &kid, "fresh", 100).unwrap();
     inner
         .update(&mut |edit| {
             edit.put_invite(InviteRecord {
@@ -569,12 +570,15 @@ fn reservation_refuses_when_enrollment_kid_becomes_registered() {
                 created_at: 0,
                 expires_at: 1_000_000_000_000,
                 key_ttl_seconds: None,
+                ..InviteRecord::default()
             });
             Ok(())
         })
         .unwrap();
     let body = format!(
-        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"jack.enroll","arguments":{{"code":"{code}","public_key":"{}"}}}}}}"#,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"jack.enroll","arguments":{{"invite_key":"{}","invite_proof":"{}","name":"fresh","public_key":"{}"}}}}}}"#,
+        proof.invite_key,
+        proof.invite_proof,
         encode_b64url(&public)
     )
     .into_bytes();

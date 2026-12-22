@@ -28,7 +28,8 @@ pub struct RegistryEntry {
     pub not_after: Option<i64>,
 }
 
-/// One pending invite. Field order matches the wire; see
+/// One invite, open or used; `used_by` and `used_at` are set together when an
+/// enrollment uses it. Field order matches the wire; see
 /// spec 03 sections 3.3 and 10.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +51,53 @@ pub struct InviteRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub key_ttl_seconds: Option<i64>,
+    /// The kid this invite enrolled; absent on the wire while the invite is open.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub used_by: Option<String>,
+    /// When it was used; absent on the wire while the invite is open.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub used_at: Option<i64>,
+}
+
+/// How long the record of a used invite is kept (spec 03 section 3.3).
+const USED_INVITE_SECONDS: i64 = 604_800;
+
+impl InviteRecord {
+    /// Whether an enrollment used the invite.
+    pub fn is_used(&self) -> bool {
+        self.used_by.is_some() || self.used_at.is_some()
+    }
+
+    /// Whether the invite can still enroll a key at `now`.
+    pub fn is_live(&self, now: i64) -> bool {
+        !self.is_used() && now < self.expires_at
+    }
+
+    /// Whether the record is still worth storing at `now`: a live invite, or a
+    /// used one for 604800 seconds after its use.
+    pub fn is_kept(&self, now: i64) -> bool {
+        match self.used_at {
+            Some(at) => now.saturating_sub(at) < USED_INVITE_SECONDS,
+            None => self.is_live(now),
+        }
+    }
+}
+
+/// An optional member that is absent or a value, never null.
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 fn deserialize_key_ttl_seconds<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
@@ -237,7 +285,7 @@ impl StateData {
 
     /// Whether any invite is still valid at `now`.
     pub(crate) fn has_live_invite(&self, now: i64) -> bool {
-        self.invites.iter().any(|i| now < i.expires_at)
+        self.invites.iter().any(|i| i.is_live(now))
     }
 
     /// Deep copy handed to an update callback.
@@ -377,6 +425,7 @@ mod tests {
             created_at: 1767225500,
             expires_at: 1767228600,
             key_ttl_seconds: None,
+            ..InviteRecord::default()
         };
         let json = serde_json::to_string(&inv).unwrap();
         assert_eq!(
@@ -387,6 +436,39 @@ mod tests {
         assert!(!json.contains("key_ttl_seconds"), "json: {json}");
         let back: InviteRecord = serde_json::from_str(&json).unwrap();
         assert_eq!(back, inv);
+    }
+
+    #[test]
+    fn a_used_invite_is_never_live_and_is_kept_for_a_week() {
+        let open = InviteRecord {
+            expires_at: 100,
+            ..InviteRecord::default()
+        };
+        let used = InviteRecord {
+            expires_at: i64::MAX,
+            used_by: Some("k1".to_owned()),
+            used_at: Some(50),
+            ..InviteRecord::default()
+        };
+        for (record, now, live, kept) in [
+            (&open, 99, true, true),
+            (&open, 100, false, false),
+            (&used, 50, false, true),
+            (&used, 50 + 604_799, false, true),
+            (&used, 50 + 604_800, false, false),
+        ] {
+            assert_eq!(record.is_live(now), live, "{record:?} at {now}");
+            assert_eq!(record.is_kept(now), kept, "{record:?} at {now}");
+        }
+        let json = serde_json::to_string(&used).unwrap();
+        assert!(json.ends_with(r#""used_by":"k1","used_at":50}"#), "{json}");
+        assert_eq!(serde_json::from_str::<InviteRecord>(&json).unwrap(), used);
+        for null in [r#""used_by":null"#, r#""used_at":null"#] {
+            let text = format!(
+                r#"{{"invite_id":"i","created_by":"r","created_at":0,"expires_at":0,{null}}}"#
+            );
+            assert!(serde_json::from_str::<InviteRecord>(&text).is_err());
+        }
     }
 
     #[test]
@@ -433,6 +515,7 @@ mod tests {
             created_at: 1767225500,
             expires_at: 1767228600,
             key_ttl_seconds: Some(3600),
+            ..InviteRecord::default()
         };
         assert_eq!(
             serde_json::to_string(&inv).unwrap(),

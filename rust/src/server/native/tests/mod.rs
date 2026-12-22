@@ -1,6 +1,8 @@
 use super::*;
 use crate::server::state::MemoryState;
+use crate::signing::enroll_proof;
 use crate::user_key::ServerSigningKey;
+use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NOW: i64 = 1_767_225_600;
@@ -38,6 +40,20 @@ fn deterministic_native() -> Native {
 
 fn raw_args(json: &str) -> Option<Box<RawValue>> {
     Some(serde_json::from_str::<Box<RawValue>>(json).unwrap())
+}
+
+/// The `jack.enroll` arguments that prove `code` for `entry` under `name`.
+fn enroll_args(code: &str, name: &str, entry: &RegistryEntry) -> Option<Box<RawValue>> {
+    let proof = enroll_proof(code, AUD, &entry.kid, name, NOW).unwrap();
+    raw_args(
+        &json!({
+            "invite_key": proof.invite_key,
+            "invite_proof": proof.invite_proof,
+            "name": name,
+            "public_key": entry.public_key,
+        })
+        .to_string(),
+    )
 }
 
 fn args_of(json: &str) -> Args {

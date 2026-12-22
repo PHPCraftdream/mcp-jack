@@ -30,10 +30,7 @@ fn bootstrap_then_enroll() {
     let native = deterministic_native();
     let mut call = make_call(
         TOOL_ENROLL,
-        raw_args(&format!(
-            r#"{{"code":"{code}","name":"first","public_key":"{}"}}"#,
-            first.public_key
-        )),
+        enroll_args(&code, "first", &first),
         None,
         &first.kid,
         Arc::clone(&state) as Arc<dyn StateStore>,
@@ -49,15 +46,15 @@ fn bootstrap_then_enroll() {
     assert_eq!(view.keys[0].name, "first");
     assert!(view.keys[0].admin);
     assert_eq!(view.keys[0].not_after, None);
-    // Single-use: the invite was consumed, a second use is invalid.
-    assert!(state.view().invites.is_empty());
+    // Single-use: the record names the key, a second use is invalid.
+    let invites = state.view().invites;
+    assert_eq!(invites.len(), 1);
+    assert_eq!(invites[0].used_by.as_deref(), Some(first.kid.as_str()));
+    assert_eq!(invites[0].used_at, Some(NOW));
     let second = test_key("enroll-2", "second");
     let mut call = make_call(
         TOOL_ENROLL,
-        raw_args(&format!(
-            r#"{{"code":"{code}","name":"second","public_key":"{}"}}"#,
-            second.public_key
-        )),
+        enroll_args(&code, "second", &second),
         None,
         &second.kid,
         Arc::clone(&state) as Arc<dyn StateStore>,
@@ -88,11 +85,7 @@ fn enroll_default_invite_is_not_admin() {
     let fresh = test_key("fresh", "newcomer");
     let mut call = make_call(
         TOOL_ENROLL,
-        raw_args(&format!(
-            r#"{{"code":"{}","name":"newcomer","public_key":"{}"}}"#,
-            encode_b64url(&[0xA5; 32]),
-            fresh.public_key
-        )),
+        enroll_args(&encode_b64url(&[0xA5; 32]), "newcomer", &fresh),
         None,
         &fresh.kid,
         Arc::clone(&state) as Arc<dyn StateStore>,
@@ -326,6 +319,7 @@ fn removed_administrator_cannot_return_through_its_invite() {
                 created_at: NOW,
                 expires_at: NOW + 60,
                 key_ttl_seconds: None,
+                ..InviteRecord::default()
             };
             seed(&[leaving.clone(), staying.clone()], &[kept], &*state);
             let native = deterministic_native();
@@ -369,11 +363,8 @@ fn removed_administrator_cannot_return_through_its_invite() {
                 .collect();
             assert_eq!(left, ["kept"], "{tool}, rotated {rotated}");
             let back = test_key("back", "back");
-            let args = format!(
-                r#"{{"code":"{code}","name":"back","public_key":"{}"}}"#,
-                back.public_key
-            );
-            let refused = call(TOOL_ENROLL, &args, None, &back.kid).unwrap_err();
+            let args = enroll_args(&code, "back", &back).unwrap();
+            let refused = call(TOOL_ENROLL, args.get(), None, &back.kid).unwrap_err();
             assert_eq!(refused.code, codes::INVALID_INVITE);
         }
     }
@@ -434,4 +425,58 @@ fn store_failure_answers_the_generic_internal_error() {
             );
         }
     }
+}
+
+/// The tool must not trust that the verifier already checked the proof.
+#[test]
+fn enroll_tool_checks_the_proof_itself() {
+    let state: Arc<dyn StateStore> = Arc::new(MemoryState::new());
+    let code = bootstrap_admin(state.as_ref(), NOW, 600, NativeOptions::default()).unwrap();
+    let native = deterministic_native();
+    let (holder, thief) = (test_key("holder", "first"), test_key("thief", "first"));
+    let captured = enroll_args(&code, "first", &holder);
+    let bearer = raw_args(&format!(
+        r#"{{"code":"{code}","name":"first","public_key":"{}"}}"#,
+        holder.public_key
+    ));
+    for (row, args, kid, ts, aud, want) in [
+        (
+            "key",
+            &captured,
+            &thief.kid,
+            NOW,
+            AUD,
+            codes::INVALID_INVITE,
+        ),
+        (
+            "aud",
+            &captured,
+            &holder.kid,
+            NOW,
+            "other",
+            codes::INVALID_INVITE,
+        ),
+        (
+            "ts",
+            &captured,
+            &holder.kid,
+            NOW + 1,
+            AUD,
+            codes::INVALID_INVITE,
+        ),
+        (
+            "bearer",
+            &bearer,
+            &holder.kid,
+            NOW,
+            AUD,
+            codes::INVALID_PARAMS,
+        ),
+    ] {
+        let state = Arc::clone(&state);
+        let mut call = NativeCall::new(TOOL_ENROLL, args.clone(), None, kid, ts, NOW, aud, state);
+        assert_eq!(native.call(&mut call).unwrap_err().code, want, "{row}");
+    }
+    assert!(state.view().keys.is_empty());
+    assert!(state.has_live_invite(NOW));
 }

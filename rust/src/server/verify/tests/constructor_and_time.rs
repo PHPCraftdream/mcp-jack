@@ -97,7 +97,10 @@ fn rollback_cannot_revive_an_expired_enrollment_invite() {
         ..cfg
     };
     let v = verifier(cfg);
-    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&carol.public_key)));
+    let body = call_body(
+        TOOL_ENROLL,
+        Some(&enroll_args_at(&carol.public_key, &carol.kid, NOW + 40)),
+    );
     let req_high = signed(
         "POST",
         "/mcp",
@@ -128,7 +131,7 @@ fn rollback_cannot_revive_an_expired_enrollment_invite() {
     assert!(result.audit.is_none());
     assert!(audit.events().is_empty());
     assert!(state
-        .lookup_invite(&invite_id_of(&INVITE_CODE_RAW))
+        .lookup_invite(&invite_id(&invite_code()).unwrap())
         .is_some());
     assert!(nonces.is_empty());
 }

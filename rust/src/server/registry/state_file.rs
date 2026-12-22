@@ -61,8 +61,8 @@ struct StateDocument {
 /// resulting permissions/security descriptor come from the temporary file,
 /// not the old target. The file contains its document version, registered
 /// public keys and identity/admin/validity data, and invite metadata. For
-/// SDK-issued invites the invite ID is the base64url SHA-256 of the raw code
-/// and the SDK does not store the raw code. Invite records supplied by the
+/// SDK-issued invites the invite ID is the base64url SHA-256 of the invite
+/// public key and the SDK stores neither the code nor that key. Invite records supplied by the
 /// caller are persisted as supplied and are not guaranteed to omit raw codes.
 /// On Windows, limiting the containing state directory to the service account
 /// is an operational recommendation, not an SDK guarantee.
@@ -258,6 +258,17 @@ fn validate_invites(invites: &[InviteRecord]) -> Result<(), JackError> {
                     invite.invite_id
                 )));
             }
+        }
+        let used = match (&invite.used_by, invite.used_at) {
+            (None, None) => true,
+            (Some(by), Some(at)) => !by.is_empty() && at >= 0,
+            _ => false,
+        };
+        if !used {
+            return Err(corrupt(format!(
+                "used_by and used_at are not valid together for invite {}",
+                invite.invite_id
+            )));
         }
     }
     Ok(())

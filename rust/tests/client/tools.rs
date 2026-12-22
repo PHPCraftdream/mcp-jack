@@ -145,6 +145,9 @@ fn enroll_matches_fixture() {
     let got = captured.lock().expect("mutex").clone().expect("captured");
     assert_fixture_request(&step, &got);
 
+    let refused = client.enroll("code", "newbie", &newbie);
+    assert!(refused.is_err(), "a malformed code is refused locally");
+
     // The kid/name/admin oracle is keys.json + the fixture's expect.structured
     // (verified against admin-vectors.json enroll-ok step 0: {kid, name,
     // admin:false}).
@@ -246,6 +249,15 @@ fn admin_list_decodes_wrappers() {
                 "created_by": "k1",
                 "created_at": 1767225500,
                 "expires_at": 1767228600,
+            }],
+            "used_invites": [{
+                "invite_id": "iv2",
+                "admin": false,
+                "created_by": "k1",
+                "created_at": 1767225400,
+                "expires_at": 1767228500,
+                "used_by": "k2",
+                "used_at": 1767225450,
             }]
         });
         let text = String::from_utf8_lossy(body);
@@ -268,6 +280,14 @@ fn admin_list_decodes_wrappers() {
     assert_eq!("iv1", invites[0].invite_id);
     assert!(invites[0].admin, "invite entry admin flag decodes");
     assert_eq!(1767228600, invites[0].expires_at);
+
+    let used = client
+        .admin_used_invite_list()
+        .expect("admin_used_invite_list");
+    assert_eq!(1, used.len());
+    assert_eq!("iv2", used[0].invite_id);
+    assert_eq!("k2", used[0].used_by);
+    assert_eq!(1767225450, used[0].used_at);
 }
 
 /// Go: TestToolCallHTTPError.

@@ -512,9 +512,7 @@ fn build_verifier(
     state: FileState,
     now: Clock,
     window_seconds: i64,
-    durable: Option<
-        Arc<mcp_jack::server::durable_admission::SharedDurableNonceStore>,
-    >,
+    durable: Option<Arc<mcp_jack::server::durable_admission::SharedDurableNonceStore>>,
 ) -> Verifier {
     let builder = VerifierBuilder::new(aud.to_owned(), Arc::new(state))
         .audit(None)

@@ -1,12 +1,15 @@
 //! Signing-string construction and client-side response verification
-//! (Go: signing.go and client/auth.go). The three signing strings (request,
-//! response, rotate proof) are UTF-8 lines joined with a single LF, with no
+//! (Go: signing.go and client/auth.go). The four signing strings (request,
+//! response, rotate proof, enrollment proof) are UTF-8 lines joined with a single LF, with no
 //! trailing LF (spec 01 sections 3.1 and 5, spec 03 section 3.1); ts is
 //! plain decimal.
 
+use ed25519_dalek::{Signer as _, SigningKey};
+use sha2::{Digest, Sha256};
+
 use crate::auth_header::parse_response_auth;
 use crate::ed25519::verify;
-use crate::encoding::{body_hash, decode_b64url_fixed, key_id};
+use crate::encoding::{body_hash, decode_b64url_fixed, encode_b64url, key_id};
 use crate::error::{codes, JackError};
 
 /// The timestamp acceptance window applied when no explicit window is given
@@ -65,6 +68,58 @@ pub fn response_signing_string(
 /// old kid, new kid, ts (spec 03 section 3.1).
 pub fn rotate_proof_string(aud: &str, old_kid: &str, new_kid: &str, ts: i64) -> String {
     join_lines(&["mcp-jack/v1/rotate", aud, old_kid, new_kid, &ts.to_string()])
+}
+
+/// Builds the five-line enrollment proof string: "mcp-jack/v1/enroll", aud,
+/// new kid, name, ts (spec 03 section 3.2).
+pub fn enroll_proof_string(aud: &str, new_kid: &str, name: &str, ts: i64) -> String {
+    join_lines(&["mcp-jack/v1/enroll", aud, new_kid, name, &ts.to_string()])
+}
+
+/// Derives the invite key pair of an invite code (spec 03 section 3.2). The
+/// code and this key are secrets: neither is ever sent.
+fn invite_signing_key(code: &str) -> Result<SigningKey, JackError> {
+    decode_b64url_fixed(code, 32).map_err(|_| {
+        JackError::new(
+            0,
+            codes::INVALID_INVITE,
+            "the invite code is not 32 bytes of canonical base64url",
+        )
+    })?;
+    let seed = Sha256::digest(join_lines(&["mcp-jack/v1/invite-key", code]));
+    Ok(SigningKey::from_bytes(&seed.into()))
+}
+
+/// The stored id of an invite code: the key id of its invite public key.
+pub fn invite_id(code: &str) -> Result<String, JackError> {
+    Ok(key_id(invite_signing_key(code)?.verifying_key().as_bytes()))
+}
+
+/// The arguments that prove an invite code for one enrollment.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrollProof {
+    /// The `invite_key` argument.
+    pub invite_key: String,
+    /// The `invite_proof` argument.
+    pub invite_proof: String,
+}
+
+/// Proves the invite code for one enrollment (spec 03 section 3.2). `ts` must be
+/// the ts of the signed request.
+pub fn enroll_proof(
+    code: &str,
+    aud: &str,
+    new_kid: &str,
+    name: &str,
+    ts: i64,
+) -> Result<EnrollProof, JackError> {
+    let key = invite_signing_key(code)?;
+    let text = enroll_proof_string(aud, new_kid, name, ts);
+    Ok(EnrollProof {
+        invite_key: encode_b64url(key.verifying_key().as_bytes()),
+        invite_proof: encode_b64url(&key.sign(text.as_bytes()).to_bytes()),
+    })
 }
 
 /// Client-side response verification (spec 01 section 5; Go: client
