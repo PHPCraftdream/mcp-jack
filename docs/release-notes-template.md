@@ -92,7 +92,7 @@ Re-evaluate against the exact candidate; these are baseline limitations, not can
 - Non-loopback connections require TLS. Response signatures provide integrity/authenticity under configured key trust, not confidentiality.
 - Embedded endpoint, audience, and server-key pin values are not independent trust anchors; record independent sources and compatibility.
 - Ordinary application authorization is separate from reserved protocol admin operations.
-- Durable nonces (D-2) are implemented for the Go SDK and the CLI gateway as an optional profile; Rust and TypeScript servers keep nonces in memory. After an abnormal stop the durable stores stay unsafe until the operator provisions fresh state; no command clears the unsafe state (`nonce-reconcile-terminal` only turns one receipt into a tombstone).
+- Durable nonces (D-2) are implemented in all three SDKs and the CLI gateway as an optional profile; without it nonces are kept in memory. After an abnormal stop the durable stores stay unsafe until the operator provisions fresh state; no command clears the unsafe state (`nonce-reconcile-terminal` only turns one receipt into a tombstone).
 - Server response-key rotation (D-3) is implemented in all three SDKs and the Go CLI (fixed publication time, 48 h activation, explicit client refresh) and is distinct from user-key rotation. The suppressed-successor behavior remains a documented limitation.
 - The management commands (spec 07) are in all three SDKs; record the identity and cross test receipts for the candidate. A command works only with a store of its own SDK.
 - The Go CLI, gateway and stdio bridge are merged; accepting their delivery is part of the release decision for the exact candidate SHA.
