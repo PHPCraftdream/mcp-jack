@@ -407,20 +407,20 @@ fn open_stream_delivers_the_verified_messages() {
     };
     assert_eq!(stream.sid(), SID);
     assert_eq!(stream.open_auth().kid, SVC_KID);
-    let outcomes: Vec<_> = stream.by_ref().collect();
-    assert_eq!(outcomes, vec![Ok(MSG_A.to_string()), Ok(MSG_B.to_string())]);
+    assert_eq!(stream.next(), Some(Ok(MSG_A.to_string())));
+    assert!(
+        !dropped.load(Ordering::SeqCst),
+        "the body stays open until the stream is over"
+    );
+    let rest: Vec<_> = stream.by_ref().collect();
+    assert_eq!(rest, vec![Ok(MSG_B.to_string())]);
     assert_eq!(
         stream.frames_verified(),
         3,
         "two messages and the end frame"
     );
     assert!(
-        !dropped.load(Ordering::SeqCst),
-        "the body stays alive while the stream does"
-    );
-    drop(stream);
-    assert!(
         dropped.load(Ordering::SeqCst),
-        "dropping the stream closes the body (spec 05 section 3.7)"
+        "the end of the stream closes the body without waiting for the drop (spec 05 section 3.7)"
     );
 }
