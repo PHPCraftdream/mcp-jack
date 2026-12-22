@@ -100,7 +100,7 @@ pub(super) fn private_parent(path: &str) -> Result<&Path, Fail> {
         if !metadata.is_dir()
             || (owner != 0 && owner != user)
             || (mode & 0o022 != 0 && !(owner == 0 && mode & 0o1000 != 0))
-            || (depth == 0 && (owner != user || mode & 0o7777 != 0o700))
+            || (depth == 0 && (owner != user || mode & 0o777 != 0o700))
         {
             return Err(Fail::Config);
         }
@@ -130,7 +130,7 @@ fn open_private(path: &str, limit: usize) -> Result<File, Fail> {
     let private = |metadata: &fs::Metadata| {
         metadata.is_file()
             && metadata.uid() == user
-            && metadata.mode() & 0o7777 == 0o600
+            && metadata.mode() & 0o777 == 0o600
             && metadata.len() <= limit as u64
     };
     let before = fs::symlink_metadata(path).map_err(|_| Fail::Config)?;
@@ -187,6 +187,12 @@ fn open_private(path: &str, limit: usize) -> Result<File, Fail> {
 #[cfg(not(any(unix, windows)))]
 fn open_private(_path: &str, _limit: usize) -> Result<File, Fail> {
     Err(Fail::Config)
+}
+
+/// The file rules for a store a command reads; its content is the store's.
+pub(super) fn check_private(path: &str) -> Result<(), Fail> {
+    private_parent(path)?;
+    open_private(path, usize::MAX).map(drop)
 }
 
 /// Reads a private file of at most `limit` bytes.

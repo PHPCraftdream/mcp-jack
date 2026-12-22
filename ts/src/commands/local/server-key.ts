@@ -6,7 +6,7 @@ import type { RotationServerStoreOptions } from "../../rotation/server/store-for
 import { ClientUserKey } from "../../user-key/key.js";
 import { parseServerKeyConfig } from "../files/configs.js";
 import type { ServerKeyConfig, SignerEntry } from "../files/configs.js";
-import { checkParent, readPrivate } from "../files/private.js";
+import { checkFile, checkParent, readPrivate } from "../files/private.js";
 import type { Invocation } from "../grammar.js";
 import { CommandError } from "../messages.js";
 import type { Json } from "../output.js";
@@ -32,6 +32,7 @@ export function serverKeyInitialize(invocation: Invocation): void {
 
 export function serverKeyStatus(invocation: Invocation): Json {
   const { config, options } = profile(invocation);
+  checkFile(config.storeFile);
   const found = RotationServerStore.inspect(config.storeFile, options);
   return { store_id: found.storeId, owner_generation: found.ownerGeneration, window: found.window, high_water: found.highWater,
     clock_revision: found.clockRevision, unsafe: found.unsafe, dirty: found.dirty, fenced: found.fenced,
@@ -52,6 +53,7 @@ function loadSigner(entry: SignerEntry): { reference: string; signer: ClientUser
 
 export function serverKeyAnnounce(invocation: Invocation): Json {
   const { config, options } = profile(invocation);
+  checkFile(config.storeFile);
   const reference = invocation.text("reference");
   const kid = invocation.text("kid");
   if (!config.signers.some((entry) => entry.reference === reference && entry.kid === kid)) throw new CommandError("config");

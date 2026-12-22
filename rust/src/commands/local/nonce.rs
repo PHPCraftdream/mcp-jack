@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::commands::documents::{self, NonceDocument, MAX_DOCUMENT_BYTES};
-use crate::commands::files::{private_parent, read_private};
+use crate::commands::files::{check_private, private_parent, read_private};
 use crate::commands::grammar::Invocation;
 use crate::commands::output::{self, Fail};
 use crate::encoding::encode_b64url;
@@ -61,6 +61,7 @@ fn receipts(list: &[DurableReceipt]) -> String {
 
 pub(in crate::commands) fn inspect(call: &Invocation<'_>) -> Result<Option<String>, Fail> {
     let (document, options) = profile(call)?;
+    check_private(&document.path)?;
     let report = inspect_recovery(Path::new(&document.path), &options).map_err(|_| Fail::Config)?;
     Ok(Some(output::object(&[
         ("version", output::value(1)),
@@ -86,6 +87,7 @@ pub(in crate::commands) fn reconcile_terminal(
     call: &Invocation<'_>,
 ) -> Result<Option<String>, Fail> {
     let (document, options) = profile(call)?;
+    check_private(&document.path)?;
     let receipt = documents::receipt(&read_private(
         call.value("receipt-file")?,
         MAX_DOCUMENT_BYTES,

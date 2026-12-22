@@ -34,7 +34,7 @@ func ServerKeyStatus(configPath string) (durable.ServerInspection, error) {
 func ServerKeyAnnounce(configPath, reference, kid string) (ServerKeyPublication, error) {
 	fail := func() (ServerKeyPublication, error) { return ServerKeyPublication{}, command.ErrConfig }
 	config, options, err := OfflineServerKeyProfile(configPath)
-	if err != nil {
+	if err != nil || storage.CheckFile(config.StoreFile) != nil {
 		return fail()
 	}
 	found := false

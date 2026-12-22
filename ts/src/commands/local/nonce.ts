@@ -4,7 +4,7 @@ import type { DurableReceipt } from "../../server/durable/format.js";
 import { parseNonceConfig } from "../files/configs.js";
 import type { NonceConfig } from "../files/configs.js";
 import { exactMembers, integerMember, parseStrict, textMember } from "../files/documents.js";
-import { checkParent, readPrivate } from "../files/private.js";
+import { checkFile, checkParent, readPrivate } from "../files/private.js";
 import type { Invocation } from "../grammar.js";
 import { CommandError } from "../messages.js";
 import type { Json } from "../output.js";
@@ -42,6 +42,7 @@ export function nonceInitialize(invocation: Invocation): void {
 
 export function nonceInspect(invocation: Invocation): Json {
   const config = profile(invocation);
+  checkFile(config.path);
   const found = DurableNonceStore.inspectRecovery(config.path, { deploymentId: config.deploymentId, window: config.window });
   return { version: 1, deployment_id: found.deployment, store_id: found.storeId, store_generation: found.generation,
     owner_generation: found.owner, window: found.window, high_water: found.highWater, dirty: found.dirty, unsafe: found.unsafe,
@@ -51,6 +52,7 @@ export function nonceInspect(invocation: Invocation): Json {
 
 export function nonceReconcile(invocation: Invocation): void {
   const config = profile(invocation);
+  checkFile(config.path);
   const receipt = parseReceipt(readPrivate(invocation.text("receipt-file"), 16384));
   if (invocation.text("confirm-no-redelivery") !== receipt.intentId) throw new CommandError("config");
   DurableNonceStore.reconcileUnknown(config.path, { deploymentId: config.deploymentId, window: config.window },

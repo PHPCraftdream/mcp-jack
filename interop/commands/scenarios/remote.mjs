@@ -407,6 +407,8 @@ function answerScenarios() {
   };
   const protocol = {
     'content-type-text': () => signed(good(), { headers: [['Content-Type', 'text/plain']] }),
+    // A stream type is judged after the signature, like any other.
+    'content-type-stream': () => signed(good(), { headers: [['Content-Type', 'text/event-stream']] }),
     'content-type-missing': () => signed(good(), { headers: [] }),
     'content-type-twice': () => signed(good(), { headers: [json, json] }),
     'content-encoding': () => signed(good(), { headers: [json, ['Content-Encoding', 'identity']] }),

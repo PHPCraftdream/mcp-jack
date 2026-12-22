@@ -29,6 +29,13 @@ export function checkParent(path: string): void {
   }
 }
 
+/** The file rules for a store a command reads; its content is the store's. */
+export function checkFile(path: string): void {
+  checkParent(path);
+  const info = lstatSync(path, { bigint: true });
+  if (!info.isFile() || (!WINDOWS && (info.uid !== effectiveUser() || (info.mode & 0o777n) !== 0o600n))) refuse();
+}
+
 /** Reads a private file of at most `limit` bytes; the caller wipes the result when it is secret. */
 export function readPrivate(path: string, limit: number): Buffer {
   checkParent(path);

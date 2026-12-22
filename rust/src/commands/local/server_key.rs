@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::client::signer::{InMemorySigner, Signer};
 use crate::commands::documents::{self, ServerKeyDocument, SignerDocument, MAX_DOCUMENT_BYTES};
-use crate::commands::files::{private_parent, read_private};
+use crate::commands::files::{check_private, private_parent, read_private};
 use crate::commands::grammar::Invocation;
 use crate::commands::output::{self, Fail};
 use crate::rotation::{
@@ -58,6 +58,7 @@ pub(in crate::commands) fn init_unused(call: &Invocation<'_>) -> Result<Option<S
 
 pub(in crate::commands) fn status(call: &Invocation<'_>) -> Result<Option<String>, Fail> {
     let (document, options) = profile(call)?;
+    check_private(&document.store_file)?;
     let report =
         inspect_server(Path::new(&document.store_file), &options).map_err(|_| Fail::Config)?;
     Ok(Some(output::object(&[
@@ -100,6 +101,7 @@ fn signers(entries: &[SignerDocument]) -> Result<Vec<RotationServerKey>, Fail> {
 
 pub(in crate::commands) fn announce(call: &Invocation<'_>) -> Result<Option<String>, Fail> {
     let (document, options) = profile(call)?;
+    check_private(&document.store_file)?;
     let (reference, kid) = (call.value("reference")?, call.value("kid")?);
     if !document
         .signers
