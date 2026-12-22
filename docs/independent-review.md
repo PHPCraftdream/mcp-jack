@@ -243,3 +243,57 @@ The areas marked "not reached" in section 1 remain unreviewed by me; absence of 
 **Not covered.** The 661 commits in `993b539..aaef49a` describe the interval, not the coverage. Not reviewed as a whole: the Rust API freeze (builders, the typed nonce admission, non-exhaustive outputs), webhooks beyond the cited paths, signed streams outside termination (including the Go and TypeScript pipelines and interop), modern MCP and the official-SDK end-to-end matrix, the Go CLI, gateway and bridge, release and publishing workflows, pre-Windows durable work and the full cross-language matrix, and the rmcp, Tower, Hyper and Tokio integration outside the example.
 
 **Unverified.** Dependency internals, constant-time behavior of the compiled code, the entropy source and zeroization, effective Windows ACLs, real name aliases and reparse points, network shares, directory durability after power loss, live transport behavior, signal-driven shutdown of the example, and the results of CI for any specific revision.
+
+## AI security audit at `aecfc9e` (2026-12-22)
+
+**Method.** Five static AI source reviews (Claude Opus 5.6, high effort), one agent per area and each in its own context: webhooks; signed streams and client verification; server key rotation; server verifier, user management and durable nonces; CLI, user keys and supply chain. Each was asked to refute its own candidates before reporting them. The maintainers re-read every finding against the code before fixing it. **This is an AI audit, not a human or third-party security audit.** The reviewers ran nothing; test bodies, dependency internals and the interop harnesses were read only in part.
+
+**Outcome.** No reviewer found a signature forgery, an authentication bypass, an accepted replay, a rolled-back or forged key announcement, or a connection to an address the tables reject. Three findings were rated High: the bridge could be made to sign a native administration call (C5-1), and two availability defects of the Rust webhook code (WH-1, WH-2).
+
+Every fix below has a regression test. SDKs in parentheses.
+
+| Id | Severity | Finding | Disposition |
+|---|---|---|---|
+| C5-1 | High | A nested member that a second envelope check refused hid the tool name, so the stdio bridge signed a `jack.*` call | Fixed: nested members are read without a second check, and a `tools/call` without a readable name is answered locally |
+| C5-2 | Medium | Four long streams of one user could hold every gateway slot | Fixed: a quarter of `max_concurrent`, at least one slot, is kept for ordinary requests; `max_concurrent: 1` leaves no reserve |
+| C5-3 | Low | A lone case variant of a reserved member (`Method`) passed the gateway filter | Fixed: refused |
+| C5-4 | Low | `jack events receive`: a failed append corrupted the receipt log; a failed output hid the event | Fixed: an incomplete record is removed; the command stops when an event cannot be printed |
+| C5-5 | Low | Dependency build code ran in the job that can publish the crate | Fixed: that job compiles nothing |
+| C5-6 | Low | The staged Go module lacked `webhook/` and `conformance/` | Fixed, and the consumer check imports both |
+| C5-7 | Info | Working notes are part of the Go module; some old checkpoints name a local directory | Not changed; no key or token was found in them |
+| A4-1 | Medium | A removed administrator could return through an invite it had created (all) | Fixed: revoking or demoting deletes the invites of that administrator (spec 03 section 4) |
+| A4-2 | Medium | The `Both` profile forwarded methods other than GET and POST (Rust) | Fixed: the legacy 405 |
+| A4-3 | Low | The body of an unknown key was parsed even when no invite existed (all) | Fixed for that case; with a live invite the body is still parsed, so a public server needs a rate-limited front |
+| A4-4 | Low | State-file errors, with the path, reached the client (Rust) | Fixed: the generic `internal_error` |
+| A4-5 | Low | The modern rules parsed the body differently from the verifier (Rust) | Fixed: both read the same raw members |
+| S-1 | Medium | A stream whose handler failed was signed as complete (all) | Fixed: no end frame, the client reports `stream_truncated`. A Go handler signals failure with `panic(http.ErrAbortHandler)` |
+| S-2 | Medium | Traffic without frames defeated `stream_idle` (Rust, TypeScript) | Fixed |
+| S-3 | Medium | Messages of many short lines were refused as too large (Go, Rust) | Fixed: the cap is on the data value; framing has its own bound |
+| S-4 | Medium | A small hostile `inputSchema` cost memory (Go) or the call stack (TypeScript) | Fixed; a reachable property chain has at most 128 names (spec 04 `C5`) |
+| S-5 | Low | An `auto` client could send `tools/call` twice (TypeScript) | Fixed |
+| S-6 | Low | The end frame at a key cutoff could carry an old timestamp (Rust) | Fixed |
+| S-7 | Low | A connection held open after the end frame was reported idle (Go, Rust) | Fixed |
+| S-8 | Low | An event stream with another status than 200 became a signed 200 (Go) | Fixed: the signed 501 |
+| S-9 | Low | `open_stream` could hang past its deadline (Rust) | Fixed |
+| S-10 | Low | Ignored fields were kept in memory (Go, TypeScript) | Fixed |
+| R-1 | Medium | An unusable key store ended the process while a stream was open (TypeScript) | Fixed: the stream stops unsigned; the store lease is held until it ends |
+| R-2 | Medium | Every open stream re-verified the whole key ring continuously (all) | Fixed: the cutoff is served from the last validated ring |
+| R-3 | Medium | A fenced or closing store made a stream forget its cutoff (Rust) | Fixed: the stream stops unsigned (spec 05 section 5.1) |
+| R-4 | Low | A ring with very long bindings could fill the store file and fence it (Go) | Fixed: refused before the commit |
+| R-5 | Low | The cutoff of the real providers had no test (all) | Fixed |
+| WH-1 | High | Rotated DNS answers were taken for a rebinding, a final failure (Rust) | Fixed |
+| WH-2 | High | The receiver entry point panicked when its card source had to fetch (Rust) | Fixed: the transport runs on its own thread |
+| WH-3 | Medium | Unauthenticated deliveries triggered card fetches (Rust) | Fixed: only after the HMAC verified, one fetch at a time, and a pause after a failure |
+| WH-4 | Medium | Overlapping challenges of one pair cancelled each other (Go, TypeScript) | Fixed |
+| WH-5 | Medium | With `w1` the first event after a challenge was refused (Rust, TypeScript) | Fixed |
+| WH-6 | Medium | A terminated subscription could never return (all) | Fixed: an explicit `Reinstate` / `reinstate` of the application |
+| WH-7 | Medium | Receiver and verification state was never pruned (all) | Fixed: expired entries are swept |
+| WH-8 | Medium | A short outage during re-verification lost the event (all) | Fixed: the challenge follows the R1.8 schedule. The Go verdict lifetime stays capped at one hour |
+| WH-9 | Medium | Key rotation did not reach a running receiver (TypeScript; the tool result in all) | Fixed: the keys and the tool result can be replaced |
+| WH-10 | Low | A panicking enqueue left its id reserved (Rust) | Fixed |
+| WH-11 | Low | The response body overrode a received status (Rust, TypeScript) | Fixed |
+| WH-12 | Low | Two deprecated IPv6 forms were allowed (all) | Fixed: `fec0::/10` and `::ffff:0:0:0/96` are refused |
+| WH-13 | Low | The Jack window was not capped at 120 s (Go, Rust) | Fixed |
+| WH-14 | Low | Failed verifications are neither cached nor rate-limited (all) | Not changed: the per-host limit of `R5.12` is the application's; spec 06 section 9 no longer claims one POST per pair |
+
+**Differences between the SDKs that remain.** An undefined `jack.*` tool in the modern era with missing mirror headers is `403 operation_denied` in Go and the mirror refusal in Rust and TypeScript. The stream concurrency slot is taken before the handler runs in Rust and after it in Go and TypeScript, so there a 429 can follow a side effect; TypeScript counts streams per key id, Go and Rust per name. A handler event that cannot be signed (invalid UTF-8) still ends its stream with an end frame in all three, and TypeScript also refuses an unknown `event:` name. The Rust sender reports every failed challenge as `challenge_failed`, Go keeps the connection category; Rust does not cache the well-known document. A non-string `type` in a key document is `wrong_field_type` in Go and `unknown_type` in Rust and TypeScript. All of these fail closed or are visible to the operator.
