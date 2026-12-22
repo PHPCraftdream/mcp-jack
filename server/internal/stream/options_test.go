@@ -230,49 +230,6 @@ func TestOptionsDefaultsAndHeartbeatGrant(t *testing.T) {
 	}
 }
 
-// TestAcceptsS1Grammar covers the Jack-Accept grammar of 1.1.
-func TestAcceptsS1Grammar(t *testing.T) {
-	single := []struct {
-		in   string
-		want bool
-	}{
-		{"s1", true},
-		{"s1,s2", true},
-		{" s1 , s2 ", true},
-		{"s2, s1", true},
-		{"S1", false},
-		{"s1\t", false},
-		{"s1,,s2", false},
-		{"s1,", false},
-		{"", false},
-		{" ", false},
-		{",s1", false},
-		{"s1 s2", false},
-		{"s1\n", false},
-		{"future-token", false},
-	}
-	for _, c := range single {
-		if got := AcceptsS1([]string{c.in}); got != c.want {
-			t.Errorf("AcceptsS1(%q) = %v, want %v", c.in, got, c.want)
-		}
-	}
-
-	multi := []struct {
-		name   string
-		values []string
-		want   bool
-	}{
-		{"a second line opts in", []string{"s2", "s1"}, true},
-		{"tokens are case sensitive", []string{"s2", "S1"}, false},
-		{"a bad line contributes no token", []string{"bad\tline", "s1"}, true},
-	}
-	for _, c := range multi {
-		if got := AcceptsS1(c.values); got != c.want {
-			t.Errorf("%s: AcceptsS1(%q) = %v, want %v", c.name, c.values, got, c.want)
-		}
-	}
-}
-
 // TestLimiterBoundsPerIdentity covers the per-identity bound of 3.3.
 func TestLimiterBoundsPerIdentity(t *testing.T) {
 	limiter := NewLimiter(2)

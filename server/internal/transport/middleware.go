@@ -18,6 +18,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/internal/jackaccept"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/modern"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/rpcbody"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/stream"
@@ -493,7 +494,7 @@ func (h *handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 	ctx = verify.WithIdentity(ctx, res.Identity)
 	// 1.1, 3.8: only a modern-era POST that opted in may stream, and only when
 	// its body was a request with a JSON-RPC id.
-	optIn := modernEra && r.Method == http.MethodPost && stream.AcceptsS1(r.Header.Values("Jack-Accept"))
+	optIn := modernEra && r.Method == http.MethodPost && jackaccept.AcceptsS1(r.Header.Values("Jack-Accept"))
 	admissible := false
 	if optIn {
 		if msg, ok := rpcbody.Classify(body); ok && msg.Kind == rpcbody.KindRequest &&

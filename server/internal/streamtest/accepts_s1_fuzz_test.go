@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/PHPCraftdream/mcp-jack/server/internal/stream"
+	"github.com/PHPCraftdream/mcp-jack/internal/jackaccept"
 )
 
 // acceptsS1Oracle models the documented Jack-Accept token grammar independently
@@ -81,7 +81,7 @@ func FuzzAcceptsS1(f *testing.F) {
 					t.Fatalf("AcceptsS1(%q) panicked: %v", values, recovered)
 				}
 			}()
-			got = stream.AcceptsS1(values)
+			got = jackaccept.AcceptsS1(values)
 		}()
 		want := acceptsS1Oracle(values...)
 		if got != want {
