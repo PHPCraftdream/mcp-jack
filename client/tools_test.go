@@ -266,10 +266,10 @@ func TestAdminListDecodesWrappers(t *testing.T) {
 			return
 		}
 		srv.writeSignedJSON(w, auth, http.StatusOK, rpcResultBody(json.RawMessage(
-			`{"invites":[{"invite_id":"iv1","admin":false,"created_by":"k1","created_at":1767225500,"expires_at":1767228600}]}`)))
+			`{"invites":[{"invite_id":"iv1","admin":false,"created_by":"k1","created_at":1767225500,"expires_at":1767228600}],"used_invites":[{"invite_id":"iv2","admin":true,"created_by":"k1","created_at":1767225400,"expires_at":1767228500,"used_by":"k2","used_at":1767225450}]}`)))
 	}
 
-	client := newFixtureClient(t, srv, seedSignerByName(t, "alice"), "assryd677-uYrqD4v-7HYw", "assryd677-uYrqD4v-7HYw")
+	client := newFixtureClient(t, srv, seedSignerByName(t, "alice"), "assryd677-uYrqD4v-7HYw", "assryd677-uYrqD4v-7HYw", "assryd677-uYrqD4v-7HYw")
 
 	users, err := client.AdminUserList(context.Background())
 	if err != nil {
@@ -300,6 +300,15 @@ func TestAdminListDecodesWrappers(t *testing.T) {
 	}
 	if invites[0].ExpiresAt != 1767228600 {
 		t.Errorf("invites[0].ExpiresAt = %d, want 1767228600", invites[0].ExpiresAt)
+	}
+
+	used, err := client.AdminUsedInviteList(context.Background())
+	want := []UsedInviteEntry{{
+		InviteListEntry: InviteListEntry{InviteID: "iv2", Admin: true, CreatedBy: "k1", CreatedAt: 1767225400, ExpiresAt: 1767228500},
+		UsedBy:          "k2", UsedAt: 1767225450,
+	}}
+	if err != nil || !reflect.DeepEqual(used, want) {
+		t.Fatalf("AdminUsedInviteList = %+v, %v; want %+v", used, err, want)
 	}
 }
 

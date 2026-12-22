@@ -366,3 +366,31 @@ func TestBoundedGatewayStateKeepsTheLiveInviteCheck(t *testing.T) {
 		t.Fatal("the wrapper does not follow the expiry of the stored invite")
 	}
 }
+
+// TestBoundedGatewayStateDropsOldestUsedInvites: records of used invites are
+// history and must not stop an administrator from creating new ones.
+func TestBoundedGatewayStateDropsOldestUsedInvites(t *testing.T) {
+	state := server.NewMemoryState()
+	bounded := boundedState{state}
+	if err := bounded.Update(func(edit *server.StateEdit) error {
+		for index := range maxInvites {
+			usedAt := int64(5000 - index)
+			edit.PutInvite(server.InviteRecord{InviteID: strconv.Itoa(index), UsedBy: "someone", UsedAt: &usedAt})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bounded.Update(func(edit *server.StateEdit) error {
+		edit.PutInvite(server.InviteRecord{InviteID: "open"})
+		return nil
+	}); err != nil {
+		t.Fatalf("used invites block a new one: %v", err)
+	}
+	if _, ok := state.LookupInvite("open"); !ok || len(state.View().Invites) != maxInvites {
+		t.Fatalf("stored invites = %d, open one found = %v", len(state.View().Invites), ok)
+	}
+	if _, ok := state.LookupInvite(strconv.Itoa(maxInvites - 1)); ok {
+		t.Fatal("a newer used invite was dropped instead of the oldest")
+	}
+}

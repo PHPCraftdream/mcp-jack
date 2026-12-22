@@ -514,3 +514,24 @@ func TestMutantSS12RetryMutating(t *testing.T) {
 	stateMutant(t, "SS-12", func(inner server.StateStore) server.StateStore { return ss12RetryMutating{inner} },
 		"a commit-conflict retry re-runs the callback", memoryStateFactory{})
 }
+
+// ss9ForgetsUse models a store with an own record type that has no room for
+// used_by and used_at: a used invite comes back as an open one.
+type ss9ForgetsUse struct{ server.StateStore }
+
+func (w ss9ForgetsUse) Update(u server.StateUpdate) error {
+	return w.StateStore.Update(func(edit *server.StateEdit) error {
+		for _, v := range edit.Invites() {
+			if v.UsedBy == "ss9-user" {
+				v.UsedBy, v.UsedAt = "", nil
+				edit.PutInvite(v)
+			}
+		}
+		return u(edit)
+	})
+}
+
+func TestMutantSS9ForgetsUse(t *testing.T) {
+	stateMutant(t, "SS-9", func(inner server.StateStore) server.StateStore { return ss9ForgetsUse{inner} },
+		"callback edit !=", memoryStateFactory{})
+}

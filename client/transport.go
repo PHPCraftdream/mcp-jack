@@ -92,10 +92,10 @@ func signerFrom(ctx context.Context) Signer {
 	return s
 }
 
-// withFixedNow pins ONLY the signing clock for one request: the rotate proof
-// ts must equal the header ts (spec 03 section 3.1). Response verification
+// WithSigningTime pins ONLY the signing clock for one request: the ts of a rotate
+// or enrollment proof must equal the header ts (spec 03 sections 3.1 and 3.2). Response verification
 // never uses it and always samples the transport clock afresh.
-func withFixedNow(ctx context.Context, now time.Time) context.Context {
+func WithSigningTime(ctx context.Context, now time.Time) context.Context {
 	return context.WithValue(ctx, fixedNowKeyType{}, now)
 }
 

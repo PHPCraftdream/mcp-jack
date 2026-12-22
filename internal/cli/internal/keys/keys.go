@@ -10,6 +10,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/client"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
@@ -101,11 +102,16 @@ func Enroll(ctx context.Context, configPath, invitePath, name string) error {
 		return err
 	}
 	defer clear(code)
-	if _, err := jack.DecodeBase64URLFixed(string(code), 32); err != nil {
+	// The proof and the request must carry the same ts.
+	now := time.Now()
+	inviteKey, inviteProof, err := jack.EnrollProof(string(code), conn.Aud, conn.Signer.KID(), name, now.Unix())
+	if err != nil {
 		return command.ErrConfig
 	}
+	ctx = client.WithSigningTime(ctx, now)
 	body, err := conn.NativeBody(server.ToolEnroll, map[string]string{
-		"code": string(code), "name": name, "public_key": jack.EncodeBase64URL(conn.Signer.PublicKey()),
+		"invite_key": inviteKey, "invite_proof": inviteProof,
+		"name": name, "public_key": jack.EncodeBase64URL(conn.Signer.PublicKey()),
 	})
 	if err != nil {
 		return command.ErrConfig

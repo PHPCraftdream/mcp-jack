@@ -139,10 +139,14 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 		t.Fatal(err)
 	}
 	kid := signer.KID()
+	inviteKey, inviteProof, err := jack.EnrollProof(string(code), "svc", signer.KID(), "first-admin", time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
 	body, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": server.ToolEnroll, "arguments": map[string]string{
-			"code": string(code), "name": "first-admin", "public_key": jack.EncodeBase64URL(signer.PublicKey()),
+			"invite_key": inviteKey, "invite_proof": inviteProof, "name": "first-admin", "public_key": jack.EncodeBase64URL(signer.PublicKey()),
 		}},
 	})
 	if err != nil {

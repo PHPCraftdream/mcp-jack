@@ -1,7 +1,7 @@
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { b64u, sha256, kidOf, requestSigningString, rotateProofString, validatePublicKey, malleateSignature, forgeSmallOrderRSig } from '../reference-verifier.mjs';
+import { b64u, sha256, kidOf, requestSigningString, rotateProofString, enrollProofString, inviteKeyOf, validatePublicKey, malleateSignature, forgeSmallOrderRSig } from '../reference-verifier.mjs';
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const NOW = 1767225600; // 2026-01-01T00:00:00Z
@@ -75,7 +75,9 @@ export const callRaw = (name, argsText) => `{"jsonrpc":"2.0","id":1,"method":"to
 export const rawArg = (args, key, literal) =>
   JSON.stringify({ ...args, [key]: `@@${key}@@` }).replace(JSON.stringify(`@@${key}@@`), literal);
 export const codeOf = (label) => b64u(sha256(`seeded invite ${label}`));
-export const inviteIdOf = (code) => b64u(sha256(Buffer.from(code, 'base64url')));
+export const inviteIdOf = (code) => inviteKeyOf(code).invite_id;
+export const enrollProof = (code, { kid, name, ts = NOW, aud = AUD }) =>
+  b64u(sign(null, Buffer.from(enrollProofString({ aud, kid, name, ts }), 'utf8'), inviteKeyOf(code).priv));
 export const rotateProof = (newName, oldName, signer = newName, ts = NOW) =>
   sigOf(signer, rotateProofString({ aud: AUD, oldKid: K[oldName].kid, newKid: K[newName].kid, ts }));
 
@@ -247,6 +249,7 @@ export const shadowInit = (ini) => ({
     invite_id: r.invite_id, admin: r.admin === true, created_by: r.created_by,
     created_at: r.created_at, expires_at: r.expires_at,
     ...(r.key_ttl_seconds !== undefined ? { key_ttl_seconds: r.key_ttl_seconds } : {}),
+    ...(r.used_by !== undefined ? { used_by: r.used_by, used_at: r.used_at } : {}),
   })),
 });
 export const durableShadow = (shadow, generated) => ({
@@ -256,6 +259,7 @@ export const durableShadow = (shadow, generated) => ({
       invite_id: generated.has(r.invite_id) ? PLACEHOLDER : r.invite_id,
       admin: r.admin === true, created_by: r.created_by, created_at: r.created_at, expires_at: r.expires_at,
       ...(r.key_ttl_seconds !== undefined ? { key_ttl_seconds: r.key_ttl_seconds } : {}),
+      ...(r.used_by !== undefined ? { used_by: r.used_by, used_at: r.used_at } : {}),
     }))
     .sort(inviteOrder(generated)),
 });
@@ -266,6 +270,7 @@ export const durableState = (state, generated) => ({
       invite_id: generated.has(r.invite_id) ? PLACEHOLDER : r.invite_id,
       admin: r.admin === true, created_by: r.created_by, created_at: r.created_at, expires_at: r.expires_at,
       ...(r.key_ttl_seconds !== undefined ? { key_ttl_seconds: r.key_ttl_seconds } : {}),
+      ...(r.used_by !== undefined ? { used_by: r.used_by, used_at: r.used_at } : {}),
     }))
     .sort(inviteOrder(generated)),
 });
@@ -275,34 +280,56 @@ export const rawDurable = (state) => JSON.parse(JSON.stringify({ keys: state.reg
 // Raw-JSON bodies (callRaw/rawArg) carry arguments the spread model cannot read.
 export const shadowArgs = (s) => (typeof s.args === 'string' ? JSON.parse(s.args) : s.model ?? s.args) ?? {};
 
+const USED_INVITE_SECONDS = 604800;
+const liveRecord = (r) => r.used_by === undefined && NOW < r.expires_at;
+const keptRecord = (r) => (r.used_by === undefined ? NOW < r.expires_at : NOW < r.used_at + USED_INVITE_SECONDS);
+const inviteOfKey = (shadow, inviteKey) => shadow.invites.find((r) => r.invite_id === kidOfB64(inviteKey) && liveRecord(r));
+const dropDead = (shadow) => { shadow.invites = shadow.invites.filter(keptRecord); };
+const dropCreatedBy = (shadow, kid) => {
+  shadow.invites = shadow.invites.filter((r) => r.used_by !== undefined || r.created_by !== kid);
+};
+const recordView = (r) => ({
+  invite_id: r.invite_id, admin: r.admin, created_by: r.created_by, created_at: r.created_at, expires_at: r.expires_at,
+});
+
 // Applies an accepted step's effect to the shadow. Rejections never reach this.
 export function shadowApply(shadow, s, kid) {
   const args = shadowArgs(s);
   const tool = s.tool;
   const caller = shadow.users.find((e) => e.kid === K[s.key].kid);
   if (tool === 'jack.enroll') {
-    const invite = shadow.invites.find((r) => r.invite_id === inviteIdOf(args.code) && NOW < r.expires_at);
-    shadow.invites.splice(shadow.invites.indexOf(invite), 1);
+    const invite = inviteOfKey(shadow, args.invite_key);
+    dropDead(shadow);
+    invite.used_by = kid;
+    invite.used_at = NOW;
     shadow.users.push({ kid, public_key: args.public_key, name: args.name, admin: invite.admin, not_before: null, not_after: invite.key_ttl_seconds ? NOW + invite.key_ttl_seconds : null });
   } else if (tool === 'jack.admin.user.create') {
     shadow.users.push({ kid: kidOfB64(args.public_key), public_key: args.public_key, name: args.name, admin: args.admin === true, not_before: args.not_before ?? null, not_after: args.not_after ?? null });
   } else if (tool === 'jack.admin.user.set_admin') {
     shadow.users.find((e) => e.kid === args.kid).admin = args.admin;
+    if (!args.admin) dropCreatedBy(shadow, args.kid);
   } else if (tool === 'jack.admin.user.revoke') {
     shadow.users.splice(shadow.users.findIndex((e) => e.kid === args.kid), 1);
+    dropCreatedBy(shadow, args.kid);
   } else if (tool === 'jack.key.rotate') {
+    for (const r of shadow.invites) {
+      if (r.created_by === caller.kid) r.created_by = kidOfB64(args.public_key);
+      if (r.used_by === caller.kid) r.used_by = kidOfB64(args.public_key);
+    }
     caller.kid = kidOfB64(args.public_key);
     caller.public_key = args.public_key;
   } else if (tool === 'jack.admin.invite.create') {
     // Codes created by the server are scrubbed to PLACEHOLDER on the got side,
     // so the shadow can use the same marker as its invite id.
+    dropDead(shadow);
     shadow.invites.push({
       invite_id: PLACEHOLDER, admin: args.admin === true, created_by: caller.kid,
       created_at: NOW, expires_at: NOW + (args.ttl_seconds ?? 3600),
       ...(args.key_ttl_seconds !== undefined ? { key_ttl_seconds: args.key_ttl_seconds } : {}),
     });
   } else if (tool === 'jack.admin.invite.revoke') {
-    shadow.invites.splice(shadow.invites.findIndex((r) => r.invite_id === args.invite_id && NOW < r.expires_at), 1);
+    dropDead(shadow);
+    shadow.invites.splice(shadow.invites.findIndex((r) => r.invite_id === args.invite_id && liveRecord(r)), 1);
   }
 }
 
@@ -341,15 +368,16 @@ export function expectStep(shadow, generated, s, key, tuple) {
     else if (s.tool === 'jack.admin.user.revoke') want.structured = { kid: args.kid };
     else if (s.tool === 'jack.key.rotate') want.structured = { kid: kidOfB64(args.public_key) };
     else if (s.tool === 'jack.enroll') {
-      const invite = shadow.invites.find((r) => r.invite_id === inviteIdOf(args.code) && NOW < r.expires_at);
+      const invite = inviteOfKey(shadow, args.invite_key);
       want.structured = { kid, name: args.name, admin: invite.admin };
     } else if (s.tool === 'jack.admin.invite.create') {
       want.structured = { invite_id: PLACEHOLDER, code: PLACEHOLDER, expires_at: NOW + (args.ttl_seconds ?? 3600) };
     } else if (s.tool === 'jack.admin.invite.list') {
       want.structured = {
-        invites: shadow.invites.filter((r) => NOW < r.expires_at).map((r) => ({
-          invite_id: r.invite_id, admin: r.admin, created_by: r.created_by, created_at: r.created_at, expires_at: r.expires_at,
-        })),
+        invites: shadow.invites.filter(liveRecord).map(recordView),
+        used_invites: shadow.invites.filter((r) => r.used_by !== undefined && keptRecord(r))
+          .sort((a, b) => a.used_at - b.used_at || (a.invite_id < b.invite_id ? -1 : 1))
+          .map((r) => ({ ...recordView(r), used_by: r.used_by, used_at: r.used_at })),
       };
     } else if (s.tool === 'jack.admin.invite.revoke') want.structured = { invite_id: args.invite_id };
     shadowApply(shadow, s, kid);

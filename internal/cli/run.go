@@ -39,6 +39,7 @@ jack user-get --config FILE --kid KID
 jack user-revoke --config FILE --kid KID
 jack invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]
 jack invite-list --config FILE
+jack invite-list-used --config FILE
 jack invite-revoke --config FILE --invite-id ID
 
 nonce-init-unused: only for a deployment that has never accepted requests.
@@ -115,7 +116,7 @@ func run(ctx context.Context, args []string, streams IO) error {
 		return runServerKeyCommand(ctx, args, streams)
 	case "nonce-init-unused", "nonce-reconcile-terminal", "nonce-inspect":
 		return runNonceCommand(ctx, args, streams)
-	case "invite-create", "invite-list", "invite-revoke":
+	case "invite-create", "invite-list", "invite-list-used", "invite-revoke":
 		return runInviteCommand(ctx, args, streams)
 	case "user-create", "user-list", "user-get", "user-revoke", "user-set-admin":
 		return runUserCommand(ctx, args, streams)

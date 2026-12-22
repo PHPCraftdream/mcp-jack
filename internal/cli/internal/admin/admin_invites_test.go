@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -54,16 +53,15 @@ func TestCLIInvitesCreateListRevokeKeepCodePrivate(t *testing.T) {
 		if err != nil || len(code) != 43 {
 			t.Fatal("private code file missing or malformed")
 		}
-		decoded, err := jack.DecodeBase64URLFixed(string(code), 32)
+		inviteKey, err := jack.InviteKey(string(code))
 		if err != nil {
 			t.Fatal("code is not canonical")
 		}
-		digest := sha256.Sum256(decoded)
 		var ack struct {
 			InviteID  string `json:"invite_id"`
 			ExpiresAt int64  `json:"expires_at"`
 		}
-		if json.Unmarshal(out.Bytes(), &ack) != nil || ack.InviteID != jack.EncodeBase64URL(digest[:]) || out.Closed || bytes.Contains(out.Bytes(), code) || bytes.Contains(diagnostics.Bytes(), code) || bytes.Contains(diagnostics.Bytes(), []byte(path)) {
+		if json.Unmarshal(out.Bytes(), &ack) != nil || ack.InviteID != jack.KeyID(inviteKey.Public().(ed25519.PublicKey)) || out.Closed || bytes.Contains(out.Bytes(), code) || bytes.Contains(diagnostics.Bytes(), code) || bytes.Contains(diagnostics.Bytes(), []byte(path)) {
 			t.Fatal("public receipt invalid, output closed or code/path disclosed")
 		}
 		found := false
@@ -110,6 +108,21 @@ func TestCLIInvitesCreateListRevokeKeepCodePrivate(t *testing.T) {
 			t.Fatal("invite list disclosed code")
 		}
 	}
+	usedAt := time.Now().Unix()
+	if err := state.Update(func(e *server.StateEdit) error {
+		e.PutInvite(server.InviteRecord{InviteID: "used-invite", CreatedBy: caller.Kid, CreatedAt: 1, ExpiresAt: 2, UsedBy: caller.Kid, UsedAt: &usedAt})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var usedListing clitest.AdminTestOutput
+	if cli.Run(context.Background(), []string{"invite-list-used", "--config", config}, cli.IO{Out: &usedListing}) != 0 {
+		t.Fatal("used invite list failed")
+	}
+	var used []client.UsedInviteEntry
+	if json.Unmarshal(usedListing.Bytes(), &used) != nil || len(used) != 1 || used[0].InviteID != "used-invite" || used[0].UsedBy != caller.Kid || used[0].UsedAt != usedAt {
+		t.Fatalf("wrong used invite list: %s", usedListing.String())
+	}
 	for _, id := range ids {
 		var out clitest.AdminTestOutput
 		args := []string{"invite-revoke", "--config", config, "--invite-id", id}
@@ -122,7 +135,7 @@ func TestCLIInvitesCreateListRevokeKeepCodePrivate(t *testing.T) {
 		}
 	}
 	var empty clitest.AdminTestOutput
-	if cli.Run(context.Background(), []string{"invite-list", "--config", config}, cli.IO{Out: &empty}) != 0 || empty.String() != "[]\n" || len(state.View().Invites) != 0 || forwarded.Load() != 0 {
+	if cli.Run(context.Background(), []string{"invite-list", "--config", config}, cli.IO{Out: &empty}) != 0 || empty.String() != "[]\n" || len(state.View().Invites) != 1 || forwarded.Load() != 0 {
 		t.Fatal("revoked invites remain, empty list malformed or native tool forwarded")
 	}
 }
@@ -159,8 +172,11 @@ func TestCLIInviteValidatesAuthenticatedCodeIdentityBeforeWriting(t *testing.T) 
 	}
 	cfg.ServerPublicKey, cfg.ServerKID = jack.EncodeBase64URL(public), jack.KeyID(public)
 	code := jack.EncodeBase64URL(make([]byte, 32))
-	digest := sha256.Sum256(make([]byte, 32))
-	id := jack.EncodeBase64URL(digest[:])
+	inviteKey, err := jack.InviteKey(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := jack.KeyID(inviteKey.Public().(ed25519.PublicKey))
 	for _, valid := range []bool{false, true} {
 		t.Run(map[bool]string{false: "wrong-id", true: "valid-control"}[valid], func(t *testing.T) {
 			resultID := id

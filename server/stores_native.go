@@ -10,7 +10,6 @@ import (
 	"io"
 
 	audit "github.com/PHPCraftdream/mcp-jack/server/internal/audit"
-	"github.com/PHPCraftdream/mcp-jack/server/internal/invite"
 	native "github.com/PHPCraftdream/mcp-jack/server/internal/native"
 	nonce "github.com/PHPCraftdream/mcp-jack/server/internal/nonce"
 	stateimpl "github.com/PHPCraftdream/mcp-jack/server/internal/state"
@@ -160,11 +159,4 @@ func NewNativeTools(opts NativeOptions) *Native {
 // start-up or an operator command, never from a network handler.
 func BootstrapAdmin(state StateStore, now, ttlSeconds int64, opts NativeOptions) (string, error) {
 	return native.BootstrapAdmin(state, now, ttlSeconds, opts)
-}
-
-// inviteIDOf forwards to invite.InviteIDOf so the remaining root tests
-// (enroll_gate_test.go and verify_test.go) keep working unchanged until they
-// consolidate on the internal package.
-func inviteIDOf(rawCode []byte) string {
-	return invite.InviteIDOf(rawCode)
 }

@@ -1,8 +1,9 @@
 // Reference implementation of the mcp-jack v1 verification algorithm.
 // It exists to cross-check the fixtures against the spec text; it is not a product SDK.
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, verify } from 'node:crypto';
 
 const SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+const PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 
 export const b64u = (buf) => Buffer.from(buf).toString('base64url');
 export const sha256 = (buf) => createHash('sha256').update(buf).digest();
@@ -116,6 +117,19 @@ export const responseSigningString = ({ status, reqSig, kid, ts, body }) =>
 
 export const rotateProofString = ({ aud, oldKid, newKid, ts }) =>
   ['mcp-jack/v1/rotate', aud, oldKid, newKid, String(ts)].join('\n');
+
+export const enrollProofString = ({ aud, kid, name, ts }) =>
+  ['mcp-jack/v1/enroll', aud, kid, name, String(ts)].join('\n');
+
+// The invite key of a code (spec 03 section 3.2): its seed is the hash of a
+// domain line and the canonical code text; the invite id is the hash of its
+// public key, so the stored record reveals neither the code nor the key.
+export function inviteKeyOf(code) {
+  const seed = sha256(`mcp-jack/v1/invite-key\n${code}`);
+  const priv = createPrivateKey({ key: Buffer.concat([PKCS8_PREFIX, seed]), format: 'der', type: 'pkcs8' });
+  const pub = createPublicKey(priv).export({ format: 'der', type: 'spki' }).subarray(-32);
+  return { seed, priv, invite_key: b64u(pub), invite_id: kidOf(pub) };
+}
 
 const REQUEST_PARAMS = ['kid', 'ts', 'nonce', 'sig'];
 const RESPONSE_PARAMS = ['kid', 'ts', 'sig'];
@@ -248,7 +262,7 @@ export function validateRegistry(doc) {
 }
 
 // Load-time state-file validation (spec 03 section 10). Returns null when valid, else a reason.
-const INVITE_FIELDS = ['invite_id', 'admin', 'created_by', 'created_at', 'expires_at', 'key_ttl_seconds'];
+const INVITE_FIELDS = ['invite_id', 'admin', 'created_by', 'created_at', 'expires_at', 'key_ttl_seconds', 'used_by', 'used_at'];
 export function validateStateFile(doc) {
   if (!isObj(doc) || doc.version !== 1 || !Array.isArray(doc.keys) || !Array.isArray(doc.invites)) return 'document';
   if (!hasOnly(doc, ['version', 'keys', 'invites'])) return unknownField(doc, ['version', 'keys', 'invites']);
@@ -272,6 +286,9 @@ export function validateStateFile(doc) {
     }
     if (r.created_at > r.expires_at) return 'expires_at';
     if (r.key_ttl_seconds !== undefined && (!inInt64(r.key_ttl_seconds) || r.key_ttl_seconds < 1 || r.key_ttl_seconds > 31536000)) return 'key_ttl_seconds';
+    if (('used_by' in r) !== ('used_at' in r)) return 'used_by and used_at';
+    if ('used_by' in r && (typeof r.used_by !== 'string' || r.used_by === '')) return 'used_by';
+    if ('used_at' in r && (!inInt64(r.used_at) || r.used_at < 0)) return 'used_at';
     if (inviteIds.has(r.invite_id)) return 'duplicate_invite_id';
     inviteIds.add(r.invite_id);
   }
@@ -443,13 +460,25 @@ function unacceptableBodyText(text) {
   return false;
 }
 
-// A live invite for a submitted code: canonical 32-byte base64url string, the invite
-// exists and now < expires_at (spec 03 section 3.2). Read-only.
-function liveInvite(state, code) {
-  const raw = strictB64u(code, 32);
-  if (!raw) return null;
-  const id = b64u(sha256(raw));
-  return state.invites.find((i) => i.invite_id === id && state.now < i.expires_at) ?? null;
+const isLive = (invite, now) => invite.used_by === undefined && now < invite.expires_at;
+
+// A used record is kept this long after the enrollment (spec 03 section 3.3).
+const USED_INVITE_SECONDS = 604800;
+const isKept = (invite, now) => (invite.used_by === undefined
+  ? now < invite.expires_at
+  : now < invite.used_at + USED_INVITE_SECONDS);
+
+// The live invite an enrollment proves (spec 03 section 3.2): invite_key hashes to
+// a live invite and invite_proof verifies with it over this aud, kid, name and ts.
+// Read-only.
+function provenInvite(state, args, kid, ts) {
+  const raw = strictB64u(args.invite_key, 32);
+  if (!raw || typeof args.name !== 'string' || !strictB64u(args.invite_proof, 64)) return null;
+  const id = kidOf(raw);
+  const invite = state.invites.find((i) => i.invite_id === id && isLive(i, state.now));
+  if (!invite) return null;
+  const message = enrollProofString({ aud: state.aud, kid, name: args.name, ts });
+  return verifySig(args.invite_key, message, args.invite_proof) ? invite : null;
 }
 
 function classify(body) {
@@ -490,6 +519,11 @@ const bad = () => new Rej(400, 'invalid_params');
 const view = (e) => ({
   kid: e.kid, public_key: e.public_key, name: e.name, admin: isAdmin(e),
   not_before: e.not_before ?? null, not_after: e.not_after ?? null,
+});
+
+const inviteView = (i) => ({
+  invite_id: i.invite_id, admin: i.admin === true, created_by: i.created_by,
+  created_at: i.created_at, expires_at: i.expires_at,
 });
 
 // Verified caller identity handed to the wrapped handler (spec 02 section 3).
@@ -555,13 +589,18 @@ function nativeCall(tool, rawArgs, ctx) {
   const { state, caller, kid, ts, hooks, rawNumberText } = ctx;
   const entries = state.registry.keys;
   const find = (k) => entries.find((e) => e.kid === k);
+  const purge = () => { state.invites = state.invites.filter((i) => isKept(i, state.now)); };
+  // An administrator that lost its rights must not return through an invite it kept
+  // (spec 03 section 4 rule 3); used records stay.
+  const dropInvitesOf = (k) => { state.invites = state.invites.filter((i) => i.used_by !== undefined || i.created_by !== k); };
 
   if (tool === 'jack.enroll') {
     if (caller) throw new Rej(409, 'key_exists');
     const args = argObject(rawArgs);
-    if (typeof args.code !== 'string' || typeof args.name !== 'string' || !NAME_RE.test(args.name)) throw bad();
+    if (typeof args.invite_key !== 'string' || typeof args.invite_proof !== 'string'
+      || typeof args.name !== 'string' || !NAME_RE.test(args.name)) throw bad();
     // Re-check and consume atomically; a race after the pre-auth check ends here.
-    const invite = liveInvite(state, args.code);
+    const invite = provenInvite(state, args, kid, ts);
     if (!invite) throw new Rej(403, 'invalid_invite');
     if (entries.some((e) => e.name === args.name)) throw new Rej(409, 'name_taken');
     const entry = {
@@ -569,7 +608,9 @@ function nativeCall(tool, rawArgs, ctx) {
       not_before: null, not_after: invite.key_ttl_seconds ? state.now + invite.key_ttl_seconds : null,
     };
     entries.push(entry);
-    state.invites.splice(state.invites.indexOf(invite), 1);
+    purge();
+    invite.used_by = kid;
+    invite.used_at = state.now;
     return { kid, name: entry.name, admin: entry.admin };
   }
 
@@ -588,6 +629,10 @@ function nativeCall(tool, rawArgs, ctx) {
       && verifySig(args.public_key, rotateProofString({ aud: state.aud, oldKid: caller.kid, newKid, ts }), args.proof);
     if (!proofOk) throw new Rej(400, 'invalid_proof');
     if (find(newKid)) throw new Rej(409, 'key_exists');
+    for (const i of state.invites) {
+      if (i.created_by === caller.kid) i.created_by = newKid;
+      if (i.used_by === caller.kid) i.used_by = newKid;
+    }
     caller.kid = newKid;
     caller.public_key = args.public_key;
     return { kid: newKid };
@@ -630,6 +675,7 @@ function nativeCall(tool, rawArgs, ctx) {
       if (isAdmin(target) && admin === false && isActive(target, state.now)
         && leavesNoActiveAdmin(entries.filter((e) => e !== target), state.now)) throw new Rej(409, 'last_admin');
       target.admin = admin;
+      if (!admin) dropInvitesOf(target.kid);
       return view(target);
     }
 
@@ -640,6 +686,7 @@ function nativeCall(tool, rawArgs, ctx) {
       if (isAdmin(target) && isActive(target, state.now)
         && leavesNoActiveAdmin(entries.filter((e) => e !== target), state.now)) throw new Rej(409, 'last_admin');
       entries.splice(entries.indexOf(target), 1);
+      dropInvitesOf(target.kid);
       return { kid: target.kid };
     }
 
@@ -649,27 +696,29 @@ function nativeCall(tool, rawArgs, ctx) {
       const keyTtl = args.key_ttl_seconds === undefined ? null : argInt(args.key_ttl_seconds, 1, 31536000, rawNumberText('key_ttl_seconds'));
       const code = hooks.newCode(state);
       const invite = {
-        invite_id: b64u(sha256(Buffer.from(code, 'base64url'))), admin, created_by: caller.kid,
+        invite_id: inviteKeyOf(code).invite_id, admin, created_by: caller.kid,
         created_at: state.now, expires_at: state.now + ttl,
         // Present only when the invite sets a key expiry; null is never stored (spec 03 section 3.3).
         ...(keyTtl !== null ? { key_ttl_seconds: keyTtl } : {}),
       };
+      purge();
       state.invites.push(invite);
       return { invite_id: invite.invite_id, code, expires_at: invite.expires_at };
     }
 
     case 'jack.admin.invite.list':
       return {
-        invites: state.invites.filter((i) => state.now < i.expires_at).map((i) => ({
-          invite_id: i.invite_id, admin: i.admin === true, created_by: i.created_by,
-          created_at: i.created_at, expires_at: i.expires_at,
-        })),
+        invites: state.invites.filter((i) => isLive(i, state.now)).map(inviteView),
+        used_invites: state.invites.filter((i) => i.used_by !== undefined && isKept(i, state.now))
+          .sort((a, b) => a.used_at - b.used_at || (a.invite_id < b.invite_id ? -1 : 1))
+          .map((i) => ({ ...inviteView(i), used_by: i.used_by, used_at: i.used_at })),
       };
 
     case 'jack.admin.invite.revoke': {
       if (typeof args.invite_id !== 'string') throw bad();
-      const invite = state.invites.find((i) => i.invite_id === args.invite_id && state.now < i.expires_at);
+      const invite = state.invites.find((i) => i.invite_id === args.invite_id && isLive(i, state.now));
       if (!invite) throw new Rej(404, 'unknown_target');
+      purge();
       state.invites.splice(state.invites.indexOf(invite), 1);
       return { invite_id: invite.invite_id };
     }
@@ -704,14 +753,14 @@ export function verifyRequest(req, state, hooks = defaultHooks) {
     verifyKey = caller.public_key;
   } else {
     // Enrollment exception (spec 01 section 4, 03 section 3.2). Order: POST, acceptable
-    // jack.enroll tools/call with object arguments, live invite for `code`, public_key
+    // jack.enroll tools/call with object arguments, proven live invite, public_key
     // string, valid key (400), hash == kid. Everything else is the ordinary unknown_key.
     const parsed = req.method === 'POST' ? classify(body) : null;
     const args = parsed?.kind === 'request' && parsed.msg.method === 'tools/call' && parsed.msg.params?.name === 'jack.enroll'
       ? parsed.msg.params.arguments
       : undefined;
     if (!isObj(args)) return reject(401, 'unknown_key');
-    if (!liveInvite(state, args.code)) return reject(401, 'unknown_key');
+    if (!provenInvite(state, args, p.kid, p.ts)) return reject(401, 'unknown_key');
     const submitted = args.public_key;
     if (typeof submitted !== 'string') return reject(401, 'unknown_key');
     const raw = strictB64u(submitted, 32);

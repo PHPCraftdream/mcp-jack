@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/testfixture"
 	"github.com/PHPCraftdream/mcp-jack/spec"
 )
 
@@ -127,10 +129,10 @@ func TestAdminSequences(t *testing.T) {
 }
 
 func TestClockStepBackDoesNotReviveExpiredEnrollmentInvite(t *testing.T) {
-	rawCode, codeJSON := gateCode()
+	code := gateCode()
 	high := testNow + 10
 	state, nonces := NewMemoryState(), NewNonceStore()
-	gateInvite(t, state, rawCode, high)
+	gateInvite(t, state, code, high)
 	clock := high
 	v, err := NewVerifier(Config{
 		Aud: gateAud, State: state, Nonces: nonces, Native: NewNativeTools(NativeOptions{}),
@@ -139,80 +141,122 @@ func TestClockStepBackDoesNotReviveExpiredEnrollmentInvite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := gateEnrollRequest(t, codeJSON)
 	// This valid timestamp is within the window at both samples; invite liveness is decisive.
-	request = signedVerifierRequest(t, testPrivateKey(t, "newbie"), gateAud, "POST", "/mcp", high, 1, request.Body)
+	request := gateEnrollRequest(t, code, high)
 	first := v.Verify(request)
 	if first.Accepted || first.Code != jack.CodeUnknownKey {
 		t.Fatalf("high-time enrollment = %+v, want unknown_key", first)
 	}
 	clock = testNow
 	// Task 165 / spec 01 section 4 Request time: step 4 must use effective time, not revive or consume this invite at the lower sample.
-	request = signedVerifierRequest(t, testPrivateKey(t, "newbie"), gateAud, "POST", "/mcp", testNow, 2, request.Body)
+	request = gateEnrollRequest(t, code, testNow)
 	lower := v.Verify(request)
 	if lower.Accepted || lower.Code != jack.CodeUnknownKey {
 		t.Fatalf("lower-time enrollment = %+v, want unknown_key", lower)
 	}
-	if _, ok := state.LookupInvite(inviteIDOf(rawCode)); !ok || nonces.Len() != 0 {
+	if _, ok := state.LookupInvite(testfixture.InviteID(t, code)); !ok || nonces.Len() != 0 {
 		t.Fatalf("expired invite was consumed or nonce recorded: invite remains=%v, nonces=%d", ok, nonces.Len())
 	}
 }
 
 func TestEnrollmentRequiresLiveInvite(t *testing.T) {
-	raw, codeJSON := gateCode()
+	code := gateCode()
 	const expires = testNow + 600
 
 	t.Run("no invite", func(t *testing.T) {
 		nonces := NewNonceStore()
-		res := gateVerifier(t, NewMemoryState(), nonces, testNow).Verify(gateEnrollRequest(t, codeJSON))
+		res := gateVerifier(t, NewMemoryState(), nonces, testNow).Verify(gateEnrollRequest(t, code, testNow))
 		assertUnknownKey(t, res, nonces)
 	})
 	t.Run("expired exactly now", func(t *testing.T) {
 		st, nonces := NewMemoryState(), NewNonceStore()
-		gateInvite(t, st, raw, testNow)
-		res := gateVerifier(t, st, nonces, testNow).Verify(gateEnrollRequest(t, codeJSON))
+		gateInvite(t, st, code, testNow)
+		res := gateVerifier(t, st, nonces, testNow).Verify(gateEnrollRequest(t, code, testNow))
 		assertUnknownKey(t, res, nonces)
 	})
-	t.Run("non-canonical code", func(t *testing.T) {
+	t.Run("bearer code", func(t *testing.T) {
 		st, nonces := NewMemoryState(), NewNonceStore()
-		gateInvite(t, st, raw, expires)
-		for _, bad := range []string{`"` + jack.EncodeBase64URL(raw) + `="`, `"short"`, `42`, `null`} {
-			res := gateVerifier(t, st, nonces, testNow).Verify(gateEnrollRequest(t, bad))
+		gateInvite(t, st, code, expires)
+		key := testPrivateKey(t, "newbie")
+		pub := jack.EncodeBase64URL(key.Public().(ed25519.PublicKey))
+		// The second form is an invite stored by an earlier build, whose id is the
+		// hash of the code: the code must not pass for its own invite key.
+		raw, err := jack.DecodeBase64URLFixed(code, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Update(func(e *StateEdit) error {
+			e.PutInvite(InviteRecord{InviteID: jack.KeyID(raw), CreatedBy: "admin", CreatedAt: testNow - 10, ExpiresAt: expires})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		zero := jack.EncodeBase64URL(make([]byte, 64))
+		for _, args := range []string{
+			fmt.Sprintf(`{"code":%q,"name":"fresh","public_key":%q}`, code, pub),
+			fmt.Sprintf(`{"invite_key":%q,"invite_proof":%q,"name":"fresh","public_key":%q}`, code, zero, pub),
+		} {
+			res := gateVerifier(t, st, nonces, testNow).Verify(gateEnrollWith(t, key, testNow, []byte(args)))
 			assertUnknownKey(t, res, nonces)
 		}
 	})
-	t.Run("live invite enrolls", func(t *testing.T) {
+	t.Run("captured request", func(t *testing.T) {
 		st, nonces := NewMemoryState(), NewNonceStore()
-		gateInvite(t, st, raw, expires)
-		res := gateVerifier(t, st, nonces, testNow).Verify(gateEnrollRequest(t, codeJSON))
+		gateInvite(t, st, code, expires)
+		holder, thief := testPrivateKey(t, "newbie"), testPrivateKey(t, "mallory")
+		var captured map[string]string
+		if err := json.Unmarshal(testfixture.EnrollArguments(t, code, gateAud, "fresh", holder, testNow), &captured); err != nil {
+			t.Fatal(err)
+		}
+		captured["public_key"] = jack.EncodeBase64URL(thief.Public().(ed25519.PublicKey))
+		stolen, err := json.Marshal(captured)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := gateVerifier(t, st, nonces, testNow)
+		assertUnknownKey(t, v.Verify(gateEnrollWith(t, thief, testNow, stolen)), nonces)
+		if res := v.Verify(gateEnrollRequest(t, code, testNow)); !res.Accepted {
+			t.Fatalf("the holder after the attempt: %+v, want accepted", res)
+		}
+	})
+	t.Run("live invite enrolls once", func(t *testing.T) {
+		st, nonces := NewMemoryState(), NewNonceStore()
+		gateInvite(t, st, code, expires)
+		res := gateVerifier(t, st, nonces, testNow).Verify(gateEnrollRequest(t, code, testNow))
 		if !res.Accepted || !res.NonceRecorded || nonces.Len() != 1 {
 			t.Fatalf("result = %+v, want accepted enrollment", res)
 		}
 		if _, ok := st.Lookup(res.Kid); !ok {
 			t.Fatal("key was not enrolled")
 		}
+		other := testPrivateKey(t, "newbie2")
+		again := gateEnrollWith(t, other, testNow, testfixture.EnrollArguments(t, code, gateAud, "second", other, testNow))
+		if res := gateVerifier(t, st, NewNonceStore(), testNow).Verify(again); res.Accepted || res.Code != jack.CodeUnknownKey {
+			t.Fatalf("a used invite enrolled again: %+v", res)
+		}
 	})
 }
 
 func TestLookupInviteReturnsCopy(t *testing.T) {
 	st := NewMemoryState()
-	raw, _ := gateCode()
-	gateInvite(t, st, raw, testNow+5)
+	code := gateCode()
+	id := testfixture.InviteID(t, code)
+	gateInvite(t, st, code, testNow+5)
 	ttl := int64(7)
 	if err := st.Update(func(e *StateEdit) error {
-		inv, _ := e.Invite(inviteIDOf(raw))
+		inv, _ := e.Invite(id)
 		inv.KeyTTLSeconds = &ttl
 		e.PutInvite(inv)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, ok := st.LookupInvite(inviteIDOf(raw))
+	got, ok := st.LookupInvite(id)
 	if !ok || got.KeyTTLSeconds == nil {
 		t.Fatalf("LookupInvite = %+v, %v", got, ok)
 	}
 	*got.KeyTTLSeconds = 99
-	again, _ := st.LookupInvite(inviteIDOf(raw))
+	again, _ := st.LookupInvite(id)
 	if *again.KeyTTLSeconds != 7 {
 		t.Fatal("LookupInvite aliased the stored invite")
 	}

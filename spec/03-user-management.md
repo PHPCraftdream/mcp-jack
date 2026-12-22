@@ -1,6 +1,6 @@
 # 03. User management
 
-Status: v0.1, frozen on the wire for the 0.1.x line at commit `c8ea1a0b37e68ab6dcdfb19fd0e427668cf1f343`. Normative unless marked *informative*.
+Status: v0.1, frozen on the wire for the 0.1.x line at commit `c8ea1a0b37e68ab6dcdfb19fd0e427668cf1f343`, with one amendment accepted by the repository owner on 2026-12-22, before any release: enrollment proves the invite instead of sending it (section 3.2), and used invites are kept and listed (section 3.3). Normative unless marked *informative*.
 
 Users and their keys are managed through the protocol itself, as MCP tools, so that administrators, SDK clients and agents all use the same authenticated channel. Whoever generates a key pair, the server only ever receives the public key.
 
@@ -50,20 +50,42 @@ mcp-jack/v1/rotate
 
 | Argument | Meaning |
 |---|---|
-| `code` | The invite code. |
+| `invite_key` | The public key derived from the invite code, base64url. |
+| `invite_proof` | The signature made with the invite key, base64url. |
 | `name` | The name for the new entry. |
 | `public_key` | The new public key, base64url. |
+
+The invite code is a secret and is **never sent**: the client has no proof of who is listening until it has verified a response, and a code that reached the wrong listener could be redeemed with another key. The client proves the code instead. The **invite key** is the Ed25519 key pair whose 32-byte seed is the SHA-256 of these two lines joined with LF, without a trailing LF, where `<code>` is the canonical base64url text of the code:
+
+```
+mcp-jack/v1/invite-key
+<code>
+```
+
+`invite_key` is its public key and `invite_proof` is `base64url(Ed25519_sign(invite_private_key, S))`, where S is these lines joined with LF, without a trailing LF:
+
+```
+mcp-jack/v1/enroll
+<aud>
+<new kid>
+<name>
+<ts>
+```
+
+`<new kid>` and `<ts>` are the `kid` and `ts` parameters of the request's `Jack-Auth` header, `<name>` is the `name` argument. A client MUST NOT put the code, or a value from which it can be computed, in a request, and a server MUST NOT accept the code in one: a `code` argument is an unknown member and has no effect.
 
 The invite supplies the `admin` flag of the new entry. The request is signed by the **new key** and carries `kid` = `base64url(SHA-256(public_key))`; that signature is the proof of possession. This is the **only** operation for which an unknown `kid` is not rejected at step 4 of 01-authentication section 4. The server MUST process it in this order and stop at the first failure:
 
 1. Steps 1-3 of 01 (header present, well formed, version).
-2. Step 4 exception: if `kid` is not in the registry, the request is a `POST` `tools/call` of `jack.enroll` with an acceptable JSON-RPC body (02 section 2, so no duplicate member names) and object `arguments`, and `code` names a **live invite**, continue; otherwise the ordinary unsigned `401 unknown_key` (no signature headers, no nonce recorded, no audit event), exactly as for any unknown `kid`. A live invite: `code` is a JSON string, a canonical base64url encoding of 32 bytes, the invite whose `invite_id` is `base64url(SHA-256(code bytes))` exists, and `now < expires_at`. This lookup is read-only and runs before signature verification and before any nonce is recorded. Members of `arguments` that the exception does not read are not validated, and their numbers are not range-checked.
-3. `public_key` is present and a string (otherwise `401 unknown_key`), passes section 2 (`400 key_rejected`), and `kid` equals its hash (`401 unknown_key`). Without a live invite step 2 already answered `401 unknown_key`, even for an invalid key.
+2. Step 4 exception: if `kid` is not in the registry, the request is a `POST` `tools/call` of `jack.enroll` with an acceptable JSON-RPC body (02 section 2, so no duplicate member names) and object `arguments`, and the arguments **prove a live invite**, continue; otherwise the ordinary unsigned `401 unknown_key` (no signature headers, no nonce recorded, no audit event), exactly as for any unknown `kid`. An invite is proven when `name` is a JSON string, `invite_key` and `invite_proof` are JSON strings holding canonical base64url encodings of 32 and 64 bytes, the invite whose `invite_id` is `base64url(SHA-256(invite key bytes))` exists, is not used and has `now < expires_at`, and `invite_proof` verifies with `invite_key` over the text above, built with the server's own `aud`. The lookup comes before the signature check, so a request that names no live invite costs no signature verification. This check is read-only and runs before signature verification and before any nonce is recorded. Members of `arguments` that the exception does not read are not validated, and their numbers are not range-checked.
+3. `public_key` is present and a string (otherwise `401 unknown_key`), passes section 2 (`400 key_rejected`), and `kid` equals its hash (`401 unknown_key`). Without a proven live invite step 2 already answered `401 unknown_key`, even for an invalid key.
 4. Steps 6-8 of 01 (time window, signature verified with the **submitted** key, nonce recording).
-5. Arguments: `code` and `name` are strings and `name` is valid, otherwise `400 invalid_params`.
-6. The invite is checked again and consumed atomically with step 8: if it was used, revoked or expired between step 2 and now, `403 invalid_invite` (signed, audited). Only this race, and the tool-level checks, produce `invalid_invite`; a caller without a live invite never gets past step 2.
+5. Arguments: `name` is valid, otherwise `400 invalid_params`.
+6. The invite is checked again and consumed atomically with step 8: if it was used, revoked or expired between step 2 and now, `403 invalid_invite` (signed, audited). Only this race, and the tool-level checks, produce `invalid_invite`; a caller that proves no live invite never gets past step 2.
 7. `name` is unused: otherwise `409 name_taken`. A failure here does not consume the invite.
-8. Atomically: mark the invite used, add the entry with the invite's `admin` flag, `not_before` null and `not_after` from the invite's `key_ttl_seconds`. Result: `{kid, name, admin}`.
+8. Atomically: mark the invite used by the new `kid` (section 3.3), add the entry with the invite's `admin` flag, `not_before` null and `not_after` from the invite's `key_ttl_seconds`. Result: `{kid, name, admin}`.
+
+What a captured enrollment gives to whoever captured it (*informative*): the request can only be replayed as it is, which enrolls the key and name its sender chose. The proof binds the audience, the new key, the name and the time, and the invite exists in one server's state only, so the server key does not have to be part of the signed text. `ts` alone binds the proof to the request's time; the nonce is bound by the request signature of the new key, which covers the whole body.
 
 A request with an already registered `kid` takes the normal path; `jack.enroll` from a registered key is `409 key_exists`.
 
@@ -79,7 +101,7 @@ A caller whose entry does not have `admin` is `403 admin_required`.
 | `jack.admin.user.set_admin` | `kid`, `admin` (required) | the updated entry |
 | `jack.admin.user.revoke` | `kid` | `{kid}` |
 | `jack.admin.invite.create` | optional `admin`, `ttl_seconds`, `key_ttl_seconds` | `{invite_id, code, expires_at}` |
-| `jack.admin.invite.list` | none | `{invites: [{invite_id, admin, created_by, created_at, expires_at}, ...]}` |
+| `jack.admin.invite.list` | none | `{invites: [{invite_id, admin, created_by, created_at, expires_at}, ...], used_invites: [{invite_id, admin, created_by, created_at, expires_at, used_by, used_at}, ...]}` |
 | `jack.admin.invite.revoke` | `invite_id` | `{invite_id}` |
 
 An *entry* is `{kid, public_key, name, admin, not_before, not_after}`; `admin` is always present in a result, `false` included. In `set_admin` the `admin` argument is REQUIRED: absent, `null` or non-boolean is `400 invalid_params`.
@@ -90,9 +112,10 @@ Invites:
 
 - `ttl_seconds` is an integer 1..604800, default 3600; the invite expires at `created_at + ttl_seconds` (valid while `now < expires_at`). `key_ttl_seconds`, if present, is an integer 1..31536000 and sets the enrolled key's `not_after` to the enrollment time plus that many seconds.
 - `code` is 32 bytes from a CSPRNG, base64url. It is returned **once**, by `invite.create`, and never again.
-- The server stores only `invite_id` = `base64url(SHA-256(code_bytes))`, computed over the 32 raw bytes of the code; `invite_id` is also how an invite is listed and revoked. A server MUST NOT log or persist `code`.
-- An invite is single-use. Expired and used invites are not listed.
-- The stored record is `{invite_id, admin, created_by, created_at, expires_at, key_ttl_seconds?}`; `admin` is optional with default `false` and a strict JSON boolean when present; `key_ttl_seconds` is present only when the invite sets a key expiry, and is then an integer 1..31536000 — JSON `null` is not accepted.
+- The server stores only `invite_id` = `base64url(SHA-256(invite_key))`, computed over the 32 raw bytes of the invite public key (section 3.2); `invite_id` is also how an invite is listed and revoked. A server MUST NOT log or persist `code`, its seed or its private key.
+- An invite is single-use. `invites` lists the live ones: not used and not expired. A used invite is never live again, whatever its `expires_at`, and cannot be revoked (`404 unknown_target`).
+- The record of a used invite stays for 604800 seconds after `used_at` and `used_invites` lists it with the `kid` it enrolled, sorted by `used_at`, then `invite_id`. After an enrollment whose answer was lost, this shows an administrator which key the invite registered.
+- The stored record is `{invite_id, admin, created_by, created_at, expires_at, key_ttl_seconds?, used_by?, used_at?}`; `used_by` and `used_at` are present together, only on a used invite; `admin` is optional with default `false` and a strict JSON boolean when present; `key_ttl_seconds` is present only when the invite sets a key expiry, and is then an integer 1..31536000 — JSON `null` is not accepted.
 
 ## 4. Administration rules
 
@@ -110,7 +133,7 @@ The rules:
 
 1. **Any administrator may administer any entry.** An administrator may grant, revoke or change `admin` on any entry, including another administrator's and its own; self-demote and self-revoke are allowed. The only protection is the last-administrator rule.
 2. **Last administrator.** An operation that would leave no active entry with `admin` — revoking it, setting its `admin` to `false`, or otherwise demoting it — is `409 last_admin`. "Active" means within `not_before` / `not_after` at the time of the operation. Rotation preserves `admin` and therefore never trips this rule.
-3. **Invites of a removed administrator.** Revoking an entry, or setting its `admin` to `false`, deletes in the same atomic change every invite whose `created_by` is that entry's `kid`. `jack.key.rotate` rewrites `created_by` of the caller's invites to the new `kid`.
+3. **Invites of a removed administrator.** Revoking an entry, or setting its `admin` to `false`, deletes in the same atomic change every unused invite whose `created_by` is that entry's `kid`; used records stay. `jack.key.rotate` rewrites `created_by` and `used_by` that name the old `kid` to the new one.
 
 ## 5. Bootstrap
 
@@ -131,7 +154,7 @@ An agent that reads untrusted content (logs, web pages, documents) can be steere
 | 400 | `invalid_params` | Missing, mistyped or out-of-range tool arguments. |
 | 400 | `key_rejected` | Public key fails section 2. |
 | 400 | `invalid_proof` | `jack.key.rotate` proof does not verify. |
-| 403 | `invalid_invite` | The invite is unknown, expired, used or revoked. For an unregistered key this is only the race between the read-only live-invite check and the atomic consumption: without a live invite the answer is the unsigned `401 unknown_key` (section 3.2). |
+| 403 | `invalid_invite` | The invite is unknown, expired, used or revoked. For an unregistered key this is only the race between the read-only live-invite check and the atomic consumption: without a proven live invite the answer is the unsigned `401 unknown_key` (section 3.2). |
 | 403 | `admin_required` | The caller is not an administrator. |
 | 404 | `unknown_target` | `kid` or `invite_id` is not registered. |
 | 409 | `name_taken` | The name is already used. |
@@ -159,5 +182,5 @@ The server persists its state on disk as a document:
 ```
 
 - `keys` holds registry entries exactly as defined in section 1 and [02-authorization.md](02-authorization.md) section 1 (`kid`, `public_key`, `name`, `admin`, `not_before`, `not_after`); `invites` holds the stored records of section 3.3.
-- Load rules: `version` MUST be 1; unknown fields are rejected at load time on the document, on every entry and on every invite record; duplicate `kid`, duplicate `name` and duplicate `invite_id` are rejected; entries MUST satisfy the registry validity rules (public-key validity per section 2, `kid` = `base64url(SHA-256(public_key))`, a valid `name`, a strict-boolean `admin`, the time fields of the registry). For invite records: `invite_id` and `created_by` are non-empty strings, `created_at` and `expires_at` are non-negative integers with `created_at <= expires_at`, `admin` is an optional strict boolean, and `key_ttl_seconds` follows section 3.3 (absent or integer 1..31536000, never null). A missing file yields an empty store.
+- Load rules: `version` MUST be 1; unknown fields are rejected at load time on the document, on every entry and on every invite record; duplicate `kid`, duplicate `name` and duplicate `invite_id` are rejected; entries MUST satisfy the registry validity rules (public-key validity per section 2, `kid` = `base64url(SHA-256(public_key))`, a valid `name`, a strict-boolean `admin`, the time fields of the registry). For invite records: `invite_id` and `created_by` are non-empty strings, `created_at` and `expires_at` are non-negative integers with `created_at <= expires_at`, `admin` is an optional strict boolean, and `key_ttl_seconds` follows section 3.3 (absent or integer 1..31536000, never null). `used_by` and `used_at` are both absent or both present: a non-empty string and a non-negative integer. A missing file yields an empty store.
 - **Legacy rejection.** A document, or any entry or record in it, containing `kind` or `scopes` MUST be rejected at load time with an error that names the offending member. A legacy file is never silently migrated, stripped, reset or overwritten: the server MUST refuse to start (or refuse the load) until the operator resolves it, and MUST NOT write the file back. The registry document of 02 section 1 follows the same entry rules; it carries `aud` and no invites.

@@ -4,6 +4,7 @@ package native
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -157,6 +158,19 @@ type inviteView struct {
 	ExpiresAt int64  `json:"expires_at"`
 }
 
+type usedInviteView struct {
+	inviteView
+	UsedBy string `json:"used_by"`
+	UsedAt int64  `json:"used_at"`
+}
+
+func viewOf(v state.InviteRecord) inviteView {
+	return inviteView{
+		InviteID: v.InviteID, Admin: v.Admin, CreatedBy: v.CreatedBy,
+		CreatedAt: v.CreatedAt, ExpiresAt: v.ExpiresAt,
+	}
+}
+
 // activeAdmins counts entries with admin that are active at now (spec 03
 // section 4 rule 2).
 func activeAdmins(keys []state.RegistryEntry, now int64) int {
@@ -169,13 +183,13 @@ func activeAdmins(keys []state.RegistryEntry, now int64) int {
 	return n
 }
 
-// purgeExpiredInvites removes every invite no longer valid at now from the
-// pending edit, so an invite-editing update never keeps dead records (spec 03:
-// expired invites are not listed and need not be stored). It runs inside the
+// purgeDeadInvites removes every expired invite and every used one past its
+// retention from the pending edit, so an invite-editing update never keeps
+// dead records (spec 03 section 3.3). It runs inside the
 // same atomic update; a later failure rolls it back with the whole edit.
-func purgeExpiredInvites(e *state.StateEdit, now int64) {
+func purgeDeadInvites(e *state.StateEdit, now int64) {
 	for _, inv := range e.Invites() {
-		if now >= inv.ExpiresAt {
+		if !inv.Kept(now) {
 			e.RemoveInvite(inv.InviteID)
 		}
 	}
@@ -183,9 +197,10 @@ func purgeExpiredInvites(e *state.StateEdit, now int64) {
 
 // removeInvitesOf drops the invites created by kid: an administrator that lost
 // its rights must not return through an invite it kept (spec 03 section 4).
+// Used records stay: they grant nothing and show who came in through them.
 func removeInvitesOf(e *state.StateEdit, kid string) {
 	for _, inv := range e.Invites() {
-		if inv.CreatedBy == kid {
+		if !inv.Used() && inv.CreatedBy == kid {
 			e.RemoveInvite(inv.InviteID)
 		}
 	}
@@ -218,25 +233,25 @@ func (n *Native) enroll(c *verify.NativeCall) (verify.NativeResult, *jack.Error)
 	if jerr != nil {
 		return verify.NativeResult{}, jerr
 	}
-	code, okCode := args.str("code")
+	_, okInviteKey := args.str("invite_key")
+	_, okInviteProof := args.str("invite_proof")
 	name, okName := args.str("name")
 	publicKey, okKey := args.str("public_key")
-	if !okCode || !okName || !okKey || !jack.ValidName(name) {
+	if !okInviteKey || !okInviteProof || !okName || !okKey || !jack.ValidName(name) {
 		return verify.NativeResult{}, invalidParams()
 	}
 	c.Target = name
 
-	rawCode, err := jack.DecodeBase64URLFixed(code, 32)
-	if err != nil {
+	proof, ok := invite.ParseProof(args)
+	if !ok || !proof.Verify(c.Aud, c.Kid, c.TS) {
 		return verify.NativeResult{}, perr(403, jack.CodeInvalidInvite, "the invite is not valid")
 	}
-	inviteID := invite.InviteIDOf(rawCode)
 
 	var enrolled state.RegistryEntry
-	err = c.State.Update(func(e *state.StateEdit) error {
-		purgeExpiredInvites(e, c.Now)
-		invite, ok := e.Invite(inviteID)
-		if !ok || c.Now >= invite.ExpiresAt {
+	err := c.State.Update(func(e *state.StateEdit) error {
+		purgeDeadInvites(e, c.Now)
+		invite, ok := e.Invite(proof.ID)
+		if !ok || !invite.Live(c.Now) {
 			return perr(403, jack.CodeInvalidInvite, "the invite is not valid")
 		}
 		if _, taken := e.KeyByName(name); taken {
@@ -253,7 +268,9 @@ func (n *Native) enroll(c *verify.NativeCall) (verify.NativeResult, *jack.Error)
 			enrolled.NotAfter = &notAfter
 		}
 		e.PutKey(enrolled)
-		e.RemoveInvite(inviteID)
+		usedAt := c.Now
+		invite.UsedBy, invite.UsedAt = c.Kid, &usedAt
+		e.PutInvite(invite)
 		return nil
 	})
 	if err != nil {
@@ -316,12 +333,19 @@ func (n *Native) rotate(c *verify.NativeCall) (verify.NativeResult, *jack.Error)
 			return perr(401, jack.CodeUnknownKey, "unknown key")
 		}
 		e.RemoveKey(current.Kid)
-		// created_by follows the key, so a later revoke still finds the invites.
+		// created_by follows the key, so a later revoke still finds the invites;
+		// used_by follows it, so the list still names a registered key.
 		for _, inv := range e.Invites() {
+			if inv.CreatedBy != current.Kid && inv.UsedBy != current.Kid {
+				continue
+			}
 			if inv.CreatedBy == current.Kid {
 				inv.CreatedBy = newKid
-				e.PutInvite(inv)
 			}
+			if inv.UsedBy == current.Kid {
+				inv.UsedBy = newKid
+			}
+			e.PutInvite(inv)
 		}
 		current.Kid, current.PublicKey = newKid, publicKey
 		e.PutKey(current)
@@ -528,7 +552,13 @@ func (n *Native) newInviteCode() (code, inviteID string, err error) {
 	if err != nil || len(raw) != 32 {
 		return "", "", errors.New("server: no randomness for the invite code")
 	}
-	return jack.EncodeBase64URL(raw), invite.InviteIDOf(raw), nil
+	code = jack.EncodeBase64URL(raw)
+	key, err := jack.InviteKey(code)
+	if err != nil {
+		return "", "", err
+	}
+	defer clear(key)
+	return code, jack.KeyID(key.Public().(ed25519.PublicKey)), nil
 }
 
 func (n *Native) inviteCreate(c *verify.NativeCall, args argMap) (verify.NativeResult, *jack.Error) {
@@ -563,7 +593,7 @@ func (n *Native) inviteCreate(c *verify.NativeCall, args argMap) (verify.NativeR
 		if jerr != nil {
 			return jerr
 		}
-		purgeExpiredInvites(e, c.Now)
+		purgeDeadInvites(e, c.Now)
 		e.PutInvite(state.InviteRecord{
 			InviteID: inviteID, Admin: admin, CreatedBy: caller.Kid,
 			CreatedAt: c.Now, ExpiresAt: expiresAt, KeyTTLSeconds: keyTTL,
@@ -577,10 +607,13 @@ func (n *Native) inviteCreate(c *verify.NativeCall, args argMap) (verify.NativeR
 }
 
 func (n *Native) inviteList(c *verify.NativeCall) (verify.NativeResult, *jack.Error) {
-	var live []state.InviteRecord
+	var live, used []state.InviteRecord
 	for _, i := range c.State.View().Invites {
-		if c.Now < i.ExpiresAt {
+		switch {
+		case i.Live(c.Now):
 			live = append(live, i)
+		case i.UsedAt != nil && i.Kept(c.Now):
+			used = append(used, i)
 		}
 	}
 	sort.Slice(live, func(a, b int) bool {
@@ -591,12 +624,19 @@ func (n *Native) inviteList(c *verify.NativeCall) (verify.NativeResult, *jack.Er
 	})
 	out := make([]inviteView, len(live))
 	for i, v := range live {
-		out[i] = inviteView{
-			InviteID: v.InviteID, Admin: v.Admin, CreatedBy: v.CreatedBy,
-			CreatedAt: v.CreatedAt, ExpiresAt: v.ExpiresAt,
-		}
+		out[i] = viewOf(v)
 	}
-	return verify.NativeResult{Structured: map[string]any{"invites": out}}, nil
+	sort.Slice(used, func(a, b int) bool {
+		if *used[a].UsedAt != *used[b].UsedAt {
+			return *used[a].UsedAt < *used[b].UsedAt
+		}
+		return used[a].InviteID < used[b].InviteID
+	})
+	usedOut := make([]usedInviteView, len(used))
+	for i, v := range used {
+		usedOut[i] = usedInviteView{inviteView: viewOf(v), UsedBy: v.UsedBy, UsedAt: *v.UsedAt}
+	}
+	return verify.NativeResult{Structured: map[string]any{"invites": out, "used_invites": usedOut}}, nil
 }
 
 func (n *Native) inviteRevoke(c *verify.NativeCall, args argMap) (verify.NativeResult, *jack.Error) {
@@ -610,9 +650,9 @@ func (n *Native) inviteRevoke(c *verify.NativeCall, args argMap) (verify.NativeR
 		if _, jerr := currentAdmin(e, c); jerr != nil {
 			return jerr
 		}
-		purgeExpiredInvites(e, c.Now)
+		purgeDeadInvites(e, c.Now)
 		inv, found := e.Invite(inviteID)
-		if !found || c.Now >= inv.ExpiresAt {
+		if !found || !inv.Live(c.Now) {
 			return perr(404, jack.CodeUnknownTarget, "no such invite")
 		}
 		e.RemoveInvite(inviteID)
@@ -639,7 +679,7 @@ func BootstrapAdmin(stateStore state.StateStore, now, ttlSeconds int64, opts Nat
 		return "", err
 	}
 	err = stateStore.Update(func(e *state.StateEdit) error {
-		purgeExpiredInvites(e, now)
+		purgeDeadInvites(e, now)
 		e.PutInvite(state.InviteRecord{
 			InviteID: inviteID, Admin: true, CreatedBy: "bootstrap",
 			CreatedAt: now, ExpiresAt: now + ttlSeconds,

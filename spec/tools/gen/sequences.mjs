@@ -1,6 +1,6 @@
 import { sign } from 'node:crypto';
-import { b64u, kidOf, verifyRequest, defaultHooks, validateStateFile, decodePoint, addPoints, encodePoint, BASE_POINT, findOrder8Point, fromBig } from '../reference-verifier.mjs';
-import { NOW, WINDOW, AUD, K, entryOf, call, callRaw, rawArg, codeOf, inviteIdOf, rotateProof, buildRequest, materialize, expectOf, deepEqual, agree, shadowInit, durableState, rawDurable, expectStep } from './core.mjs';
+import { b64u, kidOf, verifyRequest, defaultHooks, inviteKeyOf, validateStateFile, decodePoint, addPoints, encodePoint, BASE_POINT, findOrder8Point, fromBig } from '../reference-verifier.mjs';
+import { NOW, WINDOW, AUD, K, entryOf, call, callRaw, rawArg, AUD2, codeOf, inviteIdOf, enrollProof, rotateProof, buildRequest, materialize, expectOf, deepEqual, agree, shadowInit, durableState, rawDurable, expectStep } from './core.mjs';
 
 export const pk = (name) => K[name].public_key;
 export const IDENTITY = Buffer.from(`01${'00'.repeat(31)}`, 'hex');
@@ -24,7 +24,15 @@ export const inv = (label, over = {}) => ({
   invite_id: inviteIdOf(codeOf(label)), created_by: K.root.kid,
   created_at: NOW - 100, expires_at: NOW + 3000, ...over,
 });
-export const enrollArgs = (label, name, publicKey) => ({ code: codeOf(label), name, public_key: publicKey });
+// The proof covers the header kid, which is newbie's unless the case says otherwise.
+export const enrollArgs = (label, name, publicKey, o = {}) => ({
+  invite_key: inviteKeyOf(codeOf(label)).invite_key,
+  invite_proof: enrollProof(codeOf(o.signer ?? label), {
+    kid: o.kid ?? kidByKey.get(publicKey) ?? K.newbie.kid, name: o.proofName ?? name, ts: o.ts, aud: o.aud,
+  }),
+  name, public_key: publicKey,
+});
+const kidByKey = new Map(Object.values(K).map((k) => [k.public_key, k.kid]));
 export const step = (key, tool, args, want, extra = {}) => ({ key, tool, args, want, ...extra });
 // `model` states the effective arguments when the request body is raw JSON
 // text the step's `args` cannot express; expectations are built from it.
@@ -54,25 +62,49 @@ seq('enroll-invite-last-second', 'an invite is valid until expires_at exclusive'
 seq('enroll-invite-expired', 'an expired invite (expires_at = now) is not live: ordinary unsigned unknown_key before the signature check, no nonce, no audit', init(['root'], { invites: [inv('i1', { expires_at: NOW })] }), [
   step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'unknown_key')),
 ]);
-seq('enroll-code-reuse', 'an invite is single-use: once consumed the code is no longer live, so the second enrollment is unknown_key', init(['root'], { invites: [inv('i1')] }), [
+seq('enroll-invite-reuse', 'an invite is single-use: once consumed it is no longer live, so the second enrollment is unknown_key', init(['root'], { invites: [inv('i1')] }), [
   step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('accept')),
   step('newbie2', 'jack.enroll', enrollArgs('i1', 'newbie2', pk('newbie2')), A('reject', 401, 'unknown_key')),
 ]);
-seq('enroll-unknown-code', 'a code that names no invite is not live: unknown_key', init(['root'], { invites: [inv('i1')] }), [
+seq('enroll-unknown-invite', 'an invite key that names no invite is unknown_key', init(['root'], { invites: [inv('i1')] }), [
   step('newbie', 'jack.enroll', enrollArgs('nope', 'newbie', pk('newbie')), A('reject', 401, 'unknown_key')),
 ]);
 seq('enroll-unknown-kid-unread-member', 'with a live invite, an unread arguments member with an out-of-range number is never range-checked: the unknown-kid enrollment succeeds', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', rawArg({ code: codeOf('i1'), name: 'newbie', public_key: pk('newbie') }, 'x', '1e999'), A('accept')),
+  step('newbie', 'jack.enroll', rawArg(enrollArgs('i1', 'newbie', pk('newbie')), 'x', '1e999'), A('accept')),
 ]);
-seq('enroll-malformed-code', 'a code that is not canonical base64url is not live: unknown_key', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', { code: 'not-a-code!!', name: 'newbie', public_key: pk('newbie') }, A('reject', 401, 'unknown_key')),
+seq('enroll-code-only', 'the code itself is never accepted: an enrollment that sends it as a bearer value is unknown_key', init(['root'], { invites: [inv('i1')] }), [
+  step('newbie', 'jack.enroll', { code: codeOf('i1'), name: 'newbie', public_key: pk('newbie') }, A('reject', 401, 'unknown_key')),
 ]);
-seq('enroll-code-not-string', 'a code that is not a JSON string is not live: unknown_key, not invalid_params', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', { code: 7, name: 'newbie', public_key: pk('newbie') }, A('reject', 401, 'unknown_key')),
+for (const [suffix, what, change] of [
+  ['invite-key-malformed', 'an invite_key that is not base64url', { invite_key: 'not-a-key!!' }],
+  ['invite-key-not-string', 'an invite_key that is not a JSON string', { invite_key: 7 }],
+  ['invite-key-missing', 'a missing invite_key', { invite_key: undefined }],
+  ['invite-proof-malformed', 'an invite_proof that is not base64url', { invite_proof: 'abc' }],
+  ['invite-proof-not-string', 'an invite_proof that is not a JSON string', { invite_proof: 7 }],
+  ['invite-proof-missing', 'a missing invite_proof', { invite_proof: undefined }],
+  ['name-not-string', 'a name that is not a JSON string', { name: 7 }],
+  ['name-missing', 'a missing name', { name: undefined }],
+]) {
+  seq(`enroll-${suffix}`, `${what} proves no invite: unknown_key, not invalid_params`, init(['root'], { invites: [inv('i1')] }), [
+    step('newbie', 'jack.enroll', { ...enrollArgs('i1', 'newbie', pk('newbie')), ...change }, A('reject', 401, 'unknown_key')),
+  ]);
+}
+// A captured enrollment must be useless to whoever captured it (spec 03 section 3.2).
+seq('enroll-captured-other-key', 'the proof of a captured enrollment does not enroll another key; the invite stays live for its holder', init(['root'], { invites: [inv('i1')] }), [
+  step('mallory', 'jack.enroll', enrollArgs('i1', 'newbie', pk('mallory'), { kid: K.newbie.kid }), A('reject', 401, 'unknown_key')),
+  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('accept')),
 ]);
-seq('enroll-missing-code', 'a missing code is not live: unknown_key, not invalid_params', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', { name: 'newbie', public_key: pk('newbie') }, A('reject', 401, 'unknown_key')),
-]);
+for (const [suffix, what, o] of [
+  ['other-name', 'the proof covers the name', { proofName: 'other' }],
+  ['other-aud', 'the proof covers the audience', { aud: AUD2 }],
+  ['other-ts', 'the proof covers the ts of the request', { ts: NOW - 1 }],
+  ['other-invite', 'the proof must be signed by the submitted invite key', { signer: 'i2' }],
+]) {
+  seq(`enroll-proof-${suffix}`, `${what}: any other value is unknown_key and keeps the invite`, init(['root'], { invites: [inv('i1'), inv('i2')] }), [
+    step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie'), o), A('reject', 401, 'unknown_key')),
+    step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('accept')),
+  ]);
+}
 seq('enroll-invalid-name', 'name must match the allowed character set', init(['root'], { invites: [inv('i1')] }), [
   step('newbie', 'jack.enroll', enrollArgs('i1', 'bad name!', pk('newbie')), A('reject', 400, 'invalid_params')),
 ]);
@@ -85,7 +117,7 @@ seq('enroll-registered-key', 'a registered key calling jack.enroll gets key_exis
 ]);
 for (const [label, raw] of Object.entries(BAD_KEYS)) {
   seq(`enroll-key-${label}`, `a ${label} public key is rejected before the signature is checked`, init(['root'], { invites: [inv('i1')] }), [
-    step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', b64u(raw)), A('reject', 400, 'key_rejected'), { hdr: { kid: kidOf(raw) }, sign: { kid: kidOf(raw) } }),
+    step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', b64u(raw), { kid: kidOf(raw) }), A('reject', 400, 'key_rejected'), { hdr: { kid: kidOf(raw) }, sign: { kid: kidOf(raw) } }),
   ]);
 }
 seq('enroll-key-wrong-length', 'a 31-byte public key is rejected', init(['root'], { invites: [inv('i1')] }), [
@@ -98,14 +130,14 @@ seq('enroll-key-off-curve', 'a point that is not on the curve is rejected', init
   step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', b64u(offCurve)), A('reject', 400, 'key_rejected')),
 ]);
 seq('enroll-kid-mismatch', 'the header kid must be the hash of the submitted key', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie2', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'unknown_key')),
+  step('newbie2', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie'), { kid: K.newbie2.kid }), A('reject', 401, 'unknown_key')),
 ]);
 seq('enroll-bad-signature', 'the request must be signed by the submitted key', init(['root'], { invites: [inv('i1')] }), [
   step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'bad_signature'), { signKey: 'newbie2' }),
   step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('accept')),
 ]);
 seq('enroll-stale-timestamp', 'the time window applies to enrollment', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'timestamp_out_of_window'), { ts: NOW - WINDOW - 1 }),
+  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie'), { ts: NOW - WINDOW - 1 }), A('reject', 401, 'timestamp_out_of_window'), { ts: NOW - WINDOW - 1 }),
 ]);
 seq('enroll-get-with-unknown-kid', 'GET with an unknown kid is unknown_key', init(['root']), [
   { key: 'newbie', method: 'GET', want: A('reject', 401, 'unknown_key') },
@@ -308,7 +340,7 @@ seq('enroll-key-whitespace', 'a public key with embedded whitespace is rejected'
   step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', `${pk('newbie').slice(0, 21)} ${pk('newbie').slice(21)}`), A('reject', 400, 'key_rejected')),
 ]);
 
-// Unknown-kid enrollment needs a live invite for `code` before anything else
+// Unknown-kid enrollment needs a proven live invite before anything else
 // (spec 01 section 4, 03 section 3.2): every miss is the ordinary unknown_key,
 // with no nonce recorded and no audit event.
 seq('enroll-unknown-kid-no-invite', 'a well-formed self-signed enrollment with no invite in the state is unknown_key', init(['root']), [
@@ -318,26 +350,67 @@ seq('enroll-unknown-kid-expired-invite', 'an invite with expires_at = now is not
   step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'unknown_key')),
   { repeat: 0, want: A('reject', 401, 'unknown_key') },
 ]);
-seq('enroll-unknown-kid-code-padded', 'a code with base64url padding is not canonical: unknown_key', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'unknown_key'), { body: call('jack.enroll', { code: `${codeOf('i1')}=`, name: 'newbie', public_key: pk('newbie') }) }),
+const withInviteKey = (change) => {
+  const args = enrollArgs('i1', 'newbie', pk('newbie'));
+  return { ...args, invite_key: change(args.invite_key) };
+};
+seq('enroll-unknown-kid-invite-key-padded', 'an invite_key with base64url padding is not canonical: unknown_key', init(['root'], { invites: [inv('i1')] }), [
+  step('newbie', 'jack.enroll', withInviteKey((k) => `${k}=`), A('reject', 401, 'unknown_key')),
 ]);
-seq('enroll-unknown-kid-code-trailing-bits', 'a code differing only in unused trailing bits is not canonical: unknown_key', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'unknown_key'), { body: call('jack.enroll', { code: withTrailingBits(codeOf('i1')), name: 'newbie', public_key: pk('newbie') }) }),
+seq('enroll-unknown-kid-invite-key-trailing-bits', 'an invite_key differing only in unused trailing bits is not canonical: unknown_key', init(['root'], { invites: [inv('i1')] }), [
+  step('newbie', 'jack.enroll', withInviteKey(withTrailingBits), A('reject', 401, 'unknown_key')),
+]);
+seq('enroll-unknown-kid-invite-proof-padded', 'an invite_proof with base64url padding is not canonical: unknown_key', init(['root'], { invites: [inv('i1')] }), [
+  step('newbie', 'jack.enroll', { ...enrollArgs('i1', 'newbie', pk('newbie')), invite_proof: `${enrollArgs('i1', 'newbie', pk('newbie')).invite_proof}=` }, A('reject', 401, 'unknown_key')),
 ]);
 seq('enroll-unknown-kid-live-invite', 'a live invite lets the unknown kid enroll; only the matching invite is consumed', init(['root'], { invites: [inv('i1'), inv('live', { admin: true })] }), [
   step('newbie', 'jack.enroll', enrollArgs('live', 'newbie', pk('newbie')), A('accept')),
 ]);
 seq('enroll-unknown-kid-bad-key-no-invite', 'an identity public key with no live invite is unknown_key, not key_rejected (the invite check comes first)', init(['root']), [
-  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', b64u(IDENTITY)), A('reject', 401, 'unknown_key'), { hdr: { kid: kidOf(IDENTITY) }, sign: { kid: kidOf(IDENTITY) } }),
+  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', b64u(IDENTITY), { kid: kidOf(IDENTITY) }), A('reject', 401, 'unknown_key'), { hdr: { kid: kidOf(IDENTITY) }, sign: { kid: kidOf(IDENTITY) } }),
 ]);
 seq('enroll-unknown-kid-missing-public-key', 'a live invite but no public_key: unknown_key, not invalid_params', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', { code: codeOf('i1'), name: 'newbie' }, A('reject', 401, 'unknown_key')),
+  step('newbie', 'jack.enroll', { ...enrollArgs('i1', 'newbie', pk('newbie')), public_key: undefined }, A('reject', 401, 'unknown_key')),
 ]);
 seq('enroll-unknown-kid-public-key-not-string', 'a live invite but a non-string public_key: unknown_key', init(['root'], { invites: [inv('i1')] }), [
-  step('newbie', 'jack.enroll', { code: codeOf('i1'), name: 'newbie', public_key: 7 }, A('reject', 401, 'unknown_key')),
+  step('newbie', 'jack.enroll', { ...enrollArgs('i1', 'newbie', pk('newbie')), public_key: 7 }, A('reject', 401, 'unknown_key')),
 ]);
 seq('enroll-unknown-kid-live-invite-duplicate-member', 'a live invite but a duplicate member in the body: the body is not acceptable, so unknown_key (no nonce, no audit)', init(['root'], { invites: [inv('i1')] }), [
   step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'unknown_key'), { body: callRaw('jack.enroll', rawArg(enrollArgs('i1', 'newbie', pk('newbie')), 'name', '"newbie","name":"newbie"')) }),
+]);
+
+// used invites (spec 03 sections 3.3 and 4)
+const used = (label, usedBy, usedAt, over = {}) => inv(label, { used_by: usedBy, used_at: usedAt, ...over });
+seq('invite-used-listed', 'an administrator sees which key used an invite; the used invite cannot be revoked', init(['root'], { invites: [inv('i1'), inv('i2')] }), [
+  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('accept')),
+  step('root', 'jack.admin.invite.list', {}, A('accept')),
+  step('root', 'jack.admin.invite.revoke', { invite_id: inviteIdOf(codeOf('i1')) }, A('reject', 404, 'unknown_target')),
+]);
+seq('invite-used-retention', 'a used invite is listed for 604800 seconds after its use, whatever its expires_at', init(['root'], {
+  invites: [
+    used('u1', K.alice.kid, NOW - 604799, { expires_at: NOW - 604700, created_at: NOW - 604900 }),
+    used('u2', K.bob.kid, NOW - 604800, { expires_at: NOW - 604700, created_at: NOW - 604900 }),
+  ],
+}), [
+  step('root', 'jack.admin.invite.list', {}, A('accept')),
+  step('root', 'jack.admin.invite.create', {}, A('accept')),
+]);
+seq('invite-used-not-live', 'a used invite never enrolls again, even before its expires_at', init(['root'], { invites: [used('i1', K.alice.kid, NOW - 10)] }), [
+  step('newbie', 'jack.enroll', enrollArgs('i1', 'newbie', pk('newbie')), A('reject', 401, 'unknown_key')),
+]);
+seq('invite-used-follows-rotation', 'used_by and created_by follow a rotated key', init(['root', 'alice'], { invites: [used('i1', K.alice.kid, NOW - 10), inv('i2')] }), [
+  step('alice', 'jack.key.rotate', rotateArgs('newbie', 'alice'), A('accept')),
+  step('root', 'jack.key.rotate', rotateArgs('newbie2', 'root'), A('accept')),
+  step('newbie2', 'jack.admin.invite.list', {}, A('accept')),
+]);
+seq('invite-used-survives-creator', 'revoking or demoting an administrator deletes its open invites and keeps the used ones', init(['root', 'admin2', 'alice'], {
+  invites: [
+    inv('i1', { created_by: K.admin2.kid }), used('i2', K.alice.kid, NOW - 10, { created_by: K.admin2.kid }), inv('i3'),
+  ],
+}), [
+  step('root', 'jack.admin.user.set_admin', { kid: K.admin2.kid, admin: false }, A('accept')),
+  step('root', 'jack.admin.user.revoke', { kid: K.admin2.kid }, A('accept')),
+  step('root', 'jack.admin.invite.list', {}, A('accept')),
 ]);
 
 // rotation new-key argument encodings (spec 03 section 3.1)

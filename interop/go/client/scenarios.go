@@ -537,6 +537,13 @@ var scenarios = map[string]func(*env) stepResult{
 		if out, ok := requireIntermediate(1, false, 0, "", e.sdkStep(nil, err)); !ok {
 			return out
 		}
+		used, err := e.typed("root").AdminUsedInviteList(ctx)
+		if out, ok := requireIntermediate(2, false, 0, "", e.sdkStep(nil, err)); !ok {
+			return out
+		}
+		if len(used) != 1 || used[0].InviteID != inv.InviteID || used[0].UsedBy != e.kid(e.primaryName) {
+			fatal("enroll: the used invite does not name the enrolled key")
+		}
 		return e.typedRawCall(e.signer(e.primaryName), client.ToolWhoAmI, nil)
 	},
 	"enroll-used-invite": func(e *env) stepResult {
@@ -549,11 +556,8 @@ var scenarios = map[string]func(*env) stepResult{
 		if out, ok := requireIntermediate(1, false, 0, "", e.sdkStep(nil, err)); !ok {
 			return out
 		}
-		return e.typedRawCall(e.signer(e.primaryName), client.ToolEnroll, map[string]any{
-			"code":       inv.Code,
-			"name":       "newbie2",
-			"public_key": jack.EncodeBase64URL(e.signer(e.primaryName).PublicKey()),
-		})
+		_, err = e.typed(e.primaryName).Enroll(ctx, inv.Code, "newbie2", e.signer(e.primaryName))
+		return e.sdkStep(nil, err)
 	},
 	"bootstrap-admin": func(e *env) stepResult {
 		code := e.args["code"]

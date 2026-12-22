@@ -23,7 +23,8 @@ type RegistryEntry struct {
 	NotAfter  *int64 `json:"not_after"`
 }
 
-// InviteRecord is one pending invite. The admin flag marshals always;
+// InviteRecord is one invite, open or used. UsedBy and UsedAt are set together
+// when an enrollment uses it. The admin flag marshals always;
 // key_ttl_seconds is present only when set (omitempty). JSON tags and field
 // order match the state.invites records of spec/fixtures/admin-vectors.json.
 // See 03-user-management.md sections 3.2, 3.3 and 10.
@@ -34,6 +35,26 @@ type InviteRecord struct {
 	CreatedAt     int64  `json:"created_at"`
 	ExpiresAt     int64  `json:"expires_at"`
 	KeyTTLSeconds *int64 `json:"key_ttl_seconds,omitempty"`
+	UsedBy        string `json:"used_by,omitempty"`
+	UsedAt        *int64 `json:"used_at,omitempty"`
+}
+
+// usedInviteSeconds is how long the record of a used invite is kept.
+const usedInviteSeconds = 604800
+
+// Used reports whether an enrollment used the invite.
+func (r InviteRecord) Used() bool { return r.UsedBy != "" || r.UsedAt != nil }
+
+// Live reports whether the invite can still enroll a key at now.
+func (r InviteRecord) Live(now int64) bool { return !r.Used() && now < r.ExpiresAt }
+
+// Kept reports whether the record is still worth storing at now: a live invite,
+// or a used one for 604800 seconds after its use (spec 03 section 3.3).
+func (r InviteRecord) Kept(now int64) bool {
+	if r.UsedAt == nil {
+		return r.Live(now)
+	}
+	return now-*r.UsedAt < usedInviteSeconds
 }
 
 // StateView is an immutable snapshot of the store: it holds deep copies, so
@@ -229,7 +250,7 @@ func (s *MemoryState) HasLiveInvite(now int64) bool {
 
 func hasLiveInvite(invites []InviteRecord, now int64) bool {
 	for i := range invites {
-		if now < invites[i].ExpiresAt {
+		if invites[i].Live(now) {
 			return true
 		}
 	}
@@ -289,6 +310,7 @@ func cloneEntry(entry RegistryEntry) RegistryEntry {
 func cloneInvite(invite InviteRecord) InviteRecord {
 	out := invite
 	out.KeyTTLSeconds = cloneInt64(invite.KeyTTLSeconds)
+	out.UsedAt = cloneInt64(invite.UsedAt)
 	return out
 }
 

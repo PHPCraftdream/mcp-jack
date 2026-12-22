@@ -608,7 +608,11 @@ func TestConfigHTTPEnrollSignedByNewSigner(t *testing.T) {
 	c := cfgHTTPNew(t, cfg)
 	newbie := seedSignerByName(t, "newbie")
 
-	res, err := c.Enroll(context.Background(), "code", "name", newbie)
+	const code = "NTpoPAFYwVkAdj8kps_x_Q_pgjkaWP-pvdbaV0eQau4"
+	if _, err := c.Enroll(context.Background(), "code", "name", newbie); err == nil || len(rec.auths) != 0 {
+		t.Fatalf("a malformed code: err = %v, requests = %d, want a local refusal", err, len(rec.auths))
+	}
+	res, err := c.Enroll(context.Background(), code, "name", newbie)
 	if err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
@@ -620,6 +624,15 @@ func TestConfigHTTPEnrollSignedByNewSigner(t *testing.T) {
 	}
 	if !cfgHTTPReqVerifies(rec, 0, newbie, fixtureAud) {
 		t.Fatal("enroll request signature does not verify under the new signer")
+	}
+	key, err := jack.InviteKey(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{code, jack.EncodeBase64URL(key.Seed())} {
+		if bytes.Contains(rec.bodies[0], []byte(secret)) {
+			t.Fatal("the enrollment request discloses the invite code or its key")
+		}
 	}
 }
 

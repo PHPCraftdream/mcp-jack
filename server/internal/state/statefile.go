@@ -153,7 +153,7 @@ func decodeState(data []byte, corrupt error) (*stateDocument, error) {
 var (
 	documentMembers = []string{"version", "keys", "invites"}
 	entryMembers    = []string{"kid", "public_key", "name", "admin", "not_before", "not_after"}
-	inviteMembers   = []string{"invite_id", "admin", "created_by", "created_at", "expires_at", "key_ttl_seconds"}
+	inviteMembers   = []string{"invite_id", "admin", "created_by", "created_at", "expires_at", "key_ttl_seconds", "used_by", "used_at"}
 )
 
 // firstUnknownMember returns the first member name that is not exactly one
@@ -202,7 +202,7 @@ func validateRawKeys(keys []map[string]json.RawMessage, corrupt error) error {
 // section 10: no legacy kind/scopes fields, admin only as a strict JSON
 // boolean, non-empty string invite_id/created_by, integer created_at/expires_at
 // with created_at <= expires_at, and key_ttl_seconds absent or an integer in
-// 1..31536000, never null.
+// 1..31536000, never null, and used_by and used_at absent or valid together.
 func validateRawInvites(invites []map[string]json.RawMessage, corrupt error) error {
 	for _, m := range invites {
 		inviteID, _ := jsonvalue.String(m["invite_id"])
@@ -253,9 +253,32 @@ func validateRawInvites(invites []map[string]json.RawMessage, corrupt error) err
 				return fmt.Errorf("%w: invite %s: key_ttl_seconds must be in 1..31536000", corrupt, inviteID)
 			}
 		}
+		if err := validateRawUse(m, inviteID, corrupt); err != nil {
+			return err
+		}
 		if name, unknown := firstUnknownMember(m, inviteMembers); unknown {
 			return fmt.Errorf("%w: unknown field %q in an invite record (invite %s)", corrupt, name, inviteID)
 		}
+	}
+	return nil
+}
+
+// validateRawUse checks the two members of a used invite.
+func validateRawUse(m map[string]json.RawMessage, inviteID string, corrupt error) error {
+	rawBy, hasBy := m["used_by"]
+	rawAt, hasAt := m["used_at"]
+	if hasBy != hasAt {
+		return fmt.Errorf("%w: invite %s: used_by and used_at must be present together", corrupt, inviteID)
+	}
+	if !hasBy {
+		return nil
+	}
+	if by, ok := jsonvalue.String(rawBy); !ok || by == "" {
+		return fmt.Errorf("%w: invite %s: used_by must be a non-empty string", corrupt, inviteID)
+	}
+	var at int64
+	if jsonvalue.Null(rawAt) || json.Unmarshal(rawAt, &at) != nil || at < 0 {
+		return fmt.Errorf("%w: invite %s: used_at must be a non-negative integer", corrupt, inviteID)
 	}
 	return nil
 }

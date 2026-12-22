@@ -1,20 +1,49 @@
 // Package testfixture holds shared server test fixtures: the fixed
 // fixture clock, the fixture signing keys and a registry loader.
-// It imports only leaf packages (spec, internal/state), so any internal
+// It imports only leaf packages (the root package, spec, internal/state), so any internal
 // test package can use it without creating an import cycle.
 package testfixture
 
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
 	"testing"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	stateimpl "github.com/PHPCraftdream/mcp-jack/server/internal/state"
 	"github.com/PHPCraftdream/mcp-jack/spec"
 )
 
 // Now is the fixed clock of the fixtures (2026-01-01T00:00:00Z).
 const Now int64 = 1767225600
+
+// EnrollArguments returns the jack.enroll arguments that prove code for the key.
+func EnrollArguments(t *testing.T, code, aud, name string, key ed25519.PrivateKey, ts int64) json.RawMessage {
+	t.Helper()
+	pub := key.Public().(ed25519.PublicKey)
+	inviteKey, inviteProof, err := jack.EnrollProof(code, aud, jack.KeyID(pub), name, ts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := json.Marshal(map[string]string{
+		"invite_key": inviteKey, "invite_proof": inviteProof, "name": name, "public_key": jack.EncodeBase64URL(pub),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return args
+}
+
+// InviteID returns the stored id of an invite code.
+func InviteID(t *testing.T, code string) string {
+	t.Helper()
+	key, err := jack.InviteKey(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jack.KeyID(key.Public().(ed25519.PublicKey))
+}
 
 // PrivateKey returns the fixture signing key with the given name.
 func PrivateKey(t *testing.T, name string) ed25519.PrivateKey {

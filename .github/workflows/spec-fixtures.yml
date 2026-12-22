@@ -40,6 +40,7 @@ jobs:
             spec/fixtures/admin-vectors.json
             spec/fixtures/response-vectors.json
             spec/fixtures/key-vectors.json
+            spec/fixtures/enroll-vectors.json
             spec/fixtures/load-vectors.json
             spec/fixtures/state-file-vectors.json
             spec/tests/CASES.md

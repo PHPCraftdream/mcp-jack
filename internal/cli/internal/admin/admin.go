@@ -2,7 +2,7 @@ package admin
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/ed25519"
 	"encoding/json"
 	"flag"
 	"io"
@@ -91,13 +91,12 @@ func InviteCreate(ctx context.Context, args []string, out io.Writer) error {
 	if json.Unmarshal(payload, &result) != nil || result.ExpiresAt <= 0 {
 		return clicommand.ErrRemote
 	}
-	code, err := jack.DecodeBase64URLFixed(result.Code, 32)
+	key, err := jack.InviteKey(result.Code)
 	if err != nil {
 		return clicommand.ErrRemote
 	}
-	defer clear(code)
-	digest := sha256.Sum256(code)
-	if result.InviteID != jack.EncodeBase64URL(digest[:]) {
+	defer clear(key)
+	if result.InviteID != jack.KeyID(key.Public().(ed25519.PublicKey)) {
 		return clicommand.ErrRemote
 	}
 	encoded := []byte(result.Code)
@@ -121,7 +120,7 @@ func InviteCommand(ctx context.Context, command, configPath, inviteID string, ou
 	arguments := map[string]string{}
 	var tool string
 	switch command {
-	case "invite-list":
+	case "invite-list", "invite-list-used":
 		tool = client.ToolAdminInviteList
 	case "invite-revoke":
 		if _, err := jack.DecodeBase64URLFixed(inviteID, 32); err != nil {
@@ -140,12 +139,16 @@ func InviteCommand(ctx context.Context, command, configPath, inviteID string, ou
 	if err != nil {
 		return err
 	}
-	if command == "invite-list" {
+	if command != "invite-revoke" {
 		var result struct {
-			Invites []client.InviteListEntry `json:"invites"`
+			Invites     []client.InviteListEntry `json:"invites"`
+			UsedInvites []client.UsedInviteEntry `json:"used_invites"`
 		}
-		if json.Unmarshal(payload, &result) != nil || result.Invites == nil {
+		if json.Unmarshal(payload, &result) != nil || result.Invites == nil || result.UsedInvites == nil {
 			return clicommand.ErrRemote
+		}
+		if command == "invite-list-used" {
+			return json.NewEncoder(out).Encode(result.UsedInvites)
 		}
 		return json.NewEncoder(out).Encode(result.Invites)
 	}

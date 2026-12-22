@@ -538,3 +538,39 @@ func TestRollbackSharedPointee(t *testing.T) {
 		}
 	})
 }
+
+// TestInviteRecordLifetime covers the two states of a record: a used invite is
+// never live, whatever its expiry, and is kept for 604800 seconds.
+func TestInviteRecordLifetime(t *testing.T) {
+	at := func(v int64) *int64 { return &v }
+	open := InviteRecord{InviteID: "open", CreatedBy: "root", ExpiresAt: 100}
+	used := InviteRecord{InviteID: "used", CreatedBy: "root", ExpiresAt: 1 << 40, UsedBy: "k1", UsedAt: at(50)}
+	for _, c := range []struct {
+		record     InviteRecord
+		now        int64
+		live, kept bool
+	}{
+		{open, 99, true, true},
+		{open, 100, false, false},
+		{used, 50, false, true},
+		{used, 50 + 604799, false, true},
+		{used, 50 + 604800, false, false},
+	} {
+		if c.record.Live(c.now) != c.live || c.record.Kept(c.now) != c.kept {
+			t.Errorf("%s at %d: live %v, kept %v", c.record.InviteID, c.now, c.record.Live(c.now), c.record.Kept(c.now))
+		}
+	}
+	store := NewMemoryState()
+	if err := store.Update(func(e *StateEdit) error { e.PutInvite(used); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if store.HasLiveInvite(60) {
+		t.Error("a used invite counts as live")
+	}
+	*used.UsedAt = 7
+	got, _ := store.LookupInvite("used")
+	*got.UsedAt = 8
+	if again, _ := store.LookupInvite("used"); *again.UsedAt != 50 {
+		t.Error("used_at is shared with a caller")
+	}
+}

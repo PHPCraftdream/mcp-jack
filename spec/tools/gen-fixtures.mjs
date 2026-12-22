@@ -9,9 +9,10 @@ import { requestVectors } from './gen/requests.mjs';
 import { step, sequenceVectors } from './gen/sequences.mjs';
 import { keyVectors, REGISTRY_CASES, STATE_FILE_CASES } from './gen/registries.mjs';
 import { responseVectors } from './gen/responses.mjs';
+import { enrollVectors } from './gen/enrollments.mjs';
 
 const ids = [
-  ...requestVectors, ...sequenceVectors, ...responseVectors, ...keyVectors,
+  ...requestVectors, ...sequenceVectors, ...responseVectors, ...keyVectors, ...enrollVectors,
   ...REGISTRY_CASES, ...STATE_FILE_CASES,
 ].map((v) => v.id);
 const dup = ids.find((x, i) => ids.indexOf(x) !== i);
@@ -52,6 +53,12 @@ const casesMd = [
   row(['---', '---']),
   ...keyVectors.map((v) => row([`\`${v.id}\``, v.expect])),
   '',
+  `## Enrollment proofs (\`fixtures/enroll-vectors.json\`, ${enrollVectors.length} cases)`,
+  '',
+  'Each case pins the invite key derived from a code, the invite id, the signed text and the proof.',
+  '',
+  ...enrollVectors.map((v) => `- \`${v.id}\``),
+  '',
   `## Registry documents (\`fixtures/load-vectors.json\`, ${REGISTRY_CASES.length} cases)`,
   '',
   row(['id', 'expected']),
@@ -73,6 +80,7 @@ const OUT = {
   'fixtures/admin-vectors.json': json({ cases: sequenceVectors }),
   'fixtures/response-vectors.json': json({ cases: responseVectors }),
   'fixtures/key-vectors.json': json({ cases: keyVectors }),
+  'fixtures/enroll-vectors.json': json({ cases: enrollVectors }),
   'fixtures/load-vectors.json': json({ registries: REGISTRY_CASES }),
   'fixtures/state-file-vectors.json': json({ cases: STATE_FILE_CASES }),
   'tests/CASES.md': casesMd,
@@ -84,8 +92,8 @@ if (process.argv.includes('--check')) {
     console.error(`stale: ${stale.map(([p]) => p).join(', ')}`);
     process.exit(1);
   }
-  console.log(`ok: ${requestVectors.length} request, ${sequenceVectors.length} sequence, ${responseVectors.length} response, ${keyVectors.length} key, ${REGISTRY_CASES.length} registry, ${STATE_FILE_CASES.length} state-file cases, fixtures up to date`);
+  console.log(`ok: ${requestVectors.length} request, ${sequenceVectors.length} sequence, ${responseVectors.length} response, ${keyVectors.length} key, ${enrollVectors.length} enrollment, ${REGISTRY_CASES.length} registry, ${STATE_FILE_CASES.length} state-file cases, fixtures up to date`);
 } else {
   for (const [p, c] of Object.entries(OUT)) writeFileSync(join(ROOT, p), c);
-  console.log(`wrote ${Object.keys(OUT).length} files: ${requestVectors.length} request, ${sequenceVectors.length} sequence, ${responseVectors.length} response, ${keyVectors.length} key, ${REGISTRY_CASES.length} registry, ${STATE_FILE_CASES.length} state-file cases`);
+  console.log(`wrote ${Object.keys(OUT).length} files: ${requestVectors.length} request, ${sequenceVectors.length} sequence, ${responseVectors.length} response, ${keyVectors.length} key, ${enrollVectors.length} enrollment, ${REGISTRY_CASES.length} registry, ${STATE_FILE_CASES.length} state-file cases`);
 }
