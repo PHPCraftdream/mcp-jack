@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Write SHA256SUMS and rc-manifest.json for the release-candidate bundle.
 #
-# Usage: rc-checksums.sh <bundle-dir> <sha> <commit-time-rfc3339-utc>
+# Usage: rc-checksums.sh <bundle-dir> <sha> <commit-time-rfc3339-utc> <version>
 #
 # <bundle-dir> must contain exactly the seven RC artifact files (four CLI
 # binaries, TypeScript tarball, Rust crate, Go module archive) and nothing
@@ -11,8 +11,8 @@
 # artifact names, no machine-private paths.
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
-  echo "usage: $0 <bundle-dir> <sha> <commit-time-rfc3339-utc>" >&2
+if [ "$#" -ne 4 ]; then
+  echo "usage: $0 <bundle-dir> <sha> <commit-time-rfc3339-utc> <version>" >&2
   exit 2
 fi
 if ! printf '%s' "$2" | grep -Eq '^[0-9a-f]{40}$'; then
@@ -24,9 +24,15 @@ if ! printf '%s' "$3" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:
   exit 2
 fi
 
+if ! printf '%s' "$4" | grep -Eq '^[0-9A-Za-z.+-]+$'; then
+  echo "invalid version argument" >&2
+  exit 2
+fi
+
 bundle="$1"
 sha="$2"
 commit_time="$3"
+version="$4"
 
 cd "$bundle"
 
@@ -37,8 +43,8 @@ names="$(printf '%s\n' \
   jack-darwin-arm64 \
   jack-linux-amd64 \
   jack-linux-arm64 \
-  mcp-jack-0.1.0.tgz \
-  mcp-jack-0.1.0.crate \
+  "mcp-jack-$version.tgz" \
+  "mcp-jack-$version.crate" \
   | LC_ALL=C sort)"
 
 # Nothing else may have landed in the bundle: no extra files, no directories.

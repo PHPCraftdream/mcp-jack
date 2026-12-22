@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { archiveProblems, readRepo, readTree } from "./go-archive.mjs";
 
 // Verifies the staged Go module snapshot from a fresh standalone Go consumer.
 // CI-only. Stage discipline here is stricter than verify-rust.mjs/verify-ts.mjs:
@@ -15,10 +16,9 @@ import { fileURLToPath } from "node:url";
 // RESOLUTION DOCUMENTATION: the consumer's go.mod (tools/consumer/go/go.mod)
 // resolves the module artifact with the documented directive
 //   replace github.com/PHPCraftdream/mcp-jack => ../module
-// which targets the STAGED SNAPSHOT directory (stage/module) produced by
-// package-go.mjs — never the repo checkout. This is the documented resolution
-// of the staged module artifact.
-// Only the root module is replaced by the staged snapshot. External dependencies
+// which targets the module unpacked from go-module-snapshot.tgz, never the repo
+// checkout. The archive must hold exactly the inventory, byte-equal to the tree.
+// Only the root module is replaced by the unpacked archive. External dependencies
 // are verified against the public checksum database; go.mod/go.sum are copied byte-for-byte.
 // GOPATH/GOMODCACHE/GOCACHE are isolated; GOTOOLCHAIN=local pins Go 1.25.
 
@@ -66,7 +66,14 @@ for (const member of ["go.mod", "go.sum", "LICENSE-MIT", "LICENSE-APACHE", "spec
   if (!inventory.files.includes(member)) throw new Error(`missing staged module file: ${member}`);
 }
 
-const moduleRoot = path.join(stageDir, "module");
+// Build against what the archive holds, never against the staging directory.
+const unpacked = path.join(stageDir, "archive");
+await mkdir(unpacked);
+execFileSync("tar", ["-xzf", path.join(stageDir, "go-module-snapshot.tgz"), "-C", unpacked], { stdio: "inherit" });
+const extracted = await readTree(unpacked);
+const archiveErrors = archiveProblems(inventory.files, extracted, await readRepo(repoRoot, inventory.files));
+if (archiveErrors.length) throw new Error(`module archive: ${archiveErrors.join("; ")}`);
+const moduleRoot = path.join(unpacked, "module");
 const stagedGoMod = await readFile(path.join(moduleRoot, "go.mod"));
 const repoGoMod = await readFile(path.join(repoRoot, "go.mod"));
 if (!stagedGoMod.equals(repoGoMod)) throw new Error("staged go.mod differs byte-wise from the repo go.mod");
@@ -74,7 +81,7 @@ const stagedGoSum = await readFile(path.join(moduleRoot, "go.sum"));
 const repoGoSum = await readFile(path.join(repoRoot, "go.sum"));
 if (!stagedGoSum.equals(repoGoSum)) throw new Error("staged go.sum differs byte-wise from the reviewed module graph");
 
-const consumerDir = path.join(stageDir, "consumer");
+const consumerDir = path.join(unpacked, "consumer");
 await mkdir(consumerDir);
 for (const name of await readdir(fixtureDir, { recursive: true })) {
   const source = path.join(fixtureDir, name);
@@ -120,4 +127,4 @@ if (!resolved.includes("=> ../module")) {
   throw new Error(`module artifact did not resolve to the staged snapshot via ../module; got: ${resolved}`);
 }
 console.log(`resolved module: ${resolved}`);
-console.log(`Go consumer verified against staged module snapshot (${inventory.files.length} module files)`);
+console.log(`Go consumer verified against the module archive (${inventory.files.length} module files)`);

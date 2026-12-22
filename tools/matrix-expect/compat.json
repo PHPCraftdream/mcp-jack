@@ -1,0 +1,30 @@
+{
+  "cells": [
+    "go-client x go-server",
+    "go-client x ts-server",
+    "go-client x rust-server",
+    "ts-client x go-server",
+    "ts-client x ts-server",
+    "ts-client x rust-server",
+    "rust-client x go-server",
+    "rust-client x ts-server",
+    "rust-client x rust-server",
+    "go-client x go-server tamper",
+    "go-client x ts-server tamper",
+    "go-client x rust-server tamper",
+    "ts-client x go-server tamper",
+    "ts-client x ts-server tamper",
+    "ts-client x rust-server tamper",
+    "rust-client x go-server tamper",
+    "rust-client x ts-server tamper",
+    "rust-client x rust-server tamper"
+  ],
+  "skips": [
+    "go-client x ts-server",
+    "ts-client x ts-server",
+    "rust-client x ts-server",
+    "go-client x ts-server tamper",
+    "ts-client x ts-server tamper",
+    "rust-client x ts-server tamper"
+  ]
+}

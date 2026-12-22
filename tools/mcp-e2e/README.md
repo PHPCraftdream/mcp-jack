@@ -69,7 +69,8 @@ default; exiting 0 with SKIPs is no longer possible. Passing
 `--allow-skip-ts-server` permits skipping exactly those cells: every skipped
 cell is listed by name (`SKIP <client>-client x ts-server`) in the summary.
 Nothing else may be skipped — artifact unavailability or any failure on a
-non-TS-server cell FAILS with or without the flag.
+non-TS-server cell FAILS with or without the flag. CI additionally pins the cells and skips in
+`tools/matrix-expect/compat.json`.
 
 When `GITHUB_STEP_SUMMARY` is set (GitHub Actions), the driver also appends a
 per-cell table (cell, PASS/SKIP/FAIL, skip reason) and the count of executed
