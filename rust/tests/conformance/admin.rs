@@ -202,18 +202,7 @@ fn check_after(case: &fixtures::AdminCase, i: usize, state: &dyn StateStore) {
         got_users, want_users,
         "case {label}: after.users, want {want_users}, got {got_users}"
     );
-    let got_invites = harness::stored_invites_sorted(state);
-    assert_eq!(
-        got_invites.len(),
-        after.invites.len(),
-        "case {label}: after.invites length"
-    );
-    for (idx, (want_inv, got_inv)) in after.invites.iter().zip(&got_invites).enumerate() {
-        assert!(
-            harness::structured_matches(want_inv, got_inv),
-            "case {label}: after.invites[{idx}], want {want_inv}, got {got_inv}"
-        );
-    }
+    harness::assert_invites(&label, &after.invites, &harness::stored_invites(state));
 }
 
 fn run_case(case: &fixtures::AdminCase) {
@@ -469,24 +458,7 @@ fn check_disk_document(
             expected_users,
             "case {label}: persisted full keys versus literal after.users"
         );
-        let mut disk_invites = raw_invites.to_vec();
-        disk_invites.sort_by(|a, b| {
-            a["invite_id"]
-                .as_str()
-                .cmp(&b["invite_id"].as_str())
-                .then(a["created_at"].as_i64().cmp(&b["created_at"].as_i64()))
-        });
-        assert_eq!(
-            disk_invites.len(),
-            after.invites.len(),
-            "case {label}: disk invite count"
-        );
-        for (idx, (got, want)) in disk_invites.iter().zip(&after.invites).enumerate() {
-            assert!(
-                harness::structured_matches(want, got),
-                "case {label}: persisted literal invite[{idx}], want {want}, got {got}"
-            );
-        }
+        harness::assert_invites(&format!("{label} on disk"), &after.invites, raw_invites);
     }
 }
 

@@ -347,16 +347,9 @@ pub fn after_users_json(state: &dyn StateStore) -> serde_json::Value {
 /// The stored invites as the after.invites expectation shape (runner rules):
 /// each record `{invite_id, admin, created_by, created_at, expires_at}` plus
 /// `"key_ttl_seconds"`, `"used_by"` and `"used_at"` ONLY when Some (absent,
-/// never null), sorted by
-/// (invite_id, created_at). Implementation-created ids are matched against
-/// the fixture's "<b64u43>" placeholder via structured_matches.
-pub fn stored_invites_sorted(state: &dyn StateStore) -> Vec<serde_json::Value> {
-    let mut invites = state.view().invites;
-    invites.sort_by(|a, b| {
-        a.invite_id
-            .cmp(&b.invite_id)
-            .then(a.created_at.cmp(&b.created_at))
-    });
+/// never null).
+pub fn stored_invites(state: &dyn StateStore) -> Vec<serde_json::Value> {
+    let invites = state.view().invites;
     invites
         .iter()
         .map(|inv| {
@@ -379,6 +372,31 @@ pub fn stored_invites_sorted(state: &dyn StateStore) -> Vec<serde_json::Value> {
             obj
         })
         .collect()
+}
+
+/// Pairs every expected invite with its own stored record, in any order: an
+/// invite created during a case has a random id, so no sort order is stable.
+/// Exact ids are paired first, so that a "<b64u43>" placeholder cannot take
+/// their records.
+pub fn assert_invites(label: &str, want: &[serde_json::Value], got: &[serde_json::Value]) {
+    assert_eq!(
+        got.len(),
+        want.len(),
+        "case {label}: invite count, got {got:?}"
+    );
+    let (placeholders, exact): (Vec<_>, Vec<_>) = want
+        .iter()
+        .partition(|invite| invite["invite_id"] == "<b64u43>");
+    let mut free: Vec<&serde_json::Value> = got.iter().collect();
+    for invite in exact.into_iter().chain(placeholders) {
+        let at = free
+            .iter()
+            .position(|record| structured_matches(invite, record))
+            .unwrap_or_else(|| {
+                panic!("case {label}: no stored invite matches {invite}, left {free:?}")
+            });
+        free.remove(at);
+    }
 }
 
 /// Asserts the audit expectation of one step: the event on the result and the
@@ -412,6 +430,32 @@ pub fn check_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invite(id: &str, created_at: i64) -> serde_json::Value {
+        serde_json::json!({"invite_id": id, "created_at": created_at})
+    }
+
+    // The store's order follows the random id of a new invite: a positional
+    // comparison passed or failed by chance.
+    #[test]
+    fn invites_pair_in_any_order() {
+        let new = "A".repeat(43);
+        let want = [invite("<b64u43>", 2), invite("old", 1)];
+        for got in [
+            [invite(&new, 2), invite("old", 1)],
+            [invite("old", 1), invite(&new, 2)],
+        ] {
+            assert_invites("order", &want, &got);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "no stored invite matches")]
+    fn a_stored_record_pairs_only_once() {
+        let new = "A".repeat(43);
+        let want = [invite("<b64u43>", 2), invite("<b64u43>", 2)];
+        assert_invites("twice", &want, &[invite(&new, 2), invite(&new, 1)]);
+    }
 
     #[test]
     fn after_state_invites_preserve_raw_ttl_members() {
