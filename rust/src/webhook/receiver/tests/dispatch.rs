@@ -5,8 +5,9 @@
 //! callback, so the observable facts are the answer bodies, the recorded ids
 //! and the number of enqueue calls.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
@@ -16,6 +17,7 @@ use crate::webhook::receiver::tests::{
     SUBSCRIPTION_ID, WEBHOOK_ID,
 };
 use crate::webhook::receiver::{DeliveryOutcome, Receiver, ReceiverBuilder, ReceiverSecret};
+use crate::webhook::signatures::{v1_sign, SignatureContent};
 use crate::webhook::{codes, WebhookError};
 
 /// The `enqueue_failed` rejection a failing callback returns
@@ -404,12 +406,37 @@ fn a_panicking_enqueue_releases_its_id() {
     assert_eq!(status, 200);
 }
 
-/// The accepted ids follow one retention window (spec 06 R3.16).
-#[test]
-fn expired_ids_are_swept() {
-    let receiver = ReceiverBuilder::new()
-        .window(10_000)
-        .dedup_retention(100)
+/// Delivers `EVENT_BODY` signed at `now`, and reports whether it was recorded.
+fn deliver_at(receiver: &Receiver, id: &str, now: i64) -> bool {
+    let timestamp = now.to_string();
+    let signature = v1_sign(
+        &secret(),
+        &SignatureContent {
+            webhook_id: id,
+            timestamp: &timestamp,
+            body: EVENT_BODY,
+        },
+    );
+    let mut signed = headers(id, EVENT_BODY);
+    for (name, value) in &mut signed {
+        if name.eq_ignore_ascii_case("webhook-timestamp") {
+            value.clone_from(&timestamp);
+        } else if name.eq_ignore_ascii_case("webhook-signature") {
+            value.clone_from(&signature);
+        }
+    }
+    let outcome = receiver.handle(now, &signed, EVENT_BODY, |_| Ok(()));
+    assert_eq!(outcome.status, 200, "{:?}", outcome.code);
+    outcome.recorded
+}
+
+/// A receiver whose monotonic clock only moves when the test moves it.
+fn clocked_receiver(millis: &Arc<AtomicU64>) -> Receiver {
+    let clock = Arc::clone(millis);
+    ReceiverBuilder::new()
+        .monotonic_clock(Arc::new(move || {
+            Duration::from_millis(clock.load(Ordering::SeqCst))
+        }))
         .secrets(vec![ReceiverSecret {
             secret: secret(),
             subscription_id: Some(SUBSCRIPTION_ID.to_owned()),
@@ -417,16 +444,36 @@ fn expired_ids_are_swept() {
         }])
         .routed(vec![SUBSCRIPTION_ID.to_owned()])
         .try_build()
-        .expect("valid receiver");
-    let deliver = |id: &str, now: i64| {
-        let outcome = receiver.handle(now, &headers(id, EVENT_BODY), EVENT_BODY, |_| Ok(()));
-        assert_eq!(outcome.status, 200);
-        outcome.recorded
-    };
-    assert!(deliver(WEBHOOK_ID, NOW));
-    assert!(!deliver(WEBHOOK_ID, NOW + 100), "still a duplicate");
-    assert!(deliver(OTHER_WEBHOOK_ID, NOW + 101));
+        .expect("valid receiver")
+}
+
+/// The accepted ids follow one retention window (spec 06 R3.16).
+#[test]
+fn expired_ids_are_swept() {
+    let receiver = clocked_receiver(&Arc::new(AtomicU64::new(0)));
+    assert!(deliver_at(&receiver, WEBHOOK_ID, NOW));
+    assert!(
+        !deliver_at(&receiver, WEBHOOK_ID, NOW + 1200),
+        "still a duplicate"
+    );
+    assert!(deliver_at(&receiver, OTHER_WEBHOOK_ID, NOW + 1201));
     assert_eq!(receiver.snapshot().accepted, [OTHER_WEBHOOK_ID]);
+}
+
+/// Retention counts from the successful enqueue, not from arrival
+/// (spec 06 R3.16).
+#[test]
+fn retention_starts_when_the_enqueue_succeeds() {
+    let millis = Arc::new(AtomicU64::new(0));
+    let receiver = clocked_receiver(&millis);
+    let outcome = receiver.handle(NOW, &headers(WEBHOOK_ID, EVENT_BODY), EVENT_BODY, |_| {
+        // Rounds up to 100 s.
+        millis.store(99_001, Ordering::SeqCst);
+        Ok(())
+    });
+    assert!(outcome.recorded);
+    assert!(!deliver_at(&receiver, WEBHOOK_ID, NOW + 1300));
+    assert!(deliver_at(&receiver, WEBHOOK_ID, NOW + 1301));
 }
 
 /// Only the application can bring a terminated subscription back
@@ -456,7 +503,6 @@ fn a_terminated_subscription_returns_only_when_reinstated() {
 #[test]
 fn a_forged_delivery_never_asks_the_key_source() {
     use crate::webhook::card::{KeySnapshot, KeySource};
-    use std::sync::Arc;
 
     struct Counting(AtomicUsize);
     impl KeySource for Counting {

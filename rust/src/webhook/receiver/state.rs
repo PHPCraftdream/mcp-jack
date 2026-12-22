@@ -36,6 +36,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -44,7 +45,7 @@ use crate::webhook::card::keys::{record_jwk, KeySource};
 use crate::webhook::card::{accept_jwk_set, cross_check_webhook_key_jwks, WebhookKeyRecord};
 use crate::webhook::delivery::freshness;
 use crate::webhook::receiver::body::BodyCollector;
-use crate::webhook::receiver::config::{JackConfig, ReceiverConfig};
+use crate::webhook::receiver::config::{JackConfig, MonotonicClock, ReceiverConfig};
 use crate::webhook::receiver::dispatch::{
     AbandonOnUnwind, Dispatch, ReceiverState, Reservation, SecretEntry,
 };
@@ -61,6 +62,12 @@ use crate::webhook::{codes, MessageKind, WebhookError};
 
 /// The longest Jack `w1` window, in seconds (spec 06 R4.4).
 const MAX_JACK_WINDOW: i64 = 120;
+
+/// The widest freshness window, in seconds (spec 06 R3.9).
+const MAX_WINDOW: i64 = 300;
+
+/// The shortest retention of an accepted id, in seconds (spec 06 R3.16).
+const MIN_DEDUP_RETENTION: i64 = 1200;
 
 /// The `webhook-id` header name, lowercased (spec 06 R1.1).
 const H_ID: &str = "webhook-id";
@@ -213,6 +220,8 @@ pub struct Receiver {
     /// The `w1` settings, or `None` when the header is ignored
     /// (spec 06 R4.6).
     jack: Option<JackConfig>,
+    /// Measures how long an enqueue ran (spec 06 R3.16).
+    clock: MonotonicClock,
     /// The one mutex and condition variable over routing, termination,
     /// secrets, accepted ids and in-flight ids (spec 06 R1.10,
     /// R3.7-R3.17).
@@ -224,7 +233,8 @@ impl Receiver {
     ///
     /// A `max_body` above [`crate::webhook::receiver::MAX_BODY_BYTES`] is
     /// refused, because no receiver may accept a body the profile caps
-    /// (spec 06 R1.2). The configured MCP server key is taken out of the
+    /// (spec 06 R1.2), and so are a window outside 1 to 300 s (R3.9) and a
+    /// retention under 1200 s (R3.16). The configured MCP server key is taken out of the
     /// static card keys by kid or by raw public key (spec 06 R4.5), the raw
     /// server key alone names the kid a `w1` header must not carry
     /// (spec 06 R4.5), and the routing set starts from the configured ids
@@ -234,6 +244,21 @@ impl Receiver {
     pub(crate) fn new(config: ReceiverConfig) -> Result<Self, WebhookError> {
         // R1.2: the shared bounded collector validates the configured limit.
         BodyCollector::new(config.max_body)?;
+        // R3.9, R3.16: never weaker than the profile.
+        if !(1..=MAX_WINDOW).contains(&config.window) {
+            return Err(WebhookError::new(
+                0,
+                "invalid_config",
+                "the window must be 1 to 300 seconds",
+            ));
+        }
+        if config.dedup_retention < MIN_DEDUP_RETENTION {
+            return Err(WebhookError::new(
+                0,
+                "invalid_config",
+                "the dedup retention must be at least 1200 seconds",
+            ));
+        }
         // R4.4: the Jack window is never more than 120 s.
         if let Some(jack) = &config.jack {
             if !(1..=MAX_JACK_WINDOW).contains(&jack.window) {
@@ -281,6 +306,10 @@ impl Receiver {
             require_webhook_key_check: config.require_webhook_key_check,
             webhook_key_tool: Mutex::new(config.webhook_key_tool),
             jack: config.jack,
+            clock: config.monotonic_clock.unwrap_or_else(|| {
+                let origin = Instant::now();
+                Arc::new(move || origin.elapsed())
+            }),
             dispatch: Dispatch::new(state),
         })
     }
@@ -463,6 +492,7 @@ impl Receiver {
         }
         // R1.10: the durable enqueue runs with no state lock held.
         drop(state);
+        let start = (self.clock)();
         let enqueued = {
             let _release = AbandonOnUnwind {
                 dispatch: &self.dispatch,
@@ -470,6 +500,8 @@ impl Receiver {
             };
             enqueue(std::slice::from_ref(&message))
         };
+        // R3.16: retention counts from the successful enqueue.
+        let enqueued_at = enqueued_at(now, (self.clock)().saturating_sub(start));
         let mut state = self.dispatch.lock();
         if enqueued.is_err() {
             // R1.10, R3.17: nothing is recorded, so the sender's retry of the
@@ -484,7 +516,7 @@ impl Receiver {
             state.routed.remove(subscription_id);
         }
         self.dispatch
-            .record(&mut state, webhook_id, now, self.dedup_retention);
+            .record(&mut state, webhook_id, enqueued_at, self.dedup_retention);
         DeliveryOutcome {
             status: ACCEPTED_STATUS,
             body: json!({ "status": "accepted" }),
@@ -729,6 +761,13 @@ impl Receiver {
         }
         Ok(())
     }
+}
+
+/// Adds the enqueue duration to `now`, rounded up to whole seconds so
+/// retention is never short.
+fn enqueued_at(now: i64, took: Duration) -> i64 {
+    let seconds = took.as_secs() + u64::from(took.subsec_nanos() > 0);
+    now.saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
 }
 
 /// Builds the rejection answer of one closed code (spec 06 section 3).

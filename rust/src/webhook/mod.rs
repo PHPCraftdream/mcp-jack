@@ -15,6 +15,16 @@
 //! deliberately provides no authenticated subscribe/unsubscribe endpoint and
 //! no subscription store.
 //!
+//! Two duties stay with the application, and nothing here performs them:
+//!
+//! * Rate limiting of endpoint verification per destination host (R5.12,
+//!   SHOULD). The sender may send a well-known `GET` and challenge `POST`s
+//!   for every message of an unverified pair; limit them before calling it,
+//!   or in the injected resolver or transport.
+//! * Publishing webhook keys (R7.6). The `jack.server.webhook_key` tool does
+//!   not read the Server Card: whoever configures it and publishes the card
+//!   must give it a subset of the card keys, preferably from one source.
+//!
 //! Submodules, one line each:
 //!
 //! * [`subscription`] — the canonical subscription key and `sub_` id, the TTL
