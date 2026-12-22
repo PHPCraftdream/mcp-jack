@@ -641,3 +641,51 @@ func TestGatewaySocketRequiresOwnedPrivateSocket(t *testing.T) {
 		t.Fatalf("public socket refusal = %v, want command.ErrConfig", err)
 	}
 }
+
+// TestGatewayBrokenUpstreamStreamIsAborted covers an upstream that breaks off
+// in the middle of an event stream: the gateway must not let it end as complete.
+func TestGatewayBrokenUpstreamStreamIsAborted(t *testing.T) {
+	identities := make(chan context.Context, 1)
+	clientPath, _, _ := clitest.SignedFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identities <- context.WithoutCancel(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	}))
+	connection, err := transport.LoadConnection(clientPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := connection.Post(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)); err != nil {
+		t.Fatal(err)
+	}
+	identity := <-identities
+	for _, broken := range []bool{false, true} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {}\n\n")
+			w.(http.Flusher).Flush()
+			if broken {
+				panic(http.ErrAbortHandler)
+			}
+		}))
+		base := transport.DirectTransport(time.Second)
+		handler := upstreamHandler(gatewayconfig.Config{UpstreamURL: upstream.URL, Profile: "modern"}, base)
+		request := httptest.NewRequest(http.MethodPost, "http://gateway/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)).WithContext(identity)
+		request.Header.Set("Jack-Accept", "s1")
+		request.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		recorder := httptest.NewRecorder()
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			handler.ServeHTTP(recorder, request)
+		}()
+		base.CloseIdleConnections()
+		upstream.Close()
+		if recorder.Body.String() != "data: {}\n\n" {
+			t.Fatalf("broken=%v: forwarded %q (status %d)", broken, recorder.Body.String(), recorder.Code)
+		}
+		if aborted := recovered == http.ErrAbortHandler; aborted != broken {
+			t.Fatalf("broken=%v: recovered %v", broken, recovered)
+		}
+	}
+}

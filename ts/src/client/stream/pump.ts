@@ -256,7 +256,9 @@ export class StreamPump {
         // 4.5: the deadline runs from the last verified frame, so the wait is
         // what is left of it; +1 ms because a silence equal to it is alive.
         const remaining = this.idleMs - (this.elapsed() - this.lastVerifiedMs);
-        const read = await readBeforeIdle(reader, Math.max(1, remaining + 1));
+        // Past the deadline no read is started: a peer that always has bytes
+        // ready would win every race against the timer.
+        const read = remaining < 0 ? { kind: "idle" as const } : await readBeforeIdle(reader, Math.max(1, remaining + 1));
         if (read.kind === "idle") {
           // idle() throws stream_idle; it returns only when the end frame is in.
           // The timer fired, so the deadline has passed: sub-millisecond rounding

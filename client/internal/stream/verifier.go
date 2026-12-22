@@ -84,8 +84,8 @@ type Result struct {
 // ErrNotStream reports a response that is not an s1 stream (1.4).
 var ErrNotStream = errors.New("jack stream: response is not an s1 stream")
 
-// maxEventOverhead reserves the framing bytes of 2.6 on top of the data-value
-// cap: `event: `, the `data: ` prefixes, the `jack:` line and the terminators.
+// maxEventOverhead is the framing one line may have on top of the data-value
+// cap: its field name, or a whole `jack:` line.
 const maxEventOverhead int64 = 1024
 
 // Verifier is the incremental verifier of one s1 stream: the open header of
@@ -150,10 +150,12 @@ func NewVerifier(exp Expectation) (*Verifier, error) {
 	if exp.Now == nil {
 		exp.Now = time.Now
 	}
+	parser := newSSEParser(maxEventBytes(exp.FrameMaxBytes))
+	parser.dataLimit = exp.FrameMaxBytes
 	return &Verifier{
 		exp:           exp,
 		windowSeconds: int64(exp.Window / time.Second),
-		parser:        newSSEParser(exp.FrameMaxBytes + maxEventOverhead),
+		parser:        parser,
 	}, nil
 }
 

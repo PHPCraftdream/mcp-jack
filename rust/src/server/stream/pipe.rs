@@ -193,7 +193,7 @@ impl StreamPipe {
             .cutoff
             .is_some_and(|activation| self.next_ts(now_ms).saturating_add(1) >= activation)
         {
-            self.close_cutoff(out);
+            self.close_cutoff(now_ms, out);
         }
         self.running()
     }
@@ -204,10 +204,7 @@ impl StreamPipe {
         if !self.running() {
             return;
         }
-        // 5.1: a fresh ts is cut back to the last signed one when it would
-        // reach the successor activation.
-        let ts = self.cutoff_safe_ts(now_ms);
-        if self.write_end(ts, out) {
+        if self.write_end(now_ms, out) {
             self.ended = true;
         }
     }
@@ -244,13 +241,15 @@ impl StreamPipe {
         now_ms.div_euclid(1000).max(self.last_ts)
     }
 
-    /// The `next_ts` cut back to `last_ts` when it would reach the 5.1
-    /// activation.
-    fn cutoff_safe_ts(&self, now_ms: i64) -> i64 {
+    /// The `ts` of the end frame: fresh, but below the 5.1 activation. `None`
+    /// when no such value exists at or above the last frame.
+    fn end_ts(&self, now_ms: i64) -> Option<i64> {
         let ts = self.next_ts(now_ms);
         match self.cutoff {
-            Some(activation) if ts >= activation => self.last_ts,
-            _ => ts,
+            Some(activation) if ts >= activation => {
+                (self.last_ts < activation).then(|| activation - 1)
+            }
+            _ => Some(ts),
         }
     }
 
@@ -292,7 +291,7 @@ impl StreamPipe {
         let ts = self.next_ts(now_ms);
         // 5.1: never sign at or after the successor activation.
         if self.cutoff.is_some_and(|activation| ts >= activation) {
-            self.close_cutoff(out);
+            self.close_cutoff(now_ms, out);
             return false;
         }
         let Some((_, wire)) = self.builder.frame(ts, data, &*self.signer) else {
@@ -310,8 +309,13 @@ impl StreamPipe {
         true
     }
 
-    /// Signs the 2.16 end frame at `ts` and appends its bytes.
-    fn write_end(&mut self, ts: i64, out: &mut Vec<u8>) -> bool {
+    /// Signs the 2.16 end frame and appends its bytes. Without a legal `ts` the
+    /// stream stops with no end frame.
+    fn write_end(&mut self, now_ms: i64, out: &mut Vec<u8>) -> bool {
+        let Some(ts) = self.end_ts(now_ms) else {
+            self.stopped = Some(PipeStop::Cutoff);
+            return false;
+        };
         let Some((_, wire)) = self.builder.frame(ts, "", &*self.signer) else {
             self.stopped = Some(PipeStop::SignerRefused);
             return false;
@@ -322,11 +326,9 @@ impl StreamPipe {
         true
     }
 
-    /// 5.1: the end frame at `last_ts`, which is below the activation.
-    fn close_cutoff(&mut self, out: &mut Vec<u8>) {
-        if self.write_end(self.last_ts, out) {
-            self.stopped = Some(PipeStop::Cutoff);
-        }
+    /// 5.1: the end frame below the activation.
+    fn close_cutoff(&mut self, now_ms: i64, out: &mut Vec<u8>) {
+        self.close_with_end(now_ms, PipeStop::Cutoff, out);
     }
 
     /// 3.2: the signal frame, then the end frame, then the stream is over.
@@ -359,10 +361,9 @@ impl StreamPipe {
         self.close_with_end(now_ms, PipeStop::HandlerInvalid, out);
     }
 
-    /// Writes the end frame at a cutoff-safe fresh `ts` and records `stop`.
+    /// Writes the end frame and records `stop`.
     fn close_with_end(&mut self, now_ms: i64, stop: PipeStop, out: &mut Vec<u8>) {
-        let ts = self.cutoff_safe_ts(now_ms);
-        if self.write_end(ts, out) {
+        if self.write_end(now_ms, out) {
             self.stopped = Some(stop);
         }
     }

@@ -213,24 +213,18 @@ func (provider *Provider) AuthorizeResponse(input server.ResponseKeyRequest) (se
 }
 
 // StreamCutoff reports the successor activation currently known for kid (spec 05
-// section 5.1) without acquiring a serving lease: the stream signer consults it
-// while the stream is open, so a successor announced after the stream opened is
-// honoured. A nil error with known false means the ring knows no successor.
+// section 5.1): the stream signer consults it before every frame, so a successor
+// announced after the stream opened is honoured. known false means the ring
+// knows no successor; an error means the ring can no longer be used to sign.
 func (provider *Provider) StreamCutoff(kid string) (int64, bool, error) {
 	if provider == nil || provider.store == nil {
 		return 0, false, ErrUnavailable
 	}
-	snapshot, _, err := provider.store.Snapshot()
+	cutoff, known, err := provider.store.KnownCutoff(kid)
 	if err != nil {
 		return 0, false, ErrUnavailable
 	}
-	for _, key := range snapshot.Public.Keys {
-		if key.KID != kid || key.KnownCutoff == nil {
-			continue
-		}
-		return *key.KnownCutoff, true, nil
-	}
-	return 0, false, nil
+	return cutoff, known, nil
 }
 
 var _ server.ResponseKeyProvider = (*Provider)(nil)

@@ -21,6 +21,7 @@ import { createSigningFetch, StreamingUnsupportedError } from "../../../src/clie
 import { StreamVerifyError } from "../../../src/stream/codes.js";
 import { StreamSigner } from "../../../src/stream/signer.js";
 import { StreamVerifier, verifySignedStream } from "../../../src/stream/verify.js";
+import { StreamEventReader, streamEventMaxBytes } from "../../../src/stream/wire.js";
 import type { StreamServerKey, StreamVerifyChunk } from "../../../src/stream/verify.js";
 import { fixtureAud, fixtureNow, seedSignerByName } from "../../support/client-harness.js";
 
@@ -556,3 +557,47 @@ function tamperFirstSigChar(frameBytes: Uint8Array): Uint8Array {
   const replacement = current === "A" ? "B" : "A";
   return new TextEncoder().encode(text.slice(0, start) + replacement + text.slice(start + 1));
 }
+
+test("stream client: comments that never pause do not defeat the idle deadline", { timeout: 10_000 }, async () => {
+  const signer = streamSigner(fixtureNow);
+  const controller = new AbortController();
+  let clock = 0;
+  let pulls = 0;
+  setPumpClockForTests(() => (clock += 1));
+  try {
+    const body = new ReadableStream<Uint8Array>({
+      pull(c): void {
+        pulls += 1;
+        c.enqueue(new TextEncoder().encode(":\n")); // always ready
+      },
+    });
+    const pump = startVerifiedStream({
+      status: 200,
+      headers: openHeaders(signer),
+      body,
+      requestSig: REQUEST_SIG,
+      options: { resolveKey: pinnedSvc, now: (): number => fixtureNow, requestSig: REQUEST_SIG, streamIdleMs: 500 },
+      abort: controller,
+    });
+    void pump.messages().next().catch(() => undefined);
+    assert.deepEqual((await pump.done).terminal, { state: "error", code: "stream_idle", framesVerified: 0 });
+    assert.ok(pulls < 1_000);
+    assert.equal(controller.signal.aborted, true);
+  } finally {
+    setPumpClockForTests(undefined);
+  }
+});
+
+test("stream client: many short data lines are one value, ignored fields are not kept", () => {
+  const cap = 1 << 20;
+  const encoder = new TextEncoder();
+  const reader = new StreamEventReader({ maxEventBytes: streamEventMaxBytes(cap) });
+  const events = reader.push(encoder.encode("x: 1\n".repeat(1_000) + "id: 1\n".repeat(1_000) + "data: ab\n".repeat(20_000) + "\n"));
+  assert.equal(events.length, 1);
+  const lines = events[0] ?? [];
+  assert.deepEqual(lines.map((line) => line.name), ["x", "id", "id", "data"]);
+  assert.equal(new TextDecoder().decode(lines[3]?.value), Array<string>(20_000).fill("ab").join("\n"));
+  // State of one event must not leak into the next one.
+  const next = reader.push(encoder.encode("data: a\ndata: b\n\n"));
+  assert.deepEqual(next.map((event) => event.map((line) => new TextDecoder().decode(line.value))), [["a\nb"]]);
+});

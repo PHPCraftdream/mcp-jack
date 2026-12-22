@@ -396,10 +396,13 @@ function main(): void {
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    try { closeRotationStore(); } catch (error) { process.stderr.write(`rotation store close: ${error instanceof Error ? error.message : String(error)}\n`); }
-    try { closeDurableStore(); } catch (error) { process.stderr.write(`durable store close: ${error instanceof Error ? error.message : String(error)}\n`); }
     server.closeAllConnections();
-    server.close(() => process.exit(0));
+    server.close(() => {
+      // An open stream holds a lease of the rotation store until it is cancelled.
+      try { closeRotationStore(); } catch (error) { process.stderr.write(`rotation store close: ${error instanceof Error ? error.message : String(error)}\n`); }
+      try { closeDurableStore(); } catch (error) { process.stderr.write(`durable store close: ${error instanceof Error ? error.message : String(error)}\n`); }
+      process.exit(0);
+    });
   };
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk) => {

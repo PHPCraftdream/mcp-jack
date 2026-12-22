@@ -147,6 +147,21 @@ impl VerifiedStream {
         }
     }
 
+    /// 4.5: ends the stream once no frame was verified for longer than the idle budget. A
+    /// connection that stays open after a verified end frame is a complete stream.
+    fn check_idle(&mut self, now_ms: i64) {
+        if self.done || now_ms - self.last_verified_ms <= self.idle_ms {
+            return;
+        }
+        if self.verifier.finish(None).terminal.is_some() {
+            self.terminal = Some(StreamFailure::new(
+                StreamCode::Idle,
+                self.verifier.frames_verified(),
+            ));
+        }
+        self.stop();
+    }
+
     /// No further read happens; dropping the body closes the connection.
     fn stop(&mut self) {
         self.done = true;
@@ -179,16 +194,13 @@ impl Iterator for VerifiedStream {
                     let arrived_ms = (self.millis)();
                     let step = self.verifier.push(&bytes, self.arrived(arrived_ms));
                     self.absorb(step, arrived_ms);
+                    // Bytes that verify no frame (comments, a partial event) do not keep the
+                    // stream alive, however fast they arrive.
+                    self.check_idle(arrived_ms);
                 }
                 Ok(ChunkRead::Timeout) => {
                     let timeout_ms = (self.millis)();
-                    if timeout_ms - self.last_verified_ms > self.idle_ms {
-                        self.terminal = Some(StreamFailure::new(
-                            StreamCode::Idle,
-                            self.verifier.frames_verified(),
-                        ));
-                        self.stop();
-                    }
+                    self.check_idle(timeout_ms);
                 }
                 Ok(ChunkRead::End) | Err(_) => {
                     // 4.4: a broken connection is a body that ended; the verifier reports

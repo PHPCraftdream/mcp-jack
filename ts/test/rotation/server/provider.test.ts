@@ -9,6 +9,8 @@ import { client, Code, encodeBase64URL, JackError, keyId, rotation, ServerKeyToo
 import { MAX_ANNOUNCE_RING_KEYS, MAX_RETIRED } from "../../../src/rotation/server/provider.js";
 import type { NativeCall } from "../../../src/index.js";
 import { corpus, denies, WINDOW } from "../../support/rotation-server-fixtures.js";
+import { fixtureNow } from "../../support/client-harness.js";
+import { newStreamServer, signedPost, sseResponse } from "../../stream/support/stream-harness.js";
 import { STORE_PLATFORM } from "../../../src/internal/platform.js";
 
 const GRACE = rotation.ROTATION_GRACE_SECONDS;
@@ -231,4 +233,39 @@ test("server provider: announce refuses a ring that would grow beyond the servab
   // The 4th announce would exceed the lowered limit (retired=0, pending=3 < MAX_PENDING), so the failure comes purely from the bound check.
   assert.throws(() => provider.announce("ref-4", kids[4] as string), unavailable);
   assert.deepEqual(store.snapshot().snapshot, before, "trust state is unchanged after the refusal");
+});
+
+test("server provider: the cutoff of an open stream comes from memory and an unusable store throws", (context) => {
+  const env = environment(context);
+  const kid = env.kids[0] as string;
+  assert.equal(env.provider.successorActivation(kid), undefined);
+  const { record } = env.provider.announce("ref-1", env.kids[1] as string);
+  assert.equal(env.provider.successorActivation(kid), record.activatesAt);
+
+  // Any store operation would fence a busy store.
+  const internals = env.store as unknown as { busy: boolean };
+  internals.busy = true;
+  assert.equal(env.provider.successorActivation(kid), record.activatesAt);
+  internals.busy = false;
+
+  const release = env.store.acquireServingLease();
+  assert.throws(() => env.store.close(), unavailable);
+  assert.throws(() => env.provider.successorActivation(kid), unavailable, "a closing store");
+  release();
+  env.store.close();
+  assert.throws(() => env.provider.successorActivation(kid), unavailable, "a closed store");
+});
+
+test("server provider: an open stream holds the store lease until it ends", { timeout: 30_000 }, async (context) => {
+  const env = environment(context, [0, 1, 2], fixtureNow);
+  const { handler, setNext } = newStreamServer({ rotationKeys: env.provider });
+  setNext(async () => sseResponse(['data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n'], { stayOpen: true }));
+  const response = await handler(signedPost({ jackAccept: "s1" }).request);
+  assert.equal(response.status, 200);
+  assert.ok(response.body !== null);
+  const reader = response.body.getReader();
+  await reader.read();
+  assert.throws(() => env.store.close(), unavailable, "a frame can still be signed");
+  await reader.cancel();
+  env.store.close();
 });

@@ -204,7 +204,7 @@ jack: seq=<n>,ts=<ts>,sig=<sig>
 <blank line>
 ```
 
-It has empty data (2.9), its own `seq` (one more than the previous frame), its own fresh `ts`, and its signature chains over the previous frame's `sig`. After it the server MUST close the body and MUST NOT write another byte. A stream without it is incomplete. A client that sees any further event after it aborts with `stream_out_of_order`; 2.9 keeps this from being forgeable, because the end frame cannot be turned into a message frame.
+It has empty data (2.9), its own `seq` (one more than the previous frame), its own fresh `ts`, and its signature chains over the previous frame's `sig`. After it the server MUST close the body and MUST NOT write another byte. A stream without it is incomplete. A server MUST NOT write it when the wrapped handler failed or broke off before its output was finished: it closes the body, and the client reports `stream_truncated`. A client that sees any further event after it aborts with `stream_out_of_order`; 2.9 keeps this from being forgeable, because the end frame cannot be turned into a message frame.
 
 ### 2.17 Data value size
 
@@ -362,6 +362,8 @@ The client MUST verify a frame before parsing its JSON: the data of a frame reac
 ### 5.1 Server side
 
 A stream is signed by the key that opened it; frames carry no `kid`. The server MUST end the stream with the end frame before the opening key's cutoff `A_next`, the successor activation of the rotation vocabulary of [server-key-rotation.md](candidate/server-key-rotation.md) section 4, and MUST NOT sign any frame with `ts >= A_next`. At equality the old key is already ineligible.
+
+When the store of the opening key becomes unusable while the stream is open (it is closing, closed or fenced, or its clock is no longer trusted), the server MUST stop at once and MUST NOT sign anything more, the end frame included; the client reports `stream_truncated`.
 
 ### 5.2 Client side
 

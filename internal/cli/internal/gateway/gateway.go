@@ -499,6 +499,21 @@ func validHeaderName(name string) bool {
 	return true
 }
 
+// failingSource remembers a read error, which io.Copy does not tell from a
+// write error.
+type failingSource struct {
+	io.Reader
+	err error
+}
+
+func (s *failingSource) Read(p []byte) (int, error) {
+	n, err := s.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		s.err = err
+	}
+	return n, err
+}
+
 func upstreamHandler(c gatewayconfig.Config, base *http.Transport) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -568,8 +583,13 @@ func upstreamHandler(c gatewayconfig.Config, base *http.Transport) http.Handler 
 				return
 			}
 			w.Header().Set("Content-Type", ct)
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.Copy(w, resp.Body)
+			w.WriteHeader(resp.StatusCode)
+			source := &failingSource{Reader: resp.Body}
+			_, _ = io.Copy(w, source)
+			if source.err != nil && r.Context().Err() == nil {
+				// The upstream broke off: the stream must not end as complete.
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 		if len(resp.Header.Values("Content-Type")) > 1 {

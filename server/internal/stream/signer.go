@@ -375,7 +375,7 @@ func (s *Session) frameTSLocked(end bool) (int64, bool) {
 		if end {
 			ts = cutoff - 1
 		}
-		if ts >= cutoff || (s.haveTS && ts < s.lastTS) {
+		if ts >= cutoff || ts < s.openTS || (s.haveTS && ts < s.lastTS) {
 			return 0, false
 		}
 	}

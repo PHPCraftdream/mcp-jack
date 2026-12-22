@@ -145,13 +145,9 @@ export class RotationServerProvider {
     return selected;
   }
 
-  /** The 5.1 successor activation of `kid`, or undefined when none is known yet. */
+  /** The 5.1 successor activation of `kid`, or undefined when none is known yet; throws when the ring is unusable. */
   successorActivation(kid: string): number | undefined {
-    const { snapshot } = this.store.snapshot();
-    const key = snapshot.trust.keys.find((entry) => entry.kid === kid);
-    if (key === undefined) return undefined;
-    const cutoff = key.knownCutoff;
-    return typeof cutoff === "number" && Number.isSafeInteger(cutoff) && cutoff >= 0 ? cutoff : undefined;
+    return this.store.knownCutoff(kid);
   }
 
   /**

@@ -365,3 +365,31 @@ test("annotations: a cyclic schema terminates", () => {
     "A cyclic schema must project no headers.",
   );
 });
+
+/** `core` inside `depth` levels of `wrap`. */
+function nestedSchema(depth: number, core: JsonValue, wrap: (inner: JsonValue) => JsonValue): JsonValue {
+  let schema = core;
+  for (let i = 0; i < depth; i++) schema = wrap(schema);
+  return schema;
+}
+
+test("C5: a hostile deep schema neither overflows the stack nor hides an annotation", () => {
+  const generic = (inner: JsonValue): JsonValue => ({ a: inner });
+  assert.deepEqual(validateAnnotations(nestedSchema(9000, {}, generic)), { valid: true });
+  assert.deepEqual(validateAnnotations(nestedSchema(9000, { "x-mcp-header": "Name" }, generic)), {
+    valid: false,
+    reason: "annotation_not_statically_reachable",
+  });
+  const lists = nestedSchema(9000, { "x-mcp-header": "Name" }, (inner) => ({ allOf: [inner] }));
+  assert.equal(validateAnnotations(lists).valid, false);
+});
+
+test("C5: a statically reachable property chain has at most 128 names", () => {
+  const property = (inner: JsonValue): JsonValue => ({ properties: { p: inner } });
+  const leaf: JsonValue = { type: "string", "x-mcp-header": "Name" };
+  assert.deepEqual(validateAnnotations(nestedSchema(128, leaf, property)), { valid: true });
+  assert.deepEqual(validateAnnotations(nestedSchema(129, leaf, property)), {
+    valid: false,
+    reason: "annotation_not_statically_reachable",
+  });
+});

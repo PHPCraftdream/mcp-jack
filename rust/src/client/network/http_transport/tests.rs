@@ -566,3 +566,30 @@ async fn private_dns_resolves_and_trusted_tls_round_trip_succeeds() {
         .expect("successful HTTP round trip");
     assert_eq!(response.body, b"dns-tls-ok");
 }
+
+/// A worker that missed the deadline may be waiting for body bytes: it is cancelled before it is
+/// joined, so the caller cannot hang.
+#[test]
+fn a_late_stream_worker_is_cancelled_before_it_is_joined() {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (head_tx, head_rx) = std::sync::mpsc::sync_channel(1);
+        let (body_tx, body_rx) = std::sync::mpsc::sync_channel(1);
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let _ = cancel_rx.blocking_recv();
+            drop((head_tx, body_tx));
+            Ok(())
+        });
+        let opened =
+            super::stream::receive_head(head_rx, body_rx, cancel_tx, worker, Instant::now());
+        let _ = done_tx.send(opened.err());
+    });
+    let error = done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the caller hangs in join");
+    assert!(matches!(
+        error,
+        Some(TransportError::Transport(message)) if message.contains("stream-open timeout")
+    ));
+}

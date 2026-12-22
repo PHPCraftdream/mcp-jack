@@ -80,13 +80,11 @@ func isSchemaKeyword(name string) bool {
 	return false
 }
 
-// extendPath returns path with segment appended, without aliasing path.
-func extendPath(path []string, segment string) []string {
-	next := make([]string, len(path)+1)
-	copy(next, path)
-	next[len(path)] = segment
-	return next
-}
+// maxPropertyDepth bounds a statically reachable property chain. A request
+// body nests at most 128 levels (spec 02 section 4), so no legal request
+// carries an argument below it, and the bound keeps a hostile schema from
+// multiplying its depth by its number of annotations.
+const maxPropertyDepth = 128
 
 // staticPropertyPath reports the property-name chain of a path from the schema
 // root: it must be even-length and at least two segments, alternating
@@ -94,7 +92,7 @@ func extendPath(path []string, segment string) []string {
 // other segment make the annotation statically unreachable. An empty property
 // name is legal.
 func staticPropertyPath(path []string) ([]string, bool) {
-	if len(path) < 2 || len(path)%2 != 0 {
+	if len(path) < 2 || len(path)%2 != 0 || len(path)/2 > maxPropertyDepth {
 		return nil, false
 	}
 	names := make([]string, 0, len(path)/2)
@@ -119,27 +117,32 @@ func staticPropertyPath(path []string) ([]string, bool) {
 // map or inside an allOf subschema - is never an annotation keyword.
 func collectAnnotations(inputSchema *jsonValue) []annotation {
 	var out []annotation
+	// path is one shared stack: copying it per level would cost the square of
+	// the nesting depth.
+	var path []string
 
-	push := func(node *jsonValue, path []string) {
+	push := func(node *jsonValue) {
 		propPath, reachable := staticPropertyPath(path)
 		name, _ := node.member(AnnotationKey)
 		out = append(out, annotation{node: node, name: name, propPath: propPath, reachable: reachable})
 	}
+	below := func(segment string, walk func(*jsonValue), node *jsonValue) {
+		path = append(path, segment)
+		walk(node)
+		path = path[:len(path)-1]
+	}
 
-	var walkValue func(*jsonValue, []string)
-	var walkSchema func(*jsonValue, []string)
-	var walkSubschema func(*jsonValue, []string)
-	var walkNameMap func(*jsonValue, []string)
+	var walkValue, walkSchema, walkSubschema, walkNameMap func(*jsonValue)
 
 	// walkValue recurses through a generic value: arrays by index and objects
 	// by member, without any schema interpretation.
-	walkValue = func(node *jsonValue, path []string) {
+	walkValue = func(node *jsonValue) {
 		if node == nil {
 			return
 		}
 		if node.kind == jsonArray {
 			for i, item := range node.arrayItems() {
-				walkValue(item, extendPath(path, strconv.Itoa(i)))
+				below(strconv.Itoa(i), walkValue, item)
 			}
 			return
 		}
@@ -148,58 +151,58 @@ func collectAnnotations(inputSchema *jsonValue) []annotation {
 		}
 		for _, m := range node.objectMembers() {
 			if m.name == AnnotationKey {
-				push(node, path)
+				push(node)
 				continue
 			}
-			walkValue(m.value, extendPath(path, m.name))
+			below(m.name, walkValue, m.value)
 		}
 	}
 
 	// walkSubschema visits the value of an applicator keyword: a schema or an
 	// array of schemas.
-	walkSubschema = func(node *jsonValue, path []string) {
+	walkSubschema = func(node *jsonValue) {
 		if node == nil {
 			return
 		}
 		if node.kind == jsonArray {
 			for i, item := range node.arrayItems() {
-				walkSubschema(item, extendPath(path, strconv.Itoa(i)))
+				below(strconv.Itoa(i), walkSubschema, item)
 			}
 			return
 		}
-		walkSchema(node, path)
+		walkSchema(node)
 	}
 
 	// walkNameMap visits the value of a name-map keyword: every member value is
 	// a schema whose path segment is the member name.
-	walkNameMap = func(node *jsonValue, path []string) {
+	walkNameMap = func(node *jsonValue) {
 		if !node.isObject() {
 			return
 		}
 		for _, m := range node.objectMembers() {
-			walkSchema(m.value, extendPath(path, m.name))
+			below(m.name, walkSchema, m.value)
 		}
 	}
 
-	walkSchema = func(node *jsonValue, path []string) {
+	walkSchema = func(node *jsonValue) {
 		if !node.isObject() {
 			return
 		}
 		for _, m := range node.objectMembers() {
 			switch {
 			case m.name == AnnotationKey:
-				push(node, path)
+				push(node)
 			case isNameMapKeyword(m.name):
-				walkNameMap(m.value, extendPath(path, m.name))
+				below(m.name, walkNameMap, m.value)
 			case isSchemaKeyword(m.name):
-				walkSubschema(m.value, extendPath(path, m.name))
+				below(m.name, walkSubschema, m.value)
 			default:
-				walkValue(m.value, extendPath(path, m.name))
+				below(m.name, walkValue, m.value)
 			}
 		}
 	}
 
-	walkSchema(inputSchema, nil)
+	walkSchema(inputSchema)
 	return out
 }
 

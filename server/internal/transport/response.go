@@ -256,7 +256,7 @@ type streamHook struct {
 // is called once from bufferedWriter.commit and reports whether the bytes of
 // the handler are now signed frames; on false the answer is refused, either by
 // refusal (a stream the hook refused) or by the bufferedWriter's own 501.
-func (s *streamHook) start() bool {
+func (s *streamHook) start(status int) bool {
 	if s == nil {
 		return false
 	}
@@ -266,7 +266,8 @@ func (s *streamHook) start() bool {
 		s.refusal = func() { s.handler.writeStreamAccepted(s.w, s.result) }
 		return false
 	}
-	if !s.enabled {
+	// 1.4: only a 200 answer is a stream; any other one gets the signed 501.
+	if !s.enabled || status != http.StatusOK {
 		return false
 	}
 	// 3.3: the slot is taken before any stream byte; a refusal answers 429.
@@ -415,7 +416,15 @@ func (s *streamHook) flush() {}
 
 // finish ends the stream and frees its slot once the wrapped handler returned.
 // It is idempotent, so it is safe to call it from a defer and from a branch.
-func (s *streamHook) finish() {
+func (s *streamHook) finish() { s.stopWith((*stream.Session).Close) }
+
+// abort ends the stream without the end frame, for a wrapped handler that
+// failed: the client must see a cut stream, not a complete one (2.16).
+func (s *streamHook) abort() {
+	s.stopWith(func(session *stream.Session) error { session.Abort(); return nil })
+}
+
+func (s *streamHook) stopWith(end func(*stream.Session) error) {
 	if s == nil {
 		return
 	}
@@ -429,7 +438,7 @@ func (s *streamHook) finish() {
 			timer.Stop()
 		}
 		if s.session != nil {
-			if err := s.session.Close(); err != nil {
+			if err := end(s.session); err != nil {
 				s.interruptWriter()
 			}
 			<-s.session.Done()
@@ -651,7 +660,12 @@ func (h *handler) streamKey(res verify.Result) (streamSigning, error) {
 		if reader, ok := h.keys.(StreamCutoffReader); ok {
 			signing.cutoff = func() (int64, bool) {
 				cutoff, known, err := reader.StreamCutoff(kid)
-				if err != nil || !known {
+				if err != nil {
+					// The ring is unusable, so nothing more may be signed: a
+					// cutoff no timestamp is below ends the stream unsigned.
+					return 0, true
+				}
+				if !known {
 					if authorization.Cutoff != nil {
 						return *authorization.Cutoff, true
 					}

@@ -542,3 +542,39 @@ fn frames_written_counts_messages_signal_and_end() {
     pipe.finish(ms(1), &mut out);
     assert_eq!(pipe.frames_written(), 3);
 }
+
+/// The end frame of a long quiet stream carries a current `ts`; the one of the last frame would
+/// be outside the client's window.
+#[test]
+fn cutoff_close_of_a_quiet_stream_signs_a_fresh_end() {
+    let signer = signer();
+    let activation = OPEN_TS + 120;
+    let (mut pipe, _) = pipe(&signer, limits(), "tools/call", Some("1"), Some(activation));
+    let mut out = Vec::new();
+    assert!(!pipe.tick(ms(119), &mut out));
+    assert_eq!(pipe.stopped(), Some(PipeStop::Cutoff));
+    let ends: Vec<i64> = frames(&out).iter().map(|frame| frame.ts).collect();
+    assert_eq!(ends, [activation - 1]);
+
+    // A tick that came late still signs below the activation.
+    let (mut late, _) = self::pipe(&signer, limits(), "tools/call", Some("1"), Some(activation));
+    let mut out = Vec::new();
+    assert!(!late.tick(ms(500), &mut out));
+    let ends: Vec<i64> = frames(&out).iter().map(|frame| frame.ts).collect();
+    assert_eq!(ends, [activation - 1]);
+}
+
+/// A cutoff no `ts` is below ends the stream unsigned.
+#[test]
+fn cutoff_without_a_legal_ts_writes_no_end_frame() {
+    let signer = signer();
+    let (mut pipe, _) = pipe(&signer, limits(), "tools/call", Some("1"), None);
+    let mut out = Vec::new();
+    assert!(pipe.push(format!("data: {NOTIFY}\n\n").as_bytes(), ms(1), &mut out));
+    let written = out.len();
+    pipe.update_cutoff(Some(0));
+    assert!(!pipe.tick(ms(1), &mut out));
+    pipe.finish(ms(1), &mut out);
+    assert_eq!(pipe.stopped(), Some(PipeStop::Cutoff));
+    assert_eq!(out.len(), written, "nothing may be signed any more");
+}

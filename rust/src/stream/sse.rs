@@ -69,6 +69,46 @@ pub struct SseReader {
     /// Arrival sample for a CR held across a push boundary.
     pending_cr: Option<(usize, i64)>,
     pending_data_bytes: usize,
+    /// Wire bytes of the field lines of the event being assembled.
+    event_wire_bytes: usize,
+}
+
+/// Framing allowance of one event on top of its data value: at most one `data: ` prefix and
+/// terminator per data byte, plus the constant lines (the same formula as TypeScript and Go).
+fn max_event_wire_bytes(max_data: usize) -> usize {
+    max_data.saturating_mul(8).saturating_add(4096)
+}
+
+/// Adds one field line to a bounded event. The data lines become one joined value (2.10), and
+/// only as many other lines are kept as [`super::grammar::parse_frame`] needs to refuse a
+/// repeated or malformed one, so retained memory follows the data value and not the line count.
+fn retain_field(fields: &mut Vec<SseField>, field: SseField) {
+    let same = |other: &&SseField| other.name == field.name;
+    if field.name == b"data" {
+        match fields.iter_mut().find(|other| other.name == field.name) {
+            Some(joined) => {
+                joined.value.push(LF);
+                joined.value.extend_from_slice(&field.value);
+            }
+            None => fields.push(field),
+        }
+        return;
+    }
+    let known = [&b"event"[..], b"jack", b"id", b"retry"].contains(&field.name.as_slice());
+    let keep = if known {
+        fields.iter().filter(same).count() < 2
+    } else if std::str::from_utf8(&field.value).is_ok() {
+        // 2.13: ignored, but the first line makes the event exist (2.6).
+        fields.is_empty()
+    } else {
+        // 2.10: one invalid value is enough to refuse the frame.
+        !fields
+            .iter()
+            .any(|other| std::str::from_utf8(&other.value).is_err())
+    };
+    if keep {
+        fields.push(field);
+    }
 }
 
 impl SseReader {
@@ -139,9 +179,10 @@ impl SseReader {
                         ))
                     })
                     .unwrap_or(0);
-                let retained = self.buffered_bytes();
                 if self.pending_data_bytes.saturating_add(in_progress_data) > max
-                    || retained > max.saturating_add(4096)
+                    || self.tail.len() > max.saturating_add(4096)
+                    || self.event_wire_bytes.saturating_add(self.tail.len())
+                        > max_event_wire_bytes(max)
                 {
                     self.too_large = true;
                     self.tail.clear();
@@ -264,19 +305,23 @@ impl SseReader {
                         arrived_at_ms: terminator_arrival,
                     });
                     self.pending_data_bytes = 0;
+                    self.event_wire_bytes = 0;
                 }
             } else if self.tail[0] != COLON {
                 // 2.12: comments are not fields. The byte cap tracks only data values.
-                let has_data = self.fields.iter().any(|field| field.name == b"data");
-                self.fields.push(parse_field(&self.tail[..local]));
+                let field = parse_field(&self.tail[..local]);
                 if self.max_pending_bytes.is_some() {
-                    let field = self.fields.last().expect("just pushed");
                     if field.name == b"data" {
+                        let has_data = self.fields.iter().any(|field| field.name == b"data");
                         self.pending_data_bytes = self
                             .pending_data_bytes
                             .saturating_add(field.value.len())
                             .saturating_add(usize::from(has_data));
                     }
+                    self.event_wire_bytes = self.event_wire_bytes.saturating_add(local + term_len);
+                    retain_field(&mut self.fields, field);
+                } else {
+                    self.fields.push(field);
                 }
             }
             self.tail.drain(..local + term_len);
