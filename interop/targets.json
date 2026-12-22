@@ -10,7 +10,8 @@
     "webhook_sender": ["interop/bin/go-webhook-sender"],
     "webhook_receiver": ["interop/bin/go-webhook-receiver"],
     "stream_server": ["interop/bin/go-stream-server"],
-    "stream_client": ["interop/bin/go-stream-client"]
+    "stream_client": ["interop/bin/go-stream-client"],
+    "command_host": ["interop/bin/go-command-host"]
   },
   "rust": {
     "server": ["interop/rust/target/release/interop-server"],
@@ -23,7 +24,8 @@
     "webhook_sender": ["interop/rust/target/release/interop-client", "--mode", "webhook-sender"],
     "webhook_receiver": ["interop/rust/target/release/interop-server", "--mode", "webhook-receiver"],
     "stream_server": ["interop/rust/target/release/interop-server", "--mode", "stream-server"],
-    "stream_client": ["interop/rust/target/release/interop-client", "--mode", "stream-client"]
+    "stream_client": ["interop/rust/target/release/interop-client", "--mode", "stream-client"],
+    "command_host": ["interop/rust/target/release/command-host"]
   },
   "typescript": {
     "server": ["node", "ts/dist/interop/server.js"],
@@ -36,6 +38,7 @@
     "webhook_sender": ["node", "ts/dist/interop/webhook/sender.js"],
     "webhook_receiver": ["node", "ts/dist/interop/webhook/receiver.js"],
     "stream_server": ["node", "ts/dist/interop/stream/server.js"],
-    "stream_client": ["node", "ts/dist/interop/stream/client.js"]
+    "stream_client": ["node", "ts/dist/interop/stream/client.js"],
+    "command_host": ["node", "interop/ts/commandhost.mjs"]
   }
 }

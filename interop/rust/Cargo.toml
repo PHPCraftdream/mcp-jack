@@ -20,8 +20,12 @@ path = "src/bin/interop_client.rs"
 name = "interop-transfer"
 path = "src/bin/interop_transfer.rs"
 
+[[bin]]
+name = "command-host"
+path = "src/bin/command_host.rs"
+
 [dependencies]
-mcp-jack = { path = "../../rust", features = ["http", "client-http"] }
+mcp-jack = { path = "../../rust", features = ["http", "client-http", "commands"] }
 base64 = { version = "0.23" }
 bytes = { version = "1" }
 ed25519-dalek = { version = "3.0.0", features = ["fast", "zeroize"] }
