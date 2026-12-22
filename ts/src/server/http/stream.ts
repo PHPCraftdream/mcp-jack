@@ -337,6 +337,7 @@ export function startSignedStream(handoff: StreamHandoff): Response {
       limits: { frameMaxBytes: options.frameMaxBytes, maxStreamDurationMs: options.maxStreamDurationMs },
       now: handoff.clock,
       requestIdText: rpcId,
+      signal: abort.signal,
       completion,
       // 5.1: the successor activation is re-read per frame, so a cutoff learned
       // while the stream runs still caps every later frame ts.
