@@ -376,6 +376,26 @@ func TestModernMiddlewareEraDispatch(t *testing.T) {
 		}
 	})
 
+	// Spec 04 section 5.0: net/http keeps every value of a name in received
+	// order under its canonical name; cross-name order does not survive a map.
+	t.Run("repeated params keep their values and order", func(t *testing.T) {
+		var seen http.Header
+		h := newProfileHarnessWith(t, modern.ProfileModern, func(w http.ResponseWriter, r *http.Request) {
+			seen = r.Header.Clone()
+			okHandler(w, r)
+		})
+		req, _ := signedRequest(t, testPrivateKey(t, "alice"), "POST", "/mcp", modernCallBody("svc.status"))
+		addModernMirrors(req, "2026-07-28", "tools/call", "svc.status")
+		req.Header.Add("mcp-param-region", "eu")
+		req.Header.Add("MCP-PARAM-REGION", "us")
+		req.Header.Add("Mcp-Param-Region", "eu")
+		h.handler.ServeHTTP(httptest.NewRecorder(), req)
+
+		if got, want := seen["Mcp-Param-Region"], []string{"eu", "us", "eu"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("Mcp-Param-Region = %q, want %q", got, want)
+		}
+	})
+
 	t.Run("both profile legacy GET is forwarded", func(t *testing.T) {
 		h := newProfileHarness(t, modern.ProfileBoth)
 		req, sig := signedRequest(t, testPrivateKey(t, "alice"), "GET", "/mcp", nil)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -267,5 +268,62 @@ func TestConfigCases(t *testing.T) {
 	var diagnostics bytes.Buffer
 	if Run(context.Background(), []string{"nonce-init-unused", "--config", oversized, "--confirm-unused-deployment", "d"}, Options{Stderr: &diagnostics}) != 1 {
 		t.Error("oversized configuration accepted")
+	}
+}
+
+// The README quickstart runs only existing commands, and its bridge uses a
+// separate non-admin key.
+func TestReadmeQuickstart(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	_, section, found := strings.Cut(text, "## Quickstart: Go CLI")
+	section, _, _ = strings.Cut(section, "## Quickstart: SDK client")
+	_, script, fenced := strings.Cut(section, "```sh\n")
+	script, _, closed := strings.Cut(script, "```")
+	if !found || !fenced || !closed {
+		t.Fatal("quickstart script not found")
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	secrets := map[string]string{} // public file -> secret file
+	ordinary, commandCount := "", 0
+	for _, line := range strings.Split(script, "\n") {
+		args := strings.Fields(line)
+		if len(args) < 2 || args[0] != "jack" {
+			continue
+		}
+		args = args[1:]
+		if args[0] == "gateway" || args[0] == "bridge" {
+			if len(args) != 3 || args[1] != "--config" {
+				t.Fatalf("service line %q", line)
+			}
+			continue
+		}
+		commandCount++
+		if args[0] == "keygen" && len(args) == 6 {
+			secrets[args[5]] = args[3]
+		}
+		if args[0] == "user-create" && strings.HasSuffix(line, "--admin false") && len(args) > 4 {
+			ordinary = secrets[args[4]]
+		}
+		for i, arg := range args {
+			if strings.HasPrefix(arg, "/") {
+				args[i] = filepath.Join(missing, filepath.Base(arg))
+			}
+		}
+		// Past the grammar, every command fails on its absent files.
+		var out, diagnostics bytes.Buffer
+		status := Run(context.Background(), args, Options{Stdout: &out, Stderr: &diagnostics})
+		if status != 1 || diagnostics.String() != "jack: "+failure.ErrConfig.Error()+"\n" {
+			t.Fatalf("%q: status %d, %q", line, status, diagnostics.String())
+		}
+	}
+	if commandCount < 6 || ordinary == "" {
+		t.Fatalf("commands %d, non-admin key %q", commandCount, ordinary)
+	}
+	if !strings.Contains(section, `"key_file": "`+ordinary+`"`) || !strings.Contains(section, `"native_admin": true`) || strings.Contains(section, `"durable_nonces": {`) {
+		t.Fatal("quickstart configs do not match its commands")
 	}
 }
