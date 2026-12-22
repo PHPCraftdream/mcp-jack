@@ -346,7 +346,8 @@ pub fn after_users_json(state: &dyn StateStore) -> serde_json::Value {
 
 /// The stored invites as the after.invites expectation shape (runner rules):
 /// each record `{invite_id, admin, created_by, created_at, expires_at}` plus
-/// `"key_ttl_seconds"` ONLY when Some (absent, never null), sorted by
+/// `"key_ttl_seconds"`, `"used_by"` and `"used_at"` ONLY when Some (absent,
+/// never null), sorted by
 /// (invite_id, created_at). Implementation-created ids are matched against
 /// the fixture's "<b64u43>" placeholder via structured_matches.
 pub fn stored_invites_sorted(state: &dyn StateStore) -> Vec<serde_json::Value> {
@@ -368,6 +369,12 @@ pub fn stored_invites_sorted(state: &dyn StateStore) -> Vec<serde_json::Value> {
             });
             if let Some(ttl) = inv.key_ttl_seconds {
                 obj["key_ttl_seconds"] = serde_json::json!(ttl);
+            }
+            if let Some(used_by) = &inv.used_by {
+                obj["used_by"] = serde_json::json!(used_by);
+            }
+            if let Some(used_at) = inv.used_at {
+                obj["used_at"] = serde_json::json!(used_at);
             }
             obj
         })
