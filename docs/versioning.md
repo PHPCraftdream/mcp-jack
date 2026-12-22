@@ -31,7 +31,7 @@ Observed source in this worktree:
 | Rust crate | `mcp-jack` `0.1.0`, `rust-version = "1.88"`. | [`rust/Cargo.toml`](../rust/Cargo.toml) |
 | TypeScript package | `mcp-jack` `0.1.0`, Node `>=20`. | [`ts/package.json`](../ts/package.json) |
 
-`go.mod` declares `go 1.25.0`; the CI consumer and interop lanes use it, while the vulnerability-scan and CLI-binary qualification jobs use Go 1.26.11. A minimum language floor is not a security-toolchain endorsement. Deployment builds should use a supported patched toolchain ([`docs/security-dependencies.md`](security-dependencies.md)).
+`go.mod` declares `go 1.25.0`; the CI consumer and interop lanes use it, while the vulnerability-scan and CLI-binary qualification jobs use Go 1.26.12. A minimum language floor is not a security-toolchain endorsement. Deployment builds should use a supported patched toolchain ([`docs/security-dependencies.md`](security-dependencies.md)).
 
 Rust's checked-in manifest already declares 1.88. The earlier approved security migration from Rust 1.85 to 1.88 is reflected in current source and workflow configuration; this statement does not claim a new build or CI run in this task. TypeScript remains Node 20/22 in the existing CI matrix. The owner-ordered Rust and TypeScript package versions are 0.1.0; `publish = false` and `private: true` were removed on the owner's order. Publication happens only through the owner-dispatched manual workflows; tags and release actions remain unauthorized; no new dependency, Rust MSRV change, or Node baseline change is authorized here.
 

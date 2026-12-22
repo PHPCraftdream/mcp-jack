@@ -362,3 +362,67 @@ fn forwarded_accept_identity_admin_flag() {
     let identity = res.identity.expect("GET accept carries identity");
     assert!(!identity.admin());
 }
+
+/// RUSTSEC-2026-0650 payload: every layer hides 120 levels of nesting inside a
+/// string, so neither `unacceptable_body` nor a per-text depth limit sees the sum.
+fn hidden_nesting(layers: usize) -> String {
+    let mut nested = "1".to_owned();
+    for _ in 0..layers {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
+// A regression here aborts the test process (stack overflow), it does not panic.
+#[test]
+fn hidden_nesting_is_refused_before_and_after_authentication() {
+    let (alice_key, alice) = test_key("alice");
+    let (mallory_key, mallory) = test_key("mallory");
+    let v = verifier(config(NOW, seeded_state(&[&alice]), None));
+    let hostile = hidden_nesting(120);
+    assert!(hostile.len() < 1 << 20, "must fit the default body limit");
+
+    let bodies = [
+        format!(r#"{{"jsonrpc":{hostile},"id":1,"method":"ping"}}"#),
+        format!(r#"{{"jsonrpc":"2.0","id":1,"method":{hostile}}}"#),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":{hostile}}}}}"#
+        ),
+        call_body(TOOL_ENROLL, Some(&format!(r#"{{"code":{hostile}}}"#))),
+    ];
+    for (n, body) in (0u64..).zip(&bodies) {
+        let req = signed(
+            "POST",
+            "/mcp",
+            body.as_bytes(),
+            &mallory_key,
+            &mallory.kid,
+            NOW,
+            &nonce(100 + n),
+        );
+        let res = v.verify(&req);
+        assert_eq!((res.http_status, res.code), (401, codes::UNKNOWN_KEY));
+    }
+    for (n, body) in (0u64..).zip(&bodies[..3]) {
+        let req = signed(
+            "POST",
+            "/mcp",
+            body.as_bytes(),
+            &alice_key,
+            &alice.kid,
+            NOW,
+            &nonce(110 + n),
+        );
+        let res = v.verify(&req);
+        assert_eq!((res.http_status, res.code), (400, codes::INVALID_REQUEST));
+    }
+}
+
+// Later stages parse the whole body as `Value`; the locked serde_json must survive it.
+#[test]
+fn hidden_nesting_does_not_overflow_a_value_parse() {
+    let _ = serde_json::from_str::<serde_json::Value>(&hidden_nesting(120));
+}
