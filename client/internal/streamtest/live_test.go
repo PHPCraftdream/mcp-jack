@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -671,5 +672,74 @@ func TestOpenStreamIdleIgnoresCommentTrickle(t *testing.T) {
 	}
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+// closeSignalBody serves one chunk, then blocks until closed; every Close is
+// reported on closed.
+type closeSignalBody struct {
+	*io.PipeReader
+	closed chan struct{}
+}
+
+func (b closeSignalBody) Close() error {
+	err := b.PipeReader.Close()
+	b.closed <- struct{}{}
+	return err
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestOpenStreamCloseReleasesABlockedDelivery: a consumer that stops calling
+// Next leaves the reader blocked on delivery, and Close releases it.
+func TestOpenStreamCloseReleasesABlockedDelivery(t *testing.T) {
+	signer, priv := newTestSigner(t)
+	req, err := http.NewRequestWithContext(context.Background(), "POST",
+		"https://svc.example.test/mcp", bytes.NewReader([]byte(testRequestBody)))
+	if err != nil {
+		t.Fatalf("NewRequestWithContext: %v", err)
+	}
+	value, openSig := openHeader(priv, signer.KID(), requestSignature(signer, priv, req))
+	message, _ := messageFrame(priv, openSig, testMessage, testMessage)
+
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	body := closeSignalBody{PipeReader: reader, closed: make(chan struct{}, 2)}
+	tr := newTestTransport(signer)
+	tr.Base = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		header := http.Header{}
+		header.Set("Content-Type", "text/event-stream")
+		header.Set("Jack-Auth", value)
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: body}, nil
+	})
+	s, _, err := tr.OpenStream(req)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	// The pipe write returns once the reader took the whole frame.
+	if _, err := writer.Write([]byte(message)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	deadline := time.After(guard)
+	for s.FramesVerified() != 1 {
+		select {
+		case <-deadline:
+			t.Fatal("the frame was not verified")
+		default:
+			runtime.Gosched()
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// The first Close is ours, the second is the reader goroutine exiting.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-body.closed:
+		case <-time.After(guard):
+			t.Fatalf("body Close %d of 2 did not happen: the delivery was not released", i+1)
+		}
 	}
 }

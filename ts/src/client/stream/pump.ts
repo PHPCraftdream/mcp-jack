@@ -119,9 +119,12 @@ export class StreamPump {
   private sseNext = 0;
   private messageNext = 0;
   private messagesActive = false;
+  private messageViews = 0;
   private sseActive = false;
+  private sseCancelled = false;
   private lastVerifiedMs = 0; // 0 is the moment the open header verified (4.5)
   private parkedMs = 0; // backpressure time in demand(): our own pause, not server silence (4.5)
+  private parkedSince: number | undefined; // start of the pause in progress
   private verifiedFrames = 0;
   private reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   private pendingChunk: Uint8Array | undefined;
@@ -129,7 +132,6 @@ export class StreamPump {
   private pendingChunkAt = 0;
   private failure: StreamVerifyError | undefined;
   private finished = false;
-  private cancelled = false;
   private cancelling: Promise<void> | undefined;
 
   constructor(input: VerifiedStreamInput) {
@@ -149,7 +151,10 @@ export class StreamPump {
     this.sse = new ReadableStream<Uint8Array>(
       {
         pull: (controller) => this.pullSse(controller),
-        cancel: () => this.cancel(),
+        cancel: () => {
+          this.sseCancelled = true; // the controller is closed, pulls must not touch it
+          return this.cancel();
+        },
       },
       { highWaterMark: 0 },
     );
@@ -164,6 +169,25 @@ export class StreamPump {
   /** Starts the body pump; both views drain what it verifies. */
   start(): void {
     void this.run();
+    if (this.finished) {
+      return;
+    }
+    // An outside abort is a cancel: nothing may stay parked on either side.
+    if (this.abort.signal.aborted) {
+      void this.cancel();
+    } else {
+      this.abort.signal.addEventListener("abort", this.onAbort, { once: true });
+    }
+  }
+
+  private readonly onAbort = (): void => {
+    void this.cancel();
+  };
+
+  /** Aborts the connection ourselves, which must not read as an outside cancel. */
+  private closeConnection(): void {
+    this.abort.signal.removeEventListener("abort", this.onAbort);
+    this.abort.abort();
   }
 
   messages(): AsyncIterableIterator<string> {
@@ -172,7 +196,44 @@ export class StreamPump {
       this.messageNext = 0;
       this.wakeDemand();
     }
-    return this.iterate();
+    this.messageViews += 1;
+    let open = true;
+    // A view that stopped reading must not hold the queue the SSE view shares.
+    const release = (): void => {
+      if (!open) {
+        return;
+      }
+      open = false;
+      this.messageViews -= 1;
+      if (this.messageViews === 0) {
+        this.messagesActive = false;
+        this.trim();
+        this.wakeDemand();
+      }
+      this.notify(); // ends a next() still waiting on this view
+    };
+    const values = this.iterate(() => open);
+    const view: AsyncIterableIterator<string> = {
+      next: () =>
+        values.next().then(
+          (step) => {
+            if (step.done === true) {
+              release();
+            }
+            return step;
+          },
+          (err: unknown) => {
+            release();
+            throw err;
+          },
+        ),
+      return: () => {
+        release();
+        return values.return(undefined);
+      },
+      [Symbol.asyncIterator]: () => view,
+    };
+    return view;
   }
 
   /** Closes the connection, stops the body and resolves `done`; idempotent. */
@@ -184,20 +245,13 @@ export class StreamPump {
   }
 
   private async doCancel(): Promise<void> {
-    this.cancelled = true;
-    this.abort.abort();
-    // A parked body read must not outlive the cancel.
-    this.wakeDemand();
-    const reader = this.reader;
-    if (reader !== undefined) {
-      try {
-        await reader.cancel();
-      } catch {
-        // The body may already be closed; `done` still resolves.
-      }
-    }
-    // 4.4: a cancelled body never saw an end frame, so it ends truncated.
+    this.closeConnection();
+    // The body may already be closed or released.
+    const closing = this.reader?.cancel().catch(() => undefined);
+    // 4.4: without a verified end frame this is truncation. Latched before the
+    // source answers, so a slow source cancel cannot hold `done` or a view.
     this.finish(this.elapsed());
+    await closing;
   }
 
   /** The body loop: read, verify, deliver, repeat until the terminal. */
@@ -205,7 +259,7 @@ export class StreamPump {
     const body = this.body;
     if (body === null) {
       // An empty body has no end frame: 4.4 truncation, measured at 0 ms.
-      this.abort.abort();
+      this.closeConnection();
       this.finish(0);
       return;
     }
@@ -214,18 +268,14 @@ export class StreamPump {
     try {
       for (;;) {
         while (this.verifier.hasPendingEvents) {
-          const parkedAt = nowMs();
-          await this.demand();
-          this.parkedMs += nowMs() - parkedAt;
+          await this.park();
           if (this.finished) {
             return;
           }
           this.processPendingEvents();
         }
         if (this.pendingChunk !== undefined) {
-          const parkedAt = nowMs();
-          await this.demand();
-          this.parkedMs += nowMs() - parkedAt;
+          await this.park();
           if (this.finished) {
             return;
           }
@@ -247,9 +297,7 @@ export class StreamPump {
         }
         // Backpressure: wait for the consumer before reading (and before the
         // idle timer arms), so an idle consumer never sees network reads.
-        const parkedAt = nowMs();
-        await this.demand();
-        this.parkedMs += nowMs() - parkedAt; // a parked pump must not look like a silent server
+        await this.park();
         if (this.finished) {
           return; // cancelled while parked; `done` already stands
         }
@@ -271,6 +319,9 @@ export class StreamPump {
             idleError = err;
           }
           if (idleError === undefined) {
+            // The end frame is in: success stands, the silent source is still closed.
+            this.closeConnection();
+            void reader.cancel().catch(() => undefined);
             this.finish(this.elapsed());
           } else {
             this.stop(idleError, reader);
@@ -288,7 +339,7 @@ export class StreamPump {
       }
     } catch {
       // A read error ends the body without an end frame (4.4 truncation).
-      this.abort.abort();
+      this.closeConnection();
       this.finish(this.elapsed());
     } finally {
       try {
@@ -322,7 +373,7 @@ export class StreamPump {
 
   /** Stops after the failing frame: the connection closes and no later byte is read. */
   private stop(err: unknown, reader: ReadableStreamDefaultReader<Uint8Array>): void {
-    this.abort.abort();
+    this.closeConnection();
     void reader.cancel().catch(() => undefined);
     if (err instanceof StreamVerifyError) {
       // The verifier already latched this terminal and throws it to the views.
@@ -339,6 +390,7 @@ export class StreamPump {
       return;
     }
     this.finished = true;
+    this.abort.signal.removeEventListener("abort", this.onAbort);
     const result = this.verifier.end(arrivedAtMs);
     this.failure =
       failure ?? (result.terminal.state === "error" ? new StreamVerifyError(result.terminal.code, result.terminal.framesVerified) : undefined);
@@ -349,13 +401,22 @@ export class StreamPump {
     this.settled.resolve(result);
   }
 
+  /** demand(), with the pause excluded from the 4.5 clock while it lasts and after. */
+  private async park(): Promise<void> {
+    const since = nowMs();
+    this.parkedSince = since;
+    await this.demand();
+    this.parkedSince = undefined;
+    this.parkedMs += nowMs() - since;
+  }
+
   /**
    * Resolves once the body may read again: immediately while the unconsumed
    * queue is under the high-water mark, or the stream is over; otherwise it
    * parks until a consume or the terminal.
    */
   private demand(): Promise<void> {
-    if (this.finished || this.cancelled) {
+    if (this.finished) {
       return Promise.resolve();
     }
     const active = this.messagesActive || this.sseActive;
@@ -385,7 +446,7 @@ export class StreamPump {
       this.wakeDemand();
     }
     for (;;) {
-      if (this.cancelled) {
+      if (this.sseCancelled) {
         return; // the consumer cancelled the view; the controller is closed
       }
       const data = this.values[this.sseNext];
@@ -409,8 +470,8 @@ export class StreamPump {
     }
   }
 
-  private async *iterate(): AsyncGenerator<string, void, undefined> {
-    for (;;) {
+  private async *iterate(isOpen: () => boolean): AsyncGenerator<string, void, undefined> {
+    while (isOpen()) {
       const data = this.nextMessage();
       if (data !== undefined) {
         yield data;
@@ -485,7 +546,9 @@ export class StreamPump {
 
   /** Milliseconds since the open header verified, minus parked time: the origin of the 4.5 deadline. */
   private elapsed(): number {
-    return nowMs() - this.startedAt - this.parkedMs;
+    const now = nowMs();
+    const parking = this.parkedSince === undefined ? 0 : now - this.parkedSince;
+    return now - this.startedAt - this.parkedMs - parking;
   }
 }
 

@@ -94,7 +94,8 @@ func Verify(exp Expectation, status int, headers []Header, chunks [][]byte) (Res
 // zero value selects ConsumerMCP.
 type ClientConfig = impl.ClientConfig
 
-// Stream is one open, verified s1 stream.
+// Stream is one open, verified s1 stream. Call Close whenever you stop calling
+// Next before it returned an error.
 type Stream = impl.Stream
 
 // VerifiedResponse is an answer to an opted-in stream request that is not an
