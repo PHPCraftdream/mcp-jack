@@ -444,7 +444,7 @@ func TestEventsReceiveSubprocessHelper(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		cancel()
 	}()
-	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG"), "--loopback-http-test"}, os.Stdout); err != nil {
+	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG"), "--loopback-http-test"}, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "eventsreceiver.Run: %v\n", err)
 		os.Exit(1)
 	}
@@ -462,7 +462,7 @@ func TestEventsReceiveTLSSubprocessHelper(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		cancel()
 	}()
-	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG")}, os.Stdout); err != nil {
+	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG")}, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "TLS eventsreceiver.Run: %v\n", err)
 		os.Exit(1)
 	}
