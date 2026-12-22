@@ -7,7 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
-	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdrun"
 	"io"
 	"net"
 	"net/http"
@@ -72,7 +72,7 @@ func gatewayCoverageSocket(t *testing.T, _ string) string {
 func gatewayCoverageConfig(t *testing.T, dir, socket, listen string) gatewayconfig.Config {
 	t.Helper()
 	statePath, invitePath := filepath.Join(dir, "state.json"), filepath.Join(dir, "invite")
-	if err := cmdtest.Bootstrap(statePath, invitePath); err != nil {
+	if err := cmdrun.Bootstrap(statePath, invitePath); err != nil {
 		t.Fatal("could not create gateway state fixture")
 	}
 	return gatewayconfig.Config{

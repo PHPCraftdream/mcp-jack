@@ -22,6 +22,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/commands"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/bridge"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
@@ -43,6 +44,20 @@ func TestCLIProcessHelper(t *testing.T) {
 		}
 	}
 	os.Exit(99)
+}
+
+func TestProcessHelpIsSharedTextPlusServices(t *testing.T) {
+	var shared, diagnostics bytes.Buffer
+	if commands.Run(context.Background(), []string{"help"}, commands.Options{Stdout: &shared, Stderr: &diagnostics}) != 0 {
+		t.Fatal(diagnostics.String())
+	}
+	for _, argument := range []string{"help", "--help"} {
+		stdout, stderr, err := clitest.ProcessResult(t, argument)
+		want := shared.String() + "jack gateway --config FILE [--profile legacy|modern|both]\njack bridge --config FILE\njack events receive --config FILE\n"
+		if err != nil || len(stderr) != 0 || string(stdout) != want {
+			t.Fatalf("jack %s: %v %q %q", argument, err, stdout, stderr)
+		}
+	}
 }
 
 func TestProcessLifecycleExactBytes(t *testing.T) {

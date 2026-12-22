@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdrun"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
 	"io"
 	"net"
@@ -65,7 +66,7 @@ func testGatewayBinaryDurableRestart(t *testing.T, rotationMode bool) {
 		t.Fatal(err)
 	}
 	statePath, invitePath := filepath.Join(directory, "state.json"), filepath.Join(directory, "bootstrap.invite")
-	if err := cmdtest.Bootstrap(statePath, invitePath); err != nil {
+	if err := cmdrun.Bootstrap(statePath, invitePath); err != nil {
 		t.Fatal(err)
 	}
 	noncePath := filepath.Join(directory, "nonces.db")

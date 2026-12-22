@@ -1,4 +1,5 @@
-package cmdtest
+// Package cmdrun runs commands and native tools for the CLI tests.
+package cmdrun
 
 import (
 	"context"

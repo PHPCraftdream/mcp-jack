@@ -8,7 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
-	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdrun"
 	"io"
 	"net"
 	"net/http"
@@ -110,7 +110,7 @@ func testGatewayNativeAdminLifecycle(t *testing.T, config string) {
 		t.Fatal("gateway bypassed last-admin guard")
 	}
 	for _, tool := range []string{"jack.server.key", "jack.admin.future"} {
-		if _, err := cmdtest.NativeResult(context.Background(), conn, tool, map[string]any{}); err == nil {
+		if _, err := cmdrun.NativeResult(context.Background(), conn, tool, map[string]any{}); err == nil {
 			t.Fatal("native admin opt-in expanded unrelated tools")
 		}
 	}
@@ -129,7 +129,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, invite := filepath.Join(d, "state.json"), filepath.Join(d, "invite")
-	if err := cmdtest.Bootstrap(state, invite); err != nil {
+	if err := cmdrun.Bootstrap(state, invite); err != nil {
 		t.Fatal(err)
 	}
 	path := clitest.SaveJSON(t, d, "gateway-modern.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", serverKey.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, Profile: "modern", NativeAdmin: true})
@@ -154,7 +154,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientPath := clitest.SaveJSON(t, d, "client-modern.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(gatewayPublic), ServerKID: jack.KeyID(gatewayPublic), KeyFile: clitest.Save(t, d, "client.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000, Era: "modern"})
-	if err := cmdtest.Enroll(ctx, clientPath, invite, "first-admin"); err != nil {
+	if err := cmdrun.Enroll(ctx, clientPath, invite, "first-admin"); err != nil {
 		t.Fatal(err)
 	}
 	store, err := server.OpenFileState(state)
@@ -169,7 +169,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := cmdtest.NativeResult(ctx, conn, server.ToolAdminInviteList, map[string]any{})
+	result, err := cmdrun.NativeResult(ctx, conn, server.ToolAdminInviteList, map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	freshPath := clitest.SaveJSON(t, d, "client-modern-fresh.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(gatewayPublic), ServerKID: jack.KeyID(gatewayPublic), KeyFile: clitest.Save(t, d, "fresh.seed", freshIssued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000, Era: "modern"})
-	if err := cmdtest.Enroll(ctx, freshPath, invite, "again"); err == nil {
+	if err := cmdrun.Enroll(ctx, freshPath, invite, "again"); err == nil {
 		t.Fatal("consumed invite accepted for a fresh key")
 	}
 	if upstreamCalls.Load() != 0 {
@@ -209,7 +209,7 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 	_ = port.Close()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	state, invite := filepath.Join(d, "state.json"), filepath.Join(d, "invite")
-	if cmdtest.Bootstrap(state, invite) != nil {
+	if cmdrun.Bootstrap(state, invite) != nil {
 		t.Fatal("bootstrap failed")
 	}
 	cfg := gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", priv.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4}
@@ -311,10 +311,10 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 			t.Fatal("invalid native version consumed invite or changed state")
 		}
 	}
-	if err := cmdtest.Enroll(context.Background(), clientPath, invite, "first-admin"); err != nil {
+	if err := cmdrun.Enroll(context.Background(), clientPath, invite, "first-admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmdtest.Enroll(context.Background(), clientPath, invite, "again"); err == nil {
+	if err := cmdrun.Enroll(context.Background(), clientPath, invite, "again"); err == nil {
 		t.Fatal("invite reused")
 	}
 	c, _ := transport.LoadConnection(clientPath)

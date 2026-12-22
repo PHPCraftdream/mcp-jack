@@ -8,7 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
-	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdrun"
 	"io"
 	"net"
 	"net/http"
@@ -126,7 +126,7 @@ func TestBridgeEraProbeSelectsEraThroughStrictGateway(t *testing.T) {
 				t.Fatal(err)
 			}
 			state, invite := filepath.Join(dir, "state.json"), filepath.Join(dir, "invite")
-			if err := cmdtest.Bootstrap(state, invite); err != nil {
+			if err := cmdrun.Bootstrap(state, invite); err != nil {
 				t.Fatal(err)
 			}
 			issued, retained, err := userkey.IssueLocalPair()
