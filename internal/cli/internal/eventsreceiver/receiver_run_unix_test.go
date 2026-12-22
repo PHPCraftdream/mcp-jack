@@ -64,8 +64,8 @@ func writeReceiverConfig(t *testing.T, c config) string {
 	return path
 }
 
-// deliver posts one signed delivery and returns the status and the answer.
-func deliver(t *testing.T, address string, key []byte, subscriptionID, id, body, timestamp, jackAuth string) string {
+// signedDelivery builds the request of one delivery.
+func signedDelivery(t *testing.T, address string, key []byte, subscriptionID, id, body, timestamp, jackAuth string) *http.Request {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, "http://"+address+"/hooks", strings.NewReader(body))
 	if err != nil {
@@ -81,6 +81,13 @@ func deliver(t *testing.T, address string, key []byte, subscriptionID, id, body,
 	if jackAuth != "" {
 		request.Header.Set("Jack-Webhook-Auth", jackAuth)
 	}
+	return request
+}
+
+// deliver posts one signed delivery and returns the status and the answer.
+func deliver(t *testing.T, address string, key []byte, subscriptionID, id, body, timestamp, jackAuth string) string {
+	t.Helper()
+	request := signedDelivery(t, address, key, subscriptionID, id, body, timestamp, jackAuth)
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	response, err := client.Do(request)
 	if err != nil {
@@ -225,6 +232,92 @@ func TestReceiverLeavesAForeignStateFileUntouched(t *testing.T) {
 	}
 	if kept, err := os.ReadFile(c.StateFile); err != nil || !bytes.Equal(kept, foreign) {
 		t.Fatalf("foreign file changed: %q, %v", kept, err)
+	}
+}
+
+// cancelWhilePrinting starts the command, delivers one event into an output
+// that blocks, and cancels. release ends the write with the given error.
+func cancelWhilePrinting(t *testing.T) (release func(error), done <-chan error, stateFile string) {
+	t.Helper()
+	key := bytes.Repeat([]byte{3}, 32)
+	const subscriptionID = "sub_0123456789abcdef"
+	c := config{Version: 1, Listen: "127.0.0.1:0", CallbackPath: "/hooks", StateFile: filepath.Join(eventsPrivateDir(t), "events.jsonl"),
+		Subscriptions: []subscription{{ID: subscriptionID, Secret: "whsec_" + base64.StdEncoding.EncodeToString(key)}}}
+	args := []string{"--config", writeReceiverConfig(t, c), "--loopback-http-test"}
+
+	entered, result := make(chan struct{}), make(chan error, 1)
+	out := outputFunc(func(p []byte) (int, error) {
+		close(entered)
+		if err := <-result; err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	})
+	addresses := make(chan string, 1)
+	previous := listening
+	listening = func(a net.Addr) { addresses <- a.String() }
+	t.Cleanup(func() { listening = previous })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	finished := make(chan error, 1)
+	go func() { finished <- Run(ctx, args, out, io.Discard) }()
+	var address string
+	select {
+	case address = <-addresses:
+	case err := <-finished:
+		t.Fatalf("receiver did not start: %v", err)
+	}
+	const event = `{"data":{},"eventId":"first","name":"order.created","timestamp":"2026-11-24T00:00:00Z"}`
+	request := signedDelivery(t, address, key, subscriptionID, "msg_event", event, strconv.FormatInt(time.Now().Unix(), 10), "")
+	go func() {
+		// The command may close the connection before it answers.
+		response, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(request)
+		if err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	<-entered
+	released := false
+	release = func(err error) {
+		if !released {
+			released = true
+			result <- err
+		}
+	}
+	t.Cleanup(func() { release(nil) })
+	cancel()
+	return release, finished, c.StateFile
+}
+
+func TestReceiverCancellationDoesNotWaitForABlockedOutput(t *testing.T) {
+	previous := shutdownGrace
+	shutdownGrace = time.Millisecond // the output stays blocked however long it is
+	t.Cleanup(func() { shutdownGrace = previous })
+	_, done, stateFile := cancelWhilePrinting(t)
+	select {
+	case err := <-done:
+		if !errors.Is(err, errOutput) {
+			t.Fatalf("result = %v", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("cancellation waits for the blocked output")
+	}
+	if _, err := os.Lstat(stateFile + ".owner"); !os.IsNotExist(err) {
+		t.Fatalf("state lock left behind: %v", err)
+	}
+}
+
+func TestReceiverReportsAnOutputErrorDuringShutdown(t *testing.T) {
+	previousGrace, previousHook := shutdownGrace, shuttingDown
+	shutdownGrace = time.Minute // ends as soon as the delivery does
+	stopping := make(chan struct{})
+	shuttingDown = func() { close(stopping) }
+	t.Cleanup(func() { shutdownGrace, shuttingDown = previousGrace, previousHook })
+	release, done, _ := cancelWhilePrinting(t)
+	<-stopping
+	release(errors.New("closed pipe"))
+	if err := <-done; !errors.Is(err, errOutput) {
+		t.Fatalf("result = %v", err)
 	}
 }
 
