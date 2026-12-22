@@ -73,6 +73,11 @@ export function constTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
+/** Whether a decoded secret has the length spec 06 R2.1 allows. */
+export function secretLengthOk(key: Uint8Array): boolean {
+  return key.length >= KEY_MIN && key.length <= KEY_MAX;
+}
+
 /**
  * Parses a whsec_ value into 24-64 key bytes, or an invalid_secret decision
  * whose reason names the failing check (spec 06 R2.1): prefix, alphabet,
@@ -98,7 +103,7 @@ export function parseWhsec(value: unknown): SecretParse {
   if (key === null) {
     return bad("canonical");
   }
-  if (key.length < KEY_MIN || key.length > KEY_MAX) {
+  if (!secretLengthOk(key)) {
     return bad("length");
   }
   return { ok: true, key };

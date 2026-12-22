@@ -70,6 +70,9 @@ func isURL(c byte) bool {
 	return false
 }
 
+// LengthOK reports whether key has the decoded length R2.1 allows.
+func LengthOK(key []byte) bool { return len(key) >= keyMin && len(key) <= keyMax }
+
 // Parse splits a whsec_ value into its key bytes, or reports the first failing
 // check of R2.1 as a reason: "prefix", "alphabet", "padding", "canonical" or
 // "length".
@@ -101,7 +104,7 @@ func Parse(value string) (key []byte, reason string) {
 	if !ok {
 		return nil, reasonCanonical
 	}
-	if len(decoded) < keyMin || len(decoded) > keyMax {
+	if !LengthOK(decoded) {
 		return nil, reasonLength
 	}
 	return decoded, ""

@@ -345,7 +345,8 @@ fn run() {
     let pending = a.has("pending-secret");
     let secret = webhook::encoding::WebhookSecret::from_bytes(
         webhook::encoding::sha256(a.req("secret-seed").as_bytes()).to_vec(),
-    );
+    )
+    .unwrap_or_else(|e| fail(format!("secret: {e}")));
     let secrets = vec![ReceiverSecret {
         secret,
         subscription_id: (!pending).then(|| sub.clone()),

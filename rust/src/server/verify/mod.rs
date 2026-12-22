@@ -27,6 +27,7 @@ use crate::server::webhook_key::TOOL_SERVER_WEBHOOK_KEY;
 use crate::signing::{request_signing_string, DEFAULT_WINDOW_SECONDS};
 
 mod body;
+mod debug;
 mod pending;
 
 use body::{classify_body, raw_as_string, MessageKind, RawMembers, RpcMessage};
@@ -155,7 +156,6 @@ impl<'a> NativeCall<'a> {
 /// Successful outcome of a native tool (Go: NativeResult). Null means "no
 /// structured content".
 #[non_exhaustive]
-#[derive(Debug)]
 pub struct NativeResult {
     /// Becomes the `structuredContent` of the MCP CallToolResult.
     pub structured: serde_json::Value,
@@ -206,6 +206,8 @@ pub enum VerifierConfigError {
     EmptyAudience,
     AudienceControlCharacter,
     InvalidWindow,
+    /// Both a nonce admission store and a durable nonce store were set.
+    TwoNonceStores,
 }
 
 impl std::fmt::Display for VerifierConfigError {
@@ -218,6 +220,7 @@ impl std::fmt::Display for VerifierConfigError {
             Self::InvalidWindow => f.write_str(
                 "server: window must be 0 (default 30) or an integer between 1 and 120 seconds",
             ),
+            Self::TwoNonceStores => f.write_str("server: select exactly one nonce profile"),
         }
     }
 }
@@ -260,6 +263,8 @@ pub struct VerifierBuilder {
     server_keys: Option<Arc<dyn NativeTools>>,
     webhook_keys: Option<Arc<dyn NativeTools>>,
     durable: Option<Arc<SharedDurableNonceStore>>,
+    /// Whether `nonces` was called; the default store does not count.
+    nonces_set: bool,
 }
 
 impl VerifierBuilder {
@@ -281,10 +286,13 @@ impl VerifierBuilder {
             server_keys: None,
             webhook_keys: None,
             durable: None,
+            nonces_set: false,
         }
     }
     /// Sets the nonce admission store; the default is a fresh in-memory store.
+    /// Setting a durable store as well fails `try_build` with `TwoNonceStores`.
     pub fn nonces(mut self, v: Arc<dyn NonceAdmission>) -> Self {
+        self.nonces_set = true;
         self.cfg.nonces = v;
         self
     }
@@ -345,6 +353,9 @@ impl VerifierBuilder {
         }
         if self.cfg.window_seconds < 0 || self.cfg.window_seconds > 120 {
             return Err(VerifierConfigError::InvalidWindow);
+        }
+        if self.nonces_set && self.durable.is_some() {
+            return Err(VerifierConfigError::TwoNonceStores);
         }
         if self.cfg.window_seconds == 0 {
             self.cfg.window_seconds = DEFAULT_WINDOW_SECONDS;
@@ -777,7 +788,6 @@ impl Verifier {
 }
 
 /// One HTTP request reduced to what verification needs (Go: Request).
-#[derive(Debug)]
 pub struct Request {
     /// HTTP method.
     pub method: String,
@@ -791,7 +801,7 @@ pub struct Request {
 
 /// Outcome of `Verifier::verify` (Go: Result).
 #[non_exhaustive]
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct VerifyResult {
     /// True when the request is authenticated and authorized.
     pub accepted: bool,

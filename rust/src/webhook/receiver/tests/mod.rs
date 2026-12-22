@@ -90,3 +90,65 @@ pub(crate) fn headers(webhook_id: &str, body: &[u8]) -> Vec<(String, String)> {
 pub(crate) fn verification_body() -> Vec<u8> {
     format!(r#"{{"type":"verification","challenge":"{CHALLENGE}"}}"#).into_bytes()
 }
+
+#[test]
+fn raw_secret_bytes_obey_the_length_rule() {
+    for length in [0, 23, 65] {
+        let error = WebhookSecret::from_bytes(vec![0xa5; length])
+            .expect_err("a length outside 24 to 64 is refused");
+        assert_eq!(error.code, crate::webhook::codes::INVALID_SECRET);
+        assert_eq!(error.reason.as_deref(), Some("length"));
+    }
+    for length in [24, 64] {
+        assert!(WebhookSecret::from_bytes(vec![0xa5; length]).is_ok());
+    }
+}
+
+#[test]
+fn a_source_key_that_differs_from_its_published_jwk_is_not_accepted() {
+    use crate::encoding::{encode_b64url, key_id};
+    use crate::user_key::ServerSigningKey;
+    use crate::webhook::card::{StaticKeys, WebhookKeyRecord};
+    use crate::webhook::signatures::v2a_sign;
+
+    let published = ServerSigningKey::from_bytes(&[1; 32]);
+    let other = ServerSigningKey::from_bytes(&[2; 32]);
+    let published_raw = published.verifying_key().to_bytes();
+    let record = |public_key: String| WebhookKeyRecord {
+        kid: key_id(&published_raw),
+        kty: "OKP".to_owned(),
+        crv: "Ed25519".to_owned(),
+        x: encode_b64url(&published_raw),
+        public_key,
+    };
+    let deliver = |record: WebhookKeyRecord, signer: &ServerSigningKey| {
+        let receiver = ReceiverBuilder::new()
+            .enforce_server_identity(true)
+            .key_source(Some(std::sync::Arc::new(StaticKeys::new(vec![record]))))
+            .secrets(vec![ReceiverSecret {
+                secret: secret(),
+                subscription_id: Some(SUBSCRIPTION_ID.to_owned()),
+                callback_url: None,
+            }])
+            .routed(vec![SUBSCRIPTION_ID.to_owned()])
+            .try_build()
+            .expect("valid receiver");
+        let mut headers = headers(WEBHOOK_ID, EVENT_BODY);
+        let content = SignatureContent {
+            webhook_id: WEBHOOK_ID,
+            timestamp: TIMESTAMP,
+            body: EVENT_BODY,
+        };
+        headers[2].1 += &format!(" {}", v2a_sign(signer, SUBSCRIPTION_ID, &content));
+        receiver.handle(NOW, &headers, EVENT_BODY, |_| Ok(()))
+    };
+
+    let mixed = record(encode_b64url(&other.verifying_key().to_bytes()));
+    let refused = deliver(mixed, &other);
+    assert_eq!(
+        refused.code.as_deref(),
+        Some(crate::webhook::codes::BAD_SERVER_SIGNATURE)
+    );
+    let accepted = deliver(record(encode_b64url(&published_raw)), &published);
+    assert_eq!(accepted.status, 200, "{:?}", accepted.code);
+}

@@ -178,7 +178,13 @@ export class DurableNonceAdmission implements DurableAdmission {
     }
     // One post-commit freshness sample before dispatch (spec section 2);
     // the committed reservation stays whatever this decides.
-    const finalNow = now();
+    let finalNow: number;
+    try {
+      finalNow = now();
+    } catch {
+      // A throwing clock is an invalid sample; the lease still reaches the caller.
+      finalNow = Number.NaN;
+    }
     if (!Number.isSafeInteger(finalNow) || finalNow < 0 || finalNow > DURABLE_MAX_TIMESTAMP || finalNow < receipt.highWater) {
       store.fence();
       return unavailable(true, finish);

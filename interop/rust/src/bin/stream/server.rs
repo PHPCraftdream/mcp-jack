@@ -530,7 +530,6 @@ fn build_verifier(
     durable: Option<Arc<mcp_jack::server::durable_admission::SharedDurableNonceStore>>,
 ) -> Verifier {
     let builder = VerifierBuilder::new(audience.to_owned(), Arc::new(state))
-        .nonces(Arc::new(NonceStore::new()))
         .audit(None)
         .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
         .window_seconds(window_seconds)
@@ -540,7 +539,7 @@ fn build_verifier(
         });
     let builder = match durable {
         Some(store) => builder.durable_nonces(store),
-        None => builder,
+        None => builder.nonces(Arc::new(NonceStore::new())),
     };
     builder.try_build().unwrap_or_else(|error| {
         eprintln!("stream server: verifier: {error}");

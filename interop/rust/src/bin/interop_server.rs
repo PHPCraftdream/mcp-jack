@@ -517,15 +517,13 @@ fn build_verifier(
     >,
 ) -> Verifier {
     let builder = VerifierBuilder::new(aud.to_owned(), Arc::new(state))
-        // Kept alongside the durable store; the Rust verifier allows both.
-        .nonces(Arc::new(NonceStore::new()))
         .audit(None)
         .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
         .window_seconds(window_seconds)
         .now(now);
     let builder = match durable {
         Some(store) => builder.durable_nonces(store),
-        None => builder,
+        None => builder.nonces(Arc::new(NonceStore::new())),
     };
     builder
         .try_build()

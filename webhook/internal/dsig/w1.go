@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"strconv"
 	"strings"
+
+	jack "github.com/PHPCraftdream/mcp-jack"
 )
 
 // Jack w1 signature constants and receiver codes of spec/06-webhooks.md
@@ -161,7 +163,7 @@ func W1Verify(headerValue string, p W1Parts, opts W1Keys) (kid, code string) {
 	if !ok || len(key.Raw) != ed25519.PublicKeySize {
 		return "", codeBadJackSignature
 	}
-	if !ed25519.Verify(ed25519.PublicKey(key.Raw), []byte(W1SigningString(p)), sigBytes) {
+	if !jack.Verify(key.Raw, []byte(W1SigningString(p)), sigBytes) {
 		return "", codeBadJackSignature
 	}
 	return kid, ""

@@ -11,7 +11,7 @@
  * retried; an unknown commit outcome fences the owner.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fsyncSync, openSync, renameSync, statSync, unlinkSync,
+import { closeSync, constants, existsSync, fsyncSync, openSync, renameSync, statSync, unlinkSync,
   writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { STORE_PLATFORM, storePathValid, refuseStoreSymlink } from "../../internal/platform.js";
@@ -626,8 +626,10 @@ export class DurableNonceStore {
    * Test/recovery seeding seam: writes one exact abstract document (live,
    * intent and tombstone rows) into a closed store path. Shared-vector and
    * restart tests seed state through package-internal record types here.
+   * Refused while an owner marker exists.
    */
   static seedDocumentForTest(path: string, doc: DurableDocument): void {
+    if (existsSync(path + ".owner")) throw durableUnavailable();
     replaceClosed(path, encodeDocument(doc));
   }
 

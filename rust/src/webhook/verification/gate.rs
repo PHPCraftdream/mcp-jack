@@ -294,7 +294,8 @@ impl EndpointGate {
     }
 
     /// Returns the recorded `consumed` flag of `nonce`, or `None` when this
-    /// gate never issued that nonce (spec 06 R5.3).
+    /// gate never issued that nonce or forgot it after its life
+    /// (spec 06 R5.3).
     ///
     /// This is the observability of the R5.3 single-use rule for tests and
     /// embedders: `Some(true)` means an accepted echo already spent the nonce,
@@ -414,7 +415,14 @@ impl EndpointGate {
             pair: (pair.principal.clone(), pair.canonical_url.clone()),
             consumed: false,
         };
-        self.lock().pending.insert(nonce.clone(), recorded.clone());
+        {
+            let mut state = self.lock();
+            // A nonce past its life can only be `expired`, so it is forgotten.
+            state
+                .pending
+                .retain(|_, old| issued_at.saturating_sub(old.issued_at) <= NONCE_TTL_MS);
+            state.pending.insert(nonce.clone(), recorded.clone());
+        }
         let request = VerificationRequest {
             pair,
             subscription_id,

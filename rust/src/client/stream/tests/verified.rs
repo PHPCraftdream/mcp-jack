@@ -166,7 +166,7 @@ fn bad_frame_stops_the_stream_after_the_verified_messages() {
     // A message event without its jack line violates the frame grammar (4.3 step 1).
     let garbage = b"event: message\ndata: x\n\n".to_vec();
     let later = frame_bytes(&mut builder, OPEN_TS + 2, MSG_B);
-    let (mut stream, _dropped, log) = stream(
+    let (mut stream, dropped, log) = stream(
         vec![
             Script::Data(first),
             Script::Data(garbage),
@@ -188,6 +188,10 @@ fn bad_frame_stops_the_stream_after_the_verified_messages() {
         data_reads(&log),
         2,
         "nothing after the failing frame is read"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "a terminal failure closes the body while the iterator is still alive"
     );
 }
 
@@ -414,4 +418,23 @@ fn from_response_refuses_every_other_response() {
             other => panic!("expected Client, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn body_error_after_a_verified_end_is_a_clean_end() {
+    let (mut builder, _) = open_builder(REQUEST_SIG, OPEN_TS);
+    let mut bytes = frame_bytes(&mut builder, OPEN_TS, MSG_A);
+    bytes.extend_from_slice(&frame_bytes(&mut builder, OPEN_TS + 1, ""));
+    let (mut stream, dropped, _log) = stream(
+        vec![
+            Script::Data(bytes),
+            Script::Error("jack client: connection reset".to_string()),
+        ],
+        config(&[OPEN_TS]),
+        &[0, 0, 0],
+    );
+    let outcomes: Vec<_> = stream.by_ref().collect();
+    assert_eq!(outcomes, vec![Ok(MSG_A.to_string())]);
+    assert_eq!(stream.frames_verified(), 2);
+    assert!(dropped.load(Ordering::SeqCst));
 }

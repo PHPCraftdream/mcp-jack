@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { constTimeEqual, encodeBase64Std, parseWhsec } from "../../../src/webhook/crypto/primitives.js";
-import { v1Sign, w1SigningString } from "../../../src/webhook/crypto/signatures.js";
+import { v1Sign, v2aSign, w1SigningString, webhookSigningKeyFromSeed } from "../../../src/webhook/crypto/signatures.js";
+import { encodeBase64URL } from "../../../src/core/encoding.js";
+import type { NativeCall } from "../../../src/server/verify.js";
+import { TOOL_WEBHOOK_KEY, WebhookKeyTool } from "../../../src/webhook/native/webhook-key-tool.js";
 import { WebhookReceiver } from "../../../src/webhook/receiver/core.js";
 
 function secretOfLength(length: number, fill = 0): string {
@@ -32,6 +35,15 @@ test("parseWhsec accepts both decoded length limits and a 32-byte key", () => {
     if (!result.ok) throw new Error(`Rejected ${length}-byte key: ${result.reason}`);
     assert.deepEqual(new Uint8Array(result.key), new Uint8Array(length).fill(0xa5));
   }
+});
+
+test("receiver applies the length rule to raw secret bytes", () => {
+  const build = (length: number): WebhookReceiver => new WebhookReceiver({
+    secrets: [{ secret: new Uint8Array(length), subscriptionId: "sub_0000000000000001" }],
+    enqueue: async () => {},
+  });
+  for (const length of [0, 23, 65]) assert.throws(() => build(length), /24 to 64 bytes/, String(length));
+  for (const length of [24, 64]) assert.doesNotThrow(() => build(length), String(length));
 });
 
 test("constTimeEqual compares byte contents and lengths, including empty inputs", () => {
@@ -108,4 +120,47 @@ test("w1SigningString has seven lines and binds the exact body bytes", () => {
     assert.match(candidate[6] ?? "", /^[A-Za-z0-9_-]{43}$/);
   }
   assert.notEqual(changed[6], lines[6]);
+});
+
+test("receiver drops a key whose raw bytes differ from the published ones", async () => {
+  const now = 1767225600;
+  const subscriptionId = "sub_0000000000000001";
+  const secret = new Uint8Array(32).fill(0xa5);
+  const published = webhookSigningKeyFromSeed(new Uint8Array(32).fill(1));
+  const other = webhookSigningKeyFromSeed(new Uint8Array(32).fill(2));
+  const body = new TextEncoder().encode(JSON.stringify({ type: "gap", cursor: null }));
+  const deliver = async (raw: Uint8Array, signer: typeof published): Promise<string | null | undefined> => {
+    const x = encodeBase64URL(published.publicKey);
+    const receiver = new WebhookReceiver({
+      secrets: [{ secret, subscriptionId }],
+      routed: [subscriptionId],
+      enforceServerIdentity: true,
+      keys: [{ kid: published.kid, kty: "OKP", crv: "Ed25519", x, publicKey: x, raw }],
+      enqueue: async () => {},
+    });
+    const parts = { webhookId: "msg_0123456789abcdef", timestamp: String(now), body };
+    const signature = `${v1Sign(secret, parts)} ${v2aSign(signer, { ...parts, endpointId: subscriptionId })}`;
+    const result = await receiver.handle({
+      now,
+      headers: [
+        ["webhook-id", parts.webhookId], ["webhook-timestamp", parts.timestamp],
+        ["webhook-signature", signature], ["x-mcp-subscription-id", subscriptionId],
+      ],
+      body,
+    });
+    return result.code;
+  };
+  assert.equal(await deliver(other.publicKey, other), "no_server_keys");
+  assert.ok(!(await deliver(published.publicKey, published)), "the consistent key verifies");
+});
+
+test("webhook key tool serves only public JWK members", () => {
+  const jwk = { kty: "OKP", crv: "Ed25519", x: "public", kid: "kid" };
+  const tool = new WebhookKeyTool({
+    signingKeys: { keys: [{ ...jwk, d: "private", x5c: ["other"], use: { d: "nested" } }, "bare-private", null] },
+  });
+  const call = { tool: TOOL_WEBHOOK_KEY, caller: { kid: "k", publicKey: "p", name: "n" } } as unknown as NativeCall;
+  assert.deepEqual(tool.call(call).structured, {
+    webhook_key: { signing_keys: { keys: [jwk] }, egress_ip_ranges: [] },
+  });
 });

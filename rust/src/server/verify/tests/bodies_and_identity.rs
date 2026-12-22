@@ -432,3 +432,34 @@ fn hidden_nesting_is_refused_before_and_after_authentication() {
 fn hidden_nesting_does_not_overflow_a_value_parse() {
     let _ = serde_json::from_str::<serde_json::Value>(&hidden_nesting(120));
 }
+
+#[test]
+fn debug_output_never_carries_an_invite_code() {
+    let (key, admin) = admin_key("boss");
+    let native: Arc<dyn NativeTools> = Arc::new(Native::new(NativeOptions::default()));
+    let v = verifier(config(NOW, seeded_state(&[&admin]), Some(native)));
+    let req = post_call(
+        TOOL_ADMIN_INVITE_CREATE,
+        Some("{}"),
+        &key,
+        &admin.kid,
+        &nonce(120),
+    );
+    let res = v.verify(&req);
+    let structured = res.structured.as_ref().expect("the invite was created");
+    let code = structured["code"].as_str().expect("invite code").to_owned();
+    assert!(!format!("{res:?}").contains(&code));
+    assert!(!format!("{:?}", NativeResult::new(structured.clone())).contains(&code));
+
+    let (enroll, _) = enroll_request(&enroll_args("key"), 121);
+    let code = invite_code();
+    assert!(String::from_utf8_lossy(&enroll.body).contains(&code));
+    let request = format!("{enroll:?}");
+    assert!(!request.contains(&code));
+    assert!(!request.contains(&enroll.auth_values[0]));
+    let action = PendingAction::Native {
+        tool: TOOL_ENROLL.to_owned(),
+        arguments: serde_json::value::RawValue::from_string(enroll_args("key")).ok(),
+    };
+    assert!(!format!("{action:?}").contains(&code));
+}

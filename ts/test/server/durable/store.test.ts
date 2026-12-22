@@ -704,6 +704,8 @@ test("durable store: recovery holds the exclusive owner and applies platform pri
     const live = DurableNonceStore.open(livePath, config);
     live.seedRecordsForTest(doc(live.state().meta, [], [intent], []));
     assert.equal(existsSync(livePath + ".owner"), true, "an open store holds the owner marker");
+    assert.throws(() => DurableNonceStore.seedDocumentForTest(livePath, doc(meta(), [], [], [])), unavailable,
+      "seeding must not replace the file of a live owner");
     assert.throws(() => DurableNonceStore.inspectRecovery(livePath, config), unavailable,
       "recovery must refuse while a live owner holds the marker");
     assert.throws(() => DurableNonceStore.reconcileUnknown(livePath, config, "x", intent), unavailable,

@@ -27,7 +27,6 @@ use mcp_jack::server::durable_admission::{
 };
 use mcp_jack::server::durable_recovery::{inspect_recovery, reconcile_unknown};
 use mcp_jack::server::durable_store::{DurableAdmission, DurableNonceStore, DurableStoreOptions};
-use mcp_jack::server::nonce::NonceStore;
 use mcp_jack::server::state::{MemoryState, RegistryEntry, StateStore};
 use mcp_jack::server::verify::{Clock, NativeTools, Request, VerifierBuilder, VerifyResult};
 use mcp_jack::signing::request_signing_string;
@@ -658,7 +657,6 @@ fn drive_event(harness: &Harness, event: &VectorEvent, target: &str) -> VerifyRe
         None
     };
     let verifier = VerifierBuilder::new(AUD, Arc::clone(&harness.state) as Arc<dyn StateStore>)
-        .nonces(Arc::new(NonceStore::new()))
         .native_tools(native)
         .window_seconds(event.window)
         .now(harness.clock.verifier_clock())

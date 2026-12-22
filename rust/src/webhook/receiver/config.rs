@@ -237,9 +237,9 @@ impl Default for JackConfigBuilder {
 }
 
 impl std::fmt::Debug for ReceiverConfig {
-    /// Renders every plain field and the presence of a key source as a fixed
-    /// marker, so a log line never carries a key the source reported
-    /// (spec 06 R7.1).
+    /// Renders every plain field, and the presence of a key source and of the
+    /// raw tool result as fixed markers, so a log line never carries what
+    /// they reported (spec 06 R7.1, R7.6).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReceiverConfig")
             .field("window", &self.window)
@@ -251,7 +251,10 @@ impl std::fmt::Debug for ReceiverConfig {
             .field("keys", &self.keys)
             .field("key_source", &self.key_source.as_ref().map(|_| "KeySource"))
             .field("require_webhook_key_check", &self.require_webhook_key_check)
-            .field("webhook_key_tool", &self.webhook_key_tool)
+            .field(
+                "webhook_key_tool",
+                &self.webhook_key_tool.as_ref().map(|_| "ToolResult"),
+            )
             .field("jack", &self.jack)
             .field("secrets", &self.secrets)
             .field("routed", &self.routed)

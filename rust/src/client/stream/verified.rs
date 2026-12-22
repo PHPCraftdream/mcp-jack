@@ -22,7 +22,8 @@ use super::source::{ChunkRead, StreamBody, StreamResponse};
 pub struct VerifiedStream {
     verifier: StreamVerifier,
     open_auth: OpenAuth,
-    body: Box<dyn StreamBody + Send>,
+    /// `None` once the stream is over: a terminal closes the connection at once (3.7).
+    body: Option<Box<dyn StreamBody + Send>>,
     /// Verified data values the consumer has not seen yet, in order.
     pending: VecDeque<String>,
     /// The terminal failure, delivered once after the pending messages.
@@ -84,7 +85,7 @@ impl VerifiedStream {
         Ok(VerifiedStream {
             verifier,
             open_auth,
-            body: response.body,
+            body: Some(response.body),
             pending: VecDeque::new(),
             terminal: None,
             done: false,
@@ -142,8 +143,14 @@ impl VerifiedStream {
             self.terminal = step.terminal;
         }
         if self.terminal.is_some() {
-            self.done = true;
+            self.stop();
         }
+    }
+
+    /// No further read happens; dropping the body closes the connection.
+    fn stop(&mut self) {
+        self.done = true;
+        self.body = None;
     }
 }
 
@@ -161,10 +168,11 @@ impl Iterator for VerifiedStream {
             if self.done {
                 return None;
             }
+            let body = self.body.as_mut()?;
             let now_ms = (self.millis)();
             let remaining = (self.last_verified_ms + self.idle_ms - now_ms).max(0);
             let deadline = Instant::now() + Duration::from_millis(remaining as u64);
-            match self.body.next_chunk(deadline) {
+            match body.next_chunk(deadline) {
                 Ok(ChunkRead::Data(bytes)) => {
                     // 4.5 arrival time is sampled when the chunk is actually returned, not
                     // before a potentially blocking read.
@@ -179,23 +187,15 @@ impl Iterator for VerifiedStream {
                             StreamCode::Idle,
                             self.verifier.frames_verified(),
                         ));
-                        self.done = true;
+                        self.stop();
                     }
                 }
-                Ok(ChunkRead::End) => {
-                    // 4.4: the body ended; the verifier reports Truncated unless an end frame
-                    // was verified.
+                Ok(ChunkRead::End) | Err(_) => {
+                    // 4.4: a broken connection is a body that ended; the verifier reports
+                    // Truncated unless an end frame was verified.
                     let step = self.verifier.finish(None);
                     self.absorb(step, now_ms);
-                    self.done = true;
-                }
-                Err(_) => {
-                    // 4.4: a broken connection is a body that ended.
-                    self.terminal = Some(StreamFailure::new(
-                        StreamCode::Truncated,
-                        self.verifier.frames_verified(),
-                    ));
-                    self.done = true;
+                    self.stop();
                 }
             }
         }

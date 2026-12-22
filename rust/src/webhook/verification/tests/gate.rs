@@ -525,3 +525,22 @@ fn a_challenge_judged_exactly_at_the_nonce_life_is_accepted() {
     assert_eq!(route, VerificationRoute::Challenge);
     assert!(gate.cached(&pair, NONCE_TTL_MS));
 }
+
+#[test]
+fn nonces_past_their_life_are_forgotten() {
+    let gate = EndpointGate::new(Vec::new(), None);
+    let failing = CountingSender::new(rejected("mismatch"));
+    let pair = pair("alice");
+    let challenge = |now_ms: i64| {
+        gate.verify(&pair, "sub_0123456789abcdef", now_ms, None, &failing)
+            .expect_err("a mismatched echo fails the handshake");
+        failing.nonce().expect("the sender saw a nonce")
+    };
+
+    let first = challenge(0);
+    let second = challenge(NONCE_TTL_MS);
+    assert_eq!(gate.pending_consumed(&first), Some(false), "still alive");
+    challenge(NONCE_TTL_MS + 1);
+    assert_eq!(gate.pending_consumed(&first), None, "past its life");
+    assert_eq!(gate.pending_consumed(&second), Some(false));
+}
