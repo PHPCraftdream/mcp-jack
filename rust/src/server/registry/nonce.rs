@@ -5,7 +5,7 @@
 //! The store NEVER reads a clock: all times are caller-injected Unix seconds,
 //! which keeps tests deterministic (spec 01 section 4).
 
-use std::collections::HashMap;
+use std::collections::hash_map::{Entry, HashMap};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
@@ -92,8 +92,7 @@ impl NonceStore {
     /// REPLAY, which the caller must reject with `replayed_nonce` — and
     /// `false` when the pair was just recorded.
     ///
-    /// A replay does NOT extend retention (the branch returns before the
-    /// insert), and the lazy purge is gated on `now > last_purge` because a
+    /// A replay does NOT extend retention (its branch writes nothing), and the lazy purge is gated on `now > last_purge` because a
     /// full scan per request would be quadratic while expired entries are
     /// never consulted (the liveness test below is explicit).
     pub fn check_and_record(&self, kid: &str, nonce: &str, now: i64, retain_until: i64) -> bool {
@@ -104,14 +103,17 @@ impl NonceStore {
             data.last_purge = now;
         }
 
-        if let Some(&until) = data.seen.get(&(kid.to_owned(), nonce.to_owned())) {
-            if now <= until {
-                return true;
+        match data.seen.entry((kid.to_owned(), nonce.to_owned())) {
+            Entry::Occupied(entry) if now <= *entry.get() => true,
+            Entry::Occupied(mut entry) => {
+                entry.insert(retain_until);
+                false
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(retain_until);
+                false
             }
         }
-        data.seen
-            .insert((kid.to_owned(), nonce.to_owned()), retain_until);
-        false
     }
 
     /// Deletes every entry whose retention has expired (`retain_until < now`,
@@ -251,6 +253,15 @@ mod tests {
         assert!(store.check_and_record("kidA", "n1", 110, 1000));
         // Retention is still 130, so at now=131 the pair is usable again.
         assert!(!store.check_and_record("kidA", "n1", 131, 999));
+    }
+
+    #[test]
+    fn expired_entry_not_yet_purged_is_recorded_again() {
+        let store = NonceStore::new();
+        // Born expired, and the purge of second 100 has already run.
+        assert!(!store.check_and_record("kidA", "n1", 100, 90));
+        assert!(!store.check_and_record("kidA", "n1", 100, 130));
+        assert!(store.check_and_record("kidA", "n1", 130, 500));
     }
 
     #[test]

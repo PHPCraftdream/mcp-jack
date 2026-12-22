@@ -11,6 +11,8 @@ use crate::signing::{request_signing_string, response_signing_string};
 use crate::user_key::ServerSigningKey;
 use std::sync::{Arc, Mutex};
 
+mod version_fallback;
+
 // keys.json seeds, the conformance fixture is the oracle.
 const ALICE_SEED_HEX: &str = "15949421ee8241acde219c4cff93cc346a0488e049deff61da312798b758d28f";
 const SVC_SEED_HEX: &str = "cc9e39e830a43e09c6372b14852ef80a2bb8e7b1aa4c04bf076f33e0aad2c901";
@@ -570,46 +572,6 @@ fn a_stale_404_never_touches_a_newer_session() {
 }
 
 #[test]
-fn version_retry_takes_the_first_differing_implemented_entry() {
-    let stub = StubTransport::new(Box::new(|req, _auth| {
-        let id = req.id().unwrap_or(0);
-        match req.method().as_str() {
-            "server/discover" => {
-                let version = req.header("MCP-Protocol-Version").unwrap_or("").to_owned();
-                if version == MODERN_MIN {
-                    (
-                        400,
-                        version_mismatch(id, r#"["2027-01-01","2025-11-25"]"#),
-                        vec![],
-                    )
-                } else {
-                    (200, discover_result(id), vec![])
-                }
-            }
-            "tools/call" => (200, call_result(id), vec![]),
-            other => panic!("unexpected method {other}"),
-        }
-    }));
-    let client = mk_client(Arc::clone(&stub), ClientEra::Auto);
-
-    client
-        .call_tool_raw("jack.whoami", None)
-        .expect("retried call");
-    let seen = stub.seen();
-    assert_eq!(
-        methods(&stub),
-        ["server/discover", "server/discover", "tools/call"]
-    );
-    assert_eq!(seen[1].header("MCP-Protocol-Version"), Some("2025-11-25"));
-    assert_eq!(
-        seen[1].params()["_meta"]["io.modelcontextprotocol/protocolVersion"],
-        "2025-11-25"
-    );
-    // The adopted version is cached for the modern operation.
-    assert_eq!(seen[2].header("MCP-Protocol-Version"), Some("2025-11-25"));
-}
-
-#[test]
 fn first_entry_equals_attempted_aborts_without_a_retry() {
     let stub = StubTransport::new(Box::new(|req, _auth| {
         let id = req.id().unwrap_or(0);
@@ -625,35 +587,6 @@ fn first_entry_equals_attempted_aborts_without_a_retry() {
         "{err}"
     );
     assert_eq!(methods(&stub), ["server/discover"], "no retry was sent");
-}
-
-#[test]
-fn a_second_retry_verdict_aborts_and_adopts_nothing() {
-    let stub = StubTransport::new(Box::new(|req, _auth| {
-        let id = req.id().unwrap_or(0);
-        (400, version_mismatch(id, r#"["2025-11-25"]"#), vec![])
-    }));
-    let client = mk_client(Arc::clone(&stub), ClientEra::Auto);
-
-    let err = client
-        .call_tool_raw("jack.whoami", None)
-        .expect_err("the budget is one");
-    assert!(
-        err.to_string().contains("already spent"),
-        "the second verdict aborts: {err}"
-    );
-    assert_eq!(
-        methods(&stub),
-        ["server/discover", "server/discover"],
-        "exactly one retry was sent"
-    );
-    // No era was adopted: the next call probes again (and the second
-    // verdict's version was never adopted either).
-    assert_eq!(cached_era(&client), None, "no era was adopted");
-    let _ = client.call_tool_raw("jack.whoami", None);
-    let seen = stub.seen();
-    assert_eq!(seen.len(), 3, "the next call probes and never operates");
-    assert_eq!(seen[2].method(), "server/discover");
 }
 
 #[test]
@@ -725,7 +658,6 @@ fn reset_era_forgets_the_resolved_state() {
     client.reset_era();
     assert_eq!(cached_era(&client), None);
     assert_eq!(legacy_state(&client), None);
-    assert_eq!(current_modern_version(&client), MODERN_MIN);
 
     client.call_tool_raw("jack.whoami", None).expect("re-probe");
     assert_eq!(
