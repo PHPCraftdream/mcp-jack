@@ -186,11 +186,12 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer, diag *diag
 	if e != nil {
 		return command.ErrConfig
 	}
-	receipts, e := loadReceipts(stateData)
+	records := completeRecords(stateData)
+	receipts, e := loadReceipts(records)
 	if e != nil {
 		return command.ErrConfig
 	}
-	previouslyAccepted, previouslyTerminated := restoreReceiverState(stateData)
+	previouslyAccepted, previouslyTerminated := restoreReceiverState(records)
 	// Records without a time are no younger than the last write.
 	written, e := os.Stat(c.StateFile)
 	if e != nil {
@@ -199,6 +200,14 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer, diag *diag
 	f, e := openReceiptLog(c.StateFile)
 	if e != nil {
 		return command.ErrConfig
+	}
+	// New records go at the end of the log, so the cut comes first.
+	if len(records) != len(stateData) {
+		if f.Truncate(int64(len(records))) != nil || f.Sync() != nil {
+			_ = f.Close()
+			return command.ErrConfig
+		}
+		diag.line(diagTorn)
 	}
 	sink := newReceiptSink(c.StateFile, f, out, diag, receipts, written.ModTime())
 	defer sink.close()

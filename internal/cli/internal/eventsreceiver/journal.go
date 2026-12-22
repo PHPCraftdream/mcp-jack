@@ -35,6 +35,7 @@ var errOutput = errors.New("event output or receipt log failed")
 const (
 	diagServer   = "jack: events receive: HTTP server error\n"
 	diagRollback = "jack: events receive: receipt log rollback failed; the log may end in an incomplete record\n"
+	diagTorn     = "jack: events receive: dropped an incomplete last record of the receipt log\n"
 )
 
 type diagnostics struct {
@@ -239,6 +240,21 @@ func (s *receiptSink) close() {
 	defer s.mu.Unlock()
 	s.broken = true
 	_ = s.log.Close()
+}
+
+// recordStart begins every record the receiver writes.
+const recordStart = `{"subscription_id":"`
+
+// completeRecords leaves out the unfinished record a crash can leave at the end
+// of the log. It was never acknowledged, so its sender delivers it again. Any
+// other unterminated tail stays and is refused: the file may not be a log.
+func completeRecords(data []byte) []byte {
+	end := bytes.LastIndexByte(data, '\n') + 1
+	tail := data[end:]
+	if bytes.HasPrefix(tail, []byte(recordStart)) || bytes.HasPrefix([]byte(recordStart), tail) || len(bytes.Trim(tail, "\x00")) == 0 {
+		return data[:end]
+	}
+	return data
 }
 
 func loadReceipts(data []byte) (map[string]bool, error) {
