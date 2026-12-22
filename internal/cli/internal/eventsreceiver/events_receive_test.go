@@ -98,13 +98,13 @@ type faultyLog struct {
 	failWrite, failSync bool
 }
 
-func (l *faultyLog) Write(line []byte) (int, error) {
+func (l *faultyLog) WriteAt(line []byte, offset int64) (int, error) {
 	if l.failWrite {
 		l.failWrite = false
-		n, _ := l.File.Write(line[:len(line)/2])
+		n, _ := l.File.WriteAt(line[:len(line)/2], offset)
 		return n, errors.New("disk full")
 	}
-	return l.File.Write(line)
+	return l.File.WriteAt(line, offset)
 }
 
 func (l *faultyLog) Sync() error {
@@ -122,7 +122,10 @@ func (brokenOutput) Write([]byte) (int, error) { return 0, errors.New("closed pi
 func receiptSinkForTest(t *testing.T) (*receiptSink, *faultyLog, *bytes.Buffer, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "receipts")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := openReceiptLog(path)
 	if err != nil {
 		t.Fatal(err)
 	}

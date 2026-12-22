@@ -197,7 +197,7 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 		return command.ErrConfig
 	}
 	previouslyAccepted, previouslyTerminated := restoreReceiverState(stateData)
-	f, e := os.OpenFile(c.StateFile, os.O_WRONLY|os.O_APPEND, 0600)
+	f, e := openReceiptLog(c.StateFile)
 	if e != nil {
 		return command.ErrConfig
 	}
@@ -321,9 +321,16 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 // receipt log could not be restored after a failed write.
 var errOutput = errors.New("event output or receipt log failed")
 
-// receiptLog is the append-only log file.
+// openReceiptLog opens the existing log. It is written at explicit offsets
+// under the exclusive state lock: with O_APPEND a file cannot be truncated on
+// Windows, and a failed record could not be rolled back.
+func openReceiptLog(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY, 0600)
+}
+
+// receiptLog is the log file; records are only added at its end.
 type receiptLog interface {
-	io.Writer
+	io.WriterAt
 	Stat() (os.FileInfo, error)
 	Truncate(size int64) error
 	Sync() error
@@ -371,7 +378,7 @@ func (s *receiptSink) record(m webhook.ReceivedMessage) error {
 		return refused
 	}
 	line = append(line, '\n')
-	if n, err := s.log.Write(line); err != nil || n != len(line) || s.log.Sync() != nil {
+	if n, err := s.log.WriteAt(line, info.Size()); err != nil || n != len(line) || s.log.Sync() != nil {
 		if !s.rollback(info.Size()) {
 			s.fail()
 		}
