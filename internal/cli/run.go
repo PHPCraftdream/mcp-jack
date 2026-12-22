@@ -89,7 +89,7 @@ func runService(ctx context.Context, args []string, streams IO) error {
 		if args[1] != "receive" {
 			return command.ErrConfig
 		}
-		return eventsreceiver.Run(ctx, args[2:], streams.Out)
+		return eventsreceiver.Run(ctx, args[2:], streams.Out, streams.Err)
 	case "gateway":
 		return runGateway(ctx, args[1:], streams.Err)
 	}

@@ -140,6 +140,27 @@ func LockState(path string) (func(), error) {
 	return func() { _ = os.Remove(path + ".owner") }, nil
 }
 
+// ReplaceSuffix names the copy Replace writes before the rename.
+const ReplaceSuffix = ".compact"
+
+// Replace atomically substitutes a private file; the caller owns its lock.
+// replaced means the new content is in place, even with an error: then its
+// directory entry may not be durable.
+func Replace(path string, data []byte) (replaced bool, err error) {
+	next := path + ReplaceSuffix
+	if PrivateParent(next) != nil {
+		return false, command.ErrConfig
+	}
+	if e := os.Remove(next); e != nil && !os.IsNotExist(e) {
+		return false, command.ErrConfig
+	}
+	if Exclusive(next, data) != nil || os.Rename(next, path) != nil {
+		_ = os.Remove(next)
+		return false, command.ErrConfig
+	}
+	return true, syncDirectory(filepath.Dir(path))
+}
+
 // DecodeConfig is the decoder of the jack service configurations.
 func DecodeConfig(path string, dst any) error {
 	b, err := ReadPrivate(path, ConfigLimit)

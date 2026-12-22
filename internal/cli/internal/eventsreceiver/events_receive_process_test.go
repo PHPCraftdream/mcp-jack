@@ -405,8 +405,8 @@ func TestEventsReceiveSubprocessUsesTLSByDefault(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("TLS receiver subprocess failed: %v; stderr: %s", err, stderr.String())
 	}
-	// The documented exception to fixed stderr text (docs/operations.md).
-	if !strings.Contains(stderr.String(), "http: TLS handshake error from 127.0.0.1:") {
+	// net/http's own text, peer address included, is replaced (docs/operations.md).
+	if !strings.Contains(stderr.String(), "jack: events receive: HTTP server error") || strings.Contains(stderr.String(), "127.0.0.1") {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
@@ -461,7 +461,7 @@ func TestEventsReceiveSubprocessHelper(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		cancel()
 	}()
-	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG"), "--loopback-http-test"}, os.Stdout); err != nil {
+	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG"), "--loopback-http-test"}, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "eventsreceiver.Run: %v\n", err)
 		os.Exit(1)
 	}
@@ -479,7 +479,7 @@ func TestEventsReceiveTLSSubprocessHelper(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		cancel()
 	}()
-	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG")}, os.Stdout); err != nil {
+	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG")}, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "TLS eventsreceiver.Run: %v\n", err)
 		os.Exit(1)
 	}
