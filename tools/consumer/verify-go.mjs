@@ -54,7 +54,7 @@ if (realStageRelative === "" || realStageRelative === ".." || realStageRelative.
 
 const inventoryPath = path.join(stageDir, "inventory.json");
 const inventory = JSON.parse(await readFile(inventoryPath, "utf8"));
-const allowed = /^(?:[^/]+\.go|go\.(?:mod|sum)|LICENSE-MIT|LICENSE-APACHE|(?:client|server|rotation|durable|userkey|webhook|conformance|commands|internal\/cmdkit)\/(?:[^/]+\/)*[^/]+\.go|internal\/(?:jacktest|strictjson)\/[^/]+\.go|spec\/.+)$/u;
+const allowed = /^(?:[^/]+\.go|go\.(?:mod|sum)|LICENSE-MIT|LICENSE-APACHE|(?:client|server|rotation|durable|userkey|webhook|conformance|commands|internal\/cmdkit)\/(?:[^/]+\/)*[^/]+\.go|internal\/(?:jackaccept|jacktest|mcpversion|streamhooks|strictjson)\/[^/]+\.go|spec\/.+)$/u;
 if (inventory.module !== "github.com/PHPCraftdream/mcp-jack" || inventory.goVersion !== "1.25.0" || inventory.snapshot !== "staged") {
   throw new Error("staged module identity metadata changed");
 }

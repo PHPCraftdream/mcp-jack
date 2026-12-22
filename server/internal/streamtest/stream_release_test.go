@@ -163,11 +163,13 @@ func TestStreamOversizeReleasesBeforeHandlerReturns(t *testing.T) {
 	handler, request := releaseHandlerUnderTest(t, &transport.StreamOptions{MaxConcurrentStreams: 1, FrameMaxBytes: 1024},
 		&budgetTimers{}, func() { releases.Add(1) }, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			if requests.Add(1) == 1 {
-				_, _ = w.Write([]byte("data: " + strings.Repeat("x", 2048) + "\n\n"))
-				close(written)
-				<-cleanup // still cleaning up after the stream ended
+			if requests.Add(1) != 1 {
+				_, _ = w.Write([]byte(progressFrame))
+				return
 			}
+			_, _ = w.Write([]byte("data: " + strings.Repeat("x", 2048) + "\n\n"))
+			close(written)
+			<-cleanup // still cleaning up after the stream ended
 		})
 	finish := sync.OnceFunc(func() { close(cleanup) })
 	t.Cleanup(finish)

@@ -73,7 +73,7 @@ jobs:
         working-directory: ${{ matrix.directory }}
         run: |
           status=0
-          govulncheck -format=text -scan=module || status=$?
+          govulncheck -format=text -scan=package ./... || status=$?
           if [ "$status" = 3 ]; then echo "::warning::advisories in the test fixture ${{ matrix.directory }}"
           elif [ "$status" != 0 ]; then exit "$status"; fi
 

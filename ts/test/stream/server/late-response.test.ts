@@ -109,8 +109,9 @@ test("stream server: the slot and the key lease of an aborted stream are release
   abort.abort();
   assert.equal(released, 1);
   assert.ok(admission.acquire("alice") !== undefined, "the slot is free");
-  assert.equal((await readAll(response)).length, 0, "not a byte follows the abort");
-  await response.body?.cancel();
+  const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+  assert.equal((await reader.read()).done, true, "not a byte follows the abort");
+  await reader.cancel();
   assert.equal(released, 1);
 });
 
