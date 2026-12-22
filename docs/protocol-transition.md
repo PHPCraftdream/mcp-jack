@@ -1,6 +1,6 @@
 # Protocol transition contract
 
-**Status:** transition contract for v0.1.x. The durable-nonce and server-key-rotation profile is implemented and normative; the wire is frozen for the whole 0.1.x line (no wire changes within 0.1.x). Existing static pins/credentials remain valid and unchanged; adopting rotation is an explicit operator action. Independent audit, publication, and release stay separate ([`docs/versioning.md`](versioning.md)). This document records the frozen 0.1.x transition rules; it does not authorize publication or a release.
+**Status:** transition contract for v0.1.x. The durable-nonce and server-key-rotation profile is implemented and normative; the wire is frozen for the whole 0.1.x line (no wire changes within 0.1.x). The repository owner accepted one amendment on 2026-12-22, before any release: enrollment proves the invite instead of sending it (see "Enrollment amendment" below). Existing static pins/credentials remain valid and unchanged; adopting rotation is an explicit operator action. Independent audit, publication, and release stay separate ([`docs/versioning.md`](versioning.md)). This document records the frozen 0.1.x transition rules; it does not authorize publication or a release.
 
 ## 1. Baseline and transition matrix
 
@@ -15,6 +15,14 @@ The v0.1 contract documents remain normative in [`spec/01-authentication.md`](..
 | Volatile nonce cache to durable profile | Volatile nonce cache -> durable profile: require atomic handoff of all possibly-live tuples OR trusted all-history U and W bounds with raw time strictly greater than checked `U+W`; never initialize empty. |
 
 The completed table is an at-a-glance migration/rejection matrix, not an automatic migration.
+
+### Enrollment amendment (2026-12-22)
+
+`jack.enroll` no longer takes the invite `code`; it takes `invite_key` and `invite_proof` ([spec 03 section 3.2](../spec/03-user-management.md)). There is no version negotiation and no fallback, so a client can never be talked into sending the code. For a deployment built from an earlier source revision:
+
+1. Update the server and the clients that enroll together. An old client gets `401 unknown_key` from a new server; a new client gets `401 unknown_key` from an old server and has not sent the code.
+2. Invites created before the update cannot be used, because their stored id is the hash of the code. They expire within 7 days; revoke them and create new ones.
+3. Registered keys, credentials, pins and the version-1 state file are unaffected. A state file that holds a used invite carries `used_by` and `used_at`, which an earlier build refuses to load.
 
 ### Design baseline provenance
 

@@ -171,6 +171,7 @@ The kit imports no test runner: you supply a three-method `ConformanceAssert` ad
 
 ## Reading a report
 
+- **Invite records.** A `StateStore` must keep every member of an invite record, `used_by` and `used_at` included: a store that loses them turns a used invite into an open one. SS-9 (and SS-7, SS-10 where they run) check it.
 - **Pass** means the kit's probes found no contract violation — it does not prove conformance. Known oracle-strength gaps (defective implementations the current probes would still accept) are listed in the design document, section 11.4; see [docs/design/conformance-kit.md, section 11.4](design/conformance-kit.md#114-known-oracle-gaps-of-the-go-kit-v10-found-by-the-final-review-not-yet-closed).
 - **Failures** always name their stable clause ID: Go via `t.Errorf("SS-6: ...")`, Rust as the `CheckResult::detail` prefix and a `Failed` outcome (e.g. `"SS-6: ..."`), TypeScript as a thrown `KitFailure` whose message starts with the clause ID after being reported through your assert callback.
 - **Failure control flow differs by language.** Go records `t.Errorf` per clause and keeps executing the remaining checks, then logs a lane summary in a defer (`conformance/kit.go:184-205`, `conformance/state.go:19-23`). Rust keeps running later clauses and still returns the `RunSummary`; only a panic in your own `report` callback aborts. TypeScript stops at the first failure and rejects with `KitFailure` — no summary is produced.

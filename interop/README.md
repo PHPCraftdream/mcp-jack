@@ -118,7 +118,7 @@ The server reads the SDK's strict `FileState` document:
 
 The top-level member set is exactly `version`, `keys`, and `invites`; version is integer 1 and both collections are arrays. Each key entry permits exactly `kid`, `public_key`, `name`, optional `admin`, optional `not_before`, and optional `not_after`. `admin` defaults false when absent and, when present, is only the JSON boolean `true` or `false`; it is not truthy-coerced. Name is unique, 1–64 characters from `[A-Za-z0-9._-]`; public key is canonical base64url for 32 bytes, strictly valid Ed25519, and `kid` must equal base64url(SHA-256(public-key bytes)). Time bounds are nonnegative integer seconds or null, and when both set `not_before < not_after`.
 
-Each invite record permits exactly `invite_id`, optional strict-boolean `admin`, `created_by`, `created_at`, `expires_at`, and optional `key_ttl_seconds`. ID/creator are non-empty strings; timestamps are nonnegative integers with created_at <= expires_at; key TTL is absent or an integer in 1..31536000, never null. Invite IDs are unique. Unknown fields, duplicate key/name/invite IDs, invalid keys/entries, and invalid state are rejected at load; a missing file means an empty store. For ordinary scenarios, the harness builds state from `spec/fixtures/registry.json` and supplies the audience separately via `--aud`.
+Each invite record permits exactly `invite_id`, optional strict-boolean `admin`, `created_by`, `created_at`, `expires_at`, optional `key_ttl_seconds`, and `used_by` with `used_at` once the invite was used. ID/creator are non-empty strings; timestamps are nonnegative integers with created_at <= expires_at; key TTL is absent or an integer in 1..31536000, never null. Invite IDs are unique. Unknown fields, duplicate key/name/invite IDs, invalid keys/entries, and invalid state are rejected at load; a missing file means an empty store. For ordinary scenarios, the harness builds state from `spec/fixtures/registry.json` and supplies the audience separately via `--aud`.
 
 Legacy rejection applies at the key/invite record level too: any `kind` or `scopes` field causes startup rejection, the error names the offending field, and the harness confirms the state bytes were not rewritten. The two current controls are `legacy-stored-kind` and `legacy-stored-scopes`; neither is migration behavior.
 
@@ -234,7 +234,7 @@ State-changing `fresh` cases use a pristine state file. A scenario with `registr
 
 Multi-step mechanics are normative through the scenario steps and expected result:
 
-- `enroll`: root creates a default (non-admin) invite; the new identity enrolls with its own key; that identity calls `jack.whoami`.
+- `enroll`: root creates a default (non-admin) invite; the new identity enrolls with its own key; root's list of used invites names that key; that identity calls `jack.whoami`.
 - `enroll-used-invite`: create one default invite, enroll `newbie`, then attempt to enroll `newbie2` with the same code; the final step must be an unsigned `401 unknown_key`.
 - `bootstrap-admin`: the harness starts the server with `--bootstrap-ttl 3600` and takes the invite code from the stderr `bootstrap_invite` line; `newbie` enrolls once (admin true), re-enrolling with the same code is `409 key_exists` because the kid is already registered (spec 03 section 3.2), and whoami reports `admin:true`.
 - `rotate`: Alice proves possession of the new key; the old Alice key must then be rejected as `unknown_key`; the new key reports Alice's name and non-admin status.

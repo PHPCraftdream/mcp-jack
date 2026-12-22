@@ -289,6 +289,8 @@ The output-struct audit records 64 SDK-produced values: 62 read-only outputs and
 | `KidResult` | Done | Key identifier result may gain fields. |
 | `InviteCreateResult` | Done | Invite-creation result may gain fields. |
 | `InviteListEntry` | Done | Invite listing output may gain fields. |
+| `UsedInviteEntry` | Done | Used-invite listing output may gain fields. |
+| `EnrollProof` | Done | Produced by `signing::enroll_proof`; may gain fields. |
 | `InviteRevokeResult` | Done | Invite-revocation result may gain fields. |
 | `EventCatalog` | Done | Event projection may gain entries or metadata. |
 | `ToolEntry` | Done | Tool projection entry may gain fields. |

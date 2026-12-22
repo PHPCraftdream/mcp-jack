@@ -105,6 +105,8 @@ Client config (`/etc/jack/client.json`, written by the operator; `jack enroll` o
 
 Invite handling: `jack invite-create` reserves a private output file first; the invite code is written only after a verified reply. A failed or unknown operation leaves the reservation file in place; it is not reset or retried automatically.
 
+`jack enroll` never sends the invite code; it sends a proof made with a key derived from it. If the command fails without a verified answer, the key may or may not be enrolled: run `jack invite-list-used` as an administrator and compare `used_by` with the key id of the new user before issuing another invite.
+
 `jack bootstrap` accepts only a completely absent state destination and there is no reset path. To start over, provision fresh state files (see Crash recovery).
 
 ## Admin operations
@@ -120,6 +122,7 @@ Admin commands use a client config (`--config FILE`).
 | `jack user-revoke` | Revoke a user identity |
 | `jack invite-create` | Create an enrollment invite, writing the code to a reserved private file |
 | `jack invite-list` | List outstanding invites |
+| `jack invite-list-used` | List the invites used in the last 7 days, each with the key id (`used_by`) it enrolled |
 | `jack invite-revoke` | Revoke an outstanding invite |
 
 Admin tools are reachable only when the gateway runs with `"native_admin": true`; by default exactly `jack.enroll` is permitted natively. The response-signing identity is excluded as a native caller.

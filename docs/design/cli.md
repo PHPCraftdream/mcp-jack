@@ -35,6 +35,7 @@ Commands:
 - `jack user-revoke --config FILE --kid KID`
 - `jack invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]`
 - `jack invite-list --config FILE`
+- `jack invite-list-used --config FILE`
 - `jack invite-revoke --config FILE --invite-id ID`
 
 Every path argument and every file path inside configuration must be an absolute,
@@ -112,7 +113,8 @@ Formats (no trailing newline):
   No trimming, newline removal, normalization, or repair occurs on any key file.
 - Invite: exactly 43 canonical base64url characters, no newline.
 - State: existing SDK version-1 registry/invite format, containing public user
-  identities and hashed invite IDs only, never user seeds or credentials.
+  identities, invite IDs (hashes of invite public keys) and the key IDs that used
+  them only, never user seeds or credentials.
 
 Server response-signing custody is distinct from the user `ServerKey` public
 record. Client loading rejects the server pin as its user identity. Gateway
@@ -173,7 +175,8 @@ There is no reset/recovery overwrite path. A lost code or expired invite require
 explicit operator investigation and out-of-band recovery, not automatic reset.
 
 Enrollment loads a pre-generated user key or credential, the independent tuple,
-and the invite file; signs a `jack.enroll` tools/call; and checks the verified
+and the invite file; signs a `jack.enroll` tools/call that proves the code
+without containing it; and checks the verified
 response's user KID/name. The gateway uses SDK Native enrollment/state mutation,
 never forwards native operations upstream, and preserves the SDK's nonce and
 single-use invite behavior. Enrollment does not delete the source invite file.

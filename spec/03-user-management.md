@@ -114,7 +114,7 @@ Invites:
 - `code` is 32 bytes from a CSPRNG, base64url. It is returned **once**, by `invite.create`, and never again.
 - The server stores only `invite_id` = `base64url(SHA-256(invite_key))`, computed over the 32 raw bytes of the invite public key (section 3.2); `invite_id` is also how an invite is listed and revoked. A server MUST NOT log or persist `code`, its seed or its private key.
 - An invite is single-use. `invites` lists the live ones: not used and not expired. A used invite is never live again, whatever its `expires_at`, and cannot be revoked (`404 unknown_target`).
-- The record of a used invite stays for 604800 seconds after `used_at` and `used_invites` lists it with the `kid` it enrolled, sorted by `used_at`, then `invite_id`. After an enrollment whose answer was lost, this shows an administrator which key the invite registered.
+- The record of a used invite stays for 604800 seconds after `used_at` and `used_invites` lists it with the `kid` it enrolled, sorted by `used_at`, then `invite_id`. A server that bounds its stored invites MAY drop the oldest used records earlier. After an enrollment whose answer was lost, this shows an administrator which key the invite registered.
 - The stored record is `{invite_id, admin, created_by, created_at, expires_at, key_ttl_seconds?, used_by?, used_at?}`; `used_by` and `used_at` are present together, only on a used invite; `admin` is optional with default `false` and a strict JSON boolean when present; `key_ttl_seconds` is present only when the invite sets a key expiry, and is then an integer 1..31536000 — JSON `null` is not accepted.
 
 ## 4. Administration rules
