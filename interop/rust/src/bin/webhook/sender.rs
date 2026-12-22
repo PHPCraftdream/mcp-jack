@@ -243,7 +243,8 @@ fn run() {
     let sub = a.one("subscription-id").unwrap_or(&derived).to_owned();
     let secret = webhook::encoding::WebhookSecret::from_bytes(
         webhook::encoding::sha256(a.req("secret-seed").as_bytes()).to_vec(),
-    );
+    )
+    .unwrap_or_else(|e| fail(format!("secret: {e}")));
     let map = if let Some(p) = a.one("resolver-file") {
         serde_json::from_slice::<HashMap<String, Vec<String>>>(
             &fs::read(p).unwrap_or_else(|e| fail(format!("resolver file: {e}"))),

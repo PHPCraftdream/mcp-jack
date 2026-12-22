@@ -219,18 +219,18 @@ impl WebhookSecret {
             Err(B64Reject::Padding) => return Err(invalid_secret("padding")),
             Err(B64Reject::Canonical) => return Err(invalid_secret("canonical")),
         };
-        if !(SECRET_MIN_LEN..=SECRET_MAX_LEN).contains(&bytes.len()) {
-            return Err(invalid_secret("length"));
-        }
-        Ok(Self { bytes })
+        Self::from_bytes(bytes)
     }
 
     /// Wraps already-decoded secret bytes (spec 06 R2.1).
     ///
-    /// The length rule belongs to `parse`; this constructor is for callers
-    /// that own the bytes directly and performs no check.
-    pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        Self { bytes }
+    /// The bytes must be 24 to 64 long, as in [`WebhookSecret::parse`]; any
+    /// other length is `invalid_secret` with the reason `length`.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, WebhookError> {
+        if !(SECRET_MIN_LEN..=SECRET_MAX_LEN).contains(&bytes.len()) {
+            return Err(invalid_secret("length"));
+        }
+        Ok(Self { bytes })
     }
 
     /// Returns the decoded secret bytes, never the `whsec_` text form

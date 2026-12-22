@@ -40,7 +40,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::encoding::{decode_b64url_fixed, key_id};
-use crate::webhook::card::keys::{record_jwk, KeySnapshot, KeySource};
+use crate::webhook::card::keys::{record_jwk, KeySource};
 use crate::webhook::card::{accept_jwk_set, cross_check_webhook_key_jwks, WebhookKeyRecord};
 use crate::webhook::delivery::freshness;
 use crate::webhook::receiver::body::BodyCollector;
@@ -201,6 +201,9 @@ pub struct Receiver {
     /// `mcp_server_kid`, else the kid of the configured raw server key
     /// (spec 06 R4.5).
     server_key_id: Option<String>,
+    /// The configured raw server key, never an accepted card key
+    /// (spec 06 R4.5, R7.3).
+    server_public_key: Option<String>,
     /// The static accepted card keys of steps 14 and 15, used when no key
     /// source is configured (spec 06 R2.7, R4.5, R7.3).
     keys: Vec<WebhookKeyRecord>,
@@ -269,6 +272,7 @@ impl Receiver {
             dedup_retention: config.dedup_retention,
             enforce_server_identity: config.enforce_server_identity,
             server_key_id,
+            server_public_key,
             keys,
             published,
             key_source: config.key_source,
@@ -365,7 +369,23 @@ impl Receiver {
         // R7.1-R7.4: the keys valid at this delivery's clock time. The source
         // is caller code, so its snapshot is taken with no lock held.
         let snapshot = self.key_source.as_ref().map(|source| source.snapshot(now));
-        let (accepted, published) = self.key_view(snapshot.as_ref());
+        let sourced = snapshot.as_ref().map(|snapshot| {
+            // A source is caller code: its records pass the same R7.3 filter as
+            // the static keys, so the verifying key is the one `x` publishes.
+            accepted_keys(
+                &snapshot.accepted,
+                self.server_key_id.as_deref(),
+                self.server_public_key.as_deref(),
+            )
+        });
+        let (accepted, published) = match (&sourced, &snapshot) {
+            // The raw published JWKs are compared as they are, so a key the
+            // R7.3 validator rejects still fails the required R7.6 check.
+            (Some(accepted), Some(snapshot)) => {
+                (accepted.as_slice(), snapshot.published.as_slice())
+            }
+            _ => (self.keys.as_slice(), self.published.as_slice()),
+        };
         let context = Context {
             now,
             all: &all,
@@ -493,24 +513,6 @@ impl Receiver {
                 .collect(),
             accepted: state.accepted.keys().cloned().collect(),
         })
-    }
-
-    /// Returns the accepted keys and the raw published JWKs of this delivery
-    /// (spec 06 R7.1-R7.4, R7.6).
-    ///
-    /// A configured source wins over the static configuration, and its raw
-    /// published JWKs are compared as they are, so a key the R7.3 validator
-    /// rejects still fails the required R7.6 check (spec 06 R7.6). Without a
-    /// source the static keys are the accepted set and their records are the
-    /// published set.
-    fn key_view<'a>(
-        &'a self,
-        snapshot: Option<&'a KeySnapshot>,
-    ) -> (&'a [WebhookKeyRecord], &'a [Value]) {
-        match snapshot {
-            Some(snapshot) => (snapshot.accepted.as_slice(), snapshot.published.as_slice()),
-            None => (self.keys.as_slice(), self.published.as_slice()),
-        }
     }
 
     /// Releases the reservation of one id and answers its rejection

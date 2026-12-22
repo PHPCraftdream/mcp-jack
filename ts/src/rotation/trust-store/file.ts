@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, statfsSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
-import { refuseStoreSymlink, STORE_PLATFORM, storePathValid } from "../../internal/platform.js";
+import { ownStoreName, refuseStoreSymlink, STORE_PLATFORM, storePathValid } from "../../internal/platform.js";
 import { RotationError } from "../wire/record.js";
 import { ROTATION_MAX_TRUST_SNAPSHOT_BYTES } from "../snapshot/trust-json.js";
 
@@ -106,6 +106,7 @@ export class RotationFileOwner {
 
   private static acquire(path: string): RotationFileOwner {
     privateDirectory(path);
+    if (!ownStoreName(path)) refuse();
     const marker = Buffer.from(`mcp-jack/rotation-owner/v1\n${randomBytes(32).toString("base64url")}\n`, "ascii");
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
       (STORE_PLATFORM === "linux" ? constants.O_NOFOLLOW : 0);

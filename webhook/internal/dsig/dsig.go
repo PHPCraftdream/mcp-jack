@@ -7,6 +7,8 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"strings"
+
+	jack "github.com/PHPCraftdream/mcp-jack"
 )
 
 // Signature schemes, content lengths and receiver codes of
@@ -225,7 +227,6 @@ func VerifyAsym(entries []Entry, keys []AsymKey, endpointID, webhookID, timestam
 		if len(key.Raw) != ed25519.PublicKeySize {
 			continue
 		}
-		public := ed25519.PublicKey(key.Raw)
 		for _, entry := range asym {
 			if len(entry.Sig) != ed25519.SignatureSize {
 				continue
@@ -234,7 +235,7 @@ func VerifyAsym(entries []Entry, keys []AsymKey, endpointID, webhookID, timestam
 			if entry.Scheme == schemeV2a {
 				message = v2aMessage
 			}
-			if ed25519.Verify(public, message, entry.Sig) {
+			if jack.Verify(key.Raw, message, entry.Sig) {
 				return key, ""
 			}
 		}

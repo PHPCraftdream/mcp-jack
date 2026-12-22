@@ -676,3 +676,32 @@ func TestReceiverCoreRegisteredSecretTakesPriority(t *testing.T) {
 	checkError(t, r.Handle(signedDelivery(idA, subA, eventBody, otherSecret, clock)), 401, "bad_signature", "signature does not verify")
 	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock)), accepted, true, eventBody)
 }
+
+func TestReceiverCoreRefusesSecretsOutsideTheLengthRule(t *testing.T) {
+	for _, length := range []int{0, 23, 65} {
+		cfg := receiverConfig()
+		cfg.Secrets[0].Key = make([]byte, length)
+		if _, err := receiver.New(cfg); err == nil {
+			t.Fatalf("New accepted a %d-byte secret", length)
+		}
+	}
+	for _, length := range []int{24, 64} {
+		cfg := receiverConfig()
+		cfg.Secrets[0].Key = make([]byte, length)
+		if _, err := receiver.New(cfg); err != nil {
+			t.Fatalf("New refused a %d-byte secret: %v", length, err)
+		}
+	}
+}
+
+func TestReceiverCoreRefusesKeyWhoseRawDiffersFromThePublishedOne(t *testing.T) {
+	_, published := exampleKey(1)
+	private, other := exampleKey(2)
+	mixed := published
+	mixed.Raw = other.Raw
+	cfg := receiverConfig()
+	cfg.Keys, cfg.EnforceServerIdentity = card.StaticKeys([]card.Key{mixed}), true
+	d := signedDelivery(idA, subA, eventBody, hmacKey, clock)
+	signV2a(&d, private, subA)
+	checkError(t, newReceiver(t, cfg).Handle(d), 503, "no_server_keys", "no accepted server key")
+}

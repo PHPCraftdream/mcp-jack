@@ -1,6 +1,17 @@
 # Dependency vulnerability scanning
 
-## Current approved Go compiler — 2026-11-11
+## Current pins — Go 1.26.12 and serde_json 1.0.157 — 2026-12-22
+
+The scheduled scans of `main` failed on 2026-12-07, 2026-12-14 and 2026-12-21 (run `50810787160` is the last one). The owner approved both updates below; no advisory is ignored.
+
+- **Go 1.26.12** replaces 1.26.11 in every explicit workflow pin (`ci.yml`, `release-candidate.yml`, `vulnerabilities.yml`). It fixes GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052 in the standard library; the symbol scan reported the last three as reachable from this module. The language floor in `go.mod` stays 1.25.0. Binaries built with an older toolchain must be rebuilt.
+- **serde_json 1.0.157** replaces 1.0.154 in the lockfiles of `rust/`, `interop/rust/`, `tools/rmcp-embedding/` and `tools/mcp-e2e/rust/`, and is the lower bound in the crate manifest, so an application that depends on the crate cannot resolve an affected version. It fixes [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649), [0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) and [0659](https://rustsec.org/advisories/RUSTSEC-2026-0659).
+
+RUSTSEC-2026-0650 mattered here: a JSON object that hides nesting inside a string could overflow the stack when parsed as `serde_json::Value`, and a stack overflow aborts a Rust process. The Rust verifier parsed body members that way while resolving an unknown key, before the signature check. By source reading, an unauthenticated request could therefore stop a Rust server; this was not executed against a server. The verifier now reads those members as strings only, and tests in `rust/src/server/verify/tests/bodies_and_identity.rs` cover the payload. No affected version was published.
+
+The sections below are the dated records of earlier pins.
+
+## Go compiler record — 2026-11-11
 
 The owner explicitly approved Go **1.26.11** for the security/deployment/build compiler profiles after CI reported [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859), an HTTP/1 server crash in `net/http`, against Go 1.26.10. Module, package and symbol scans failed; this is an advisory finding, not a scanner/network error. CI jobs 130307698088/130307698298/130307698266 retain the concrete detection evidence. No advisory ignore, threshold reduction or successful-exit override is authorized.
 
@@ -8,13 +19,13 @@ The official [Go release history](https://go.dev/doc/devel/release#go1.26.11) re
 
 The dated 2026-11-09 baseline below is retained as historical provenance, including its earlier Go 1.22 language-floor and Go 1.26.10 scan-lane statements; those version/status statements are superseded by the current paragraph and the implementation branch manifests. Scanner commands and failure semantics remain unchanged.
 
-## Current approved Rust security patch — 2026-11-11
+## Rust security patch record — 2026-11-11
 
 CI job `130525578602` for PR25 head `d09729eb497a641118cc0e83a79364d0d78c4a66` failed on `hickory-proto 0.26.1`: [RUSTSEC-2026-0487](https://rustsec.org/advisories/RUSTSEC-2026-0487), [0488](https://rustsec.org/advisories/RUSTSEC-2026-0488), [0489](https://rustsec.org/advisories/RUSTSEC-2026-0489), [0490](https://rustsec.org/advisories/RUSTSEC-2026-0490), and [0491](https://rustsec.org/advisories/RUSTSEC-2026-0491). The findings include text-parser panics, TSIG error-path underflow and DNS-header-count memory amplification; the latter affects decoding untrusted DNS packets, not only zone-file tooling. The owner explicitly approved updating **only hickory-proto to 0.26.2 and its lockfile entry** in the affected release branches. No other dependency/product version or MSRV change is authorized by this patch.
 
 Published crates.io metadata lists `hickory-proto 0.26.2` as not yanked, MSRV1.88, MIT OR Apache-2.0. Existing `hickory-net` and `hickory-resolver` 0.26.1 accept the patched proto through `^0.26.0`; their exact pins remain unchanged. The temporary source-preparation job resolved the single approved package in CI run `43024907308` and uploaded artifact `13856692195`. Parent review of every member and the complete lockfile delta confirmed that only `hickory-proto` version/checksum changed; all other packages are identical. The generated lockfile is integrated, and the one-shot resolution step is removed. Locked security, licence, MSRV, feature-isolation and consumer gates stay unchanged and require new actual exact-head receipts. This notice is not a clean-scan receipt, suppression or release approval.
 
-## Current approved Rust security patch — hickory-net and hickory-resolver 0.26.2 — 2026-11-12
+## Rust security patch record — hickory-net and hickory-resolver 0.26.2 — 2026-11-12
 
 CI job `131239713966` (vulnerabilities workflow, PR25 head `b891cae2b0d7a30efc3266070d10523f0f7ced5f`) failed on `hickory-net 0.26.1`: [RUSTSEC-2026-0509](https://rustsec.org/advisories/RUSTSEC-2026-0509) (NSEC3 records from another zone were accepted in DNSSEC proofs of non-existence; fixed in 0.26.2). The owner explicitly approved updating **only hickory-net and hickory-resolver to 0.26.2** (exact `=` pins, plus the matching lockfile entries) in both release branches. No other dependency, feature, MSRV, product version, private or publish setting is changed by this patch.
 

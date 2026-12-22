@@ -43,9 +43,9 @@ pub(super) type RawMembers = std::collections::HashMap<String, Box<RawValue>>;
 /// Returns Some only when the raw JSON text parses to a JSON string
 /// (mirrors Go jsonString: null, numbers, bools are all None).
 pub(super) fn raw_as_string(value: &RawValue) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(value.get())
-        .ok()
-        .and_then(|v| v.as_str().map(|s| s.to_owned()))
+    // Never through `Value`: this runs before the signature check, and a Value
+    // parse of hostile input can overflow the stack (RUSTSEC-2026-0650).
+    serde_json::from_str(value.get()).ok()
 }
 
 /// The maximum nesting depth of arrays and objects the body may reach

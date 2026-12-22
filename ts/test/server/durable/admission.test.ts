@@ -12,7 +12,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { KeyObject } from "node:crypto";
 import { createPrivateKey, createPublicKey, randomBytes, sign as nodeSign } from "node:crypto";
-import { chmodSync, mkdtempSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeBase64URL, keyId } from "../../../src/core/encoding.js";
@@ -708,3 +708,28 @@ test("durable store: two colliding operation ids still fence (retry is once, not
     assert.throws(() => reopened.close(), { code: "durability_unavailable" },
       "a fenced store cannot close cleanly");
   });
+
+test("durable admission: a clock that throws after the commit fences and still hands over the lease", () => {
+  const path = directory();
+  const clock = scriptClock(100);
+  DurableNonceStore.initializeUnused(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
+  const store = DurableNonceStore.open(path, { deploymentId: DEPLOYMENT, window: WINDOW, now: clock });
+  const admission = new DurableNonceAdmission({ store, now: () => { throw new Error("clock failed"); } });
+  const caller = freshKey();
+  const signed = signOne(caller, 100);
+  const outcome = admission.reserveForVerify({
+    kid: caller.kid, nonce: signed.nonce, signature: signed.sig,
+    signingBytes: requestSigningString("POST", TARGET, AUD, caller.kid, 100, signed.nonce, utf8(PING)),
+    timestamp: 100, window: WINDOW, caller: undefined,
+  });
+  assert.equal(outcome.accepted, false);
+  if (outcome.accepted) return;
+  assert.equal(outcome.httpStatus, 503);
+  assert.equal(outcome.code, "durability_unavailable");
+  assert.equal(outcome.nonceRecorded, true, "the reservation was committed");
+  assert.equal(store.isFenced(), true);
+  outcome.finish();
+  // The lease is drained, so close ends with the fence report and frees the owner marker.
+  assert.throws(() => store.close());
+  assert.equal(existsSync(path + ".owner"), false);
+});

@@ -124,6 +124,9 @@ func New(cfg Config) (*Receiver, error) {
 		if entry.Key == nil {
 			return nil, errors.New("receiver: secret must supply raw key bytes")
 		}
+		if !secret.LengthOK(entry.Key) {
+			return nil, errors.New("receiver: secret must be 24 to 64 bytes long")
+		}
 		entry.Key = bytes.Clone(entry.Key)
 		secrets[i] = entry
 	}
@@ -177,7 +180,9 @@ func serverKidOf(publicKey string) string {
 	return ""
 }
 
-// asymmetricKeys preserves input order and excludes the MCP response key.
+// asymmetricKeys preserves input order, excludes the MCP response key and drops
+// a key whose KID, X, PublicKey and Raw disagree: the verifying bytes must be
+// the published ones, or the R7.6 check compares another key.
 func asymmetricKeys(keys []card.Key, serverKID, serverPublicKey string) []dsig.AsymKey {
 	accepted := make([]dsig.AsymKey, 0, len(keys))
 	for _, key := range keys {
@@ -194,9 +199,20 @@ func asymmetricKeys(keys []card.Key, serverKID, serverPublicKey string) []dsig.A
 		if serverPublicKey != "" && (key.PublicKey == serverPublicKey || secret.EncodeURL(key.Raw) == serverPublicKey) {
 			continue
 		}
+		if !consistentKey(key) {
+			continue
+		}
 		accepted = append(accepted, dsig.AsymKey{KID: key.KID, Raw: key.Raw})
 	}
 	return accepted
+}
+
+func consistentKey(key card.Key) bool {
+	digest := sha256.Sum256(key.Raw)
+	encoded := secret.EncodeURL(key.Raw)
+	return key.KID == secret.EncodeURL(digest[:]) &&
+		(key.X == "" || key.X == encoded) &&
+		(key.PublicKey == "" || key.PublicKey == encoded)
 }
 
 const (

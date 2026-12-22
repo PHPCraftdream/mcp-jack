@@ -17,7 +17,6 @@ use mcp_jack::server::durable_admission::SharedDurableNonceStore;
 use mcp_jack::server::durable_format::DurableStoreError;
 use mcp_jack::server::durable_recovery::{inspect_recovery, reconcile_unknown};
 use mcp_jack::server::durable_store::{DurableNonceStore, DurableStoreOptions};
-use mcp_jack::server::nonce::NonceStore;
 use mcp_jack::server::state::{MemoryState, RegistryEntry, StateStore};
 use mcp_jack::server::verify::{Clock, Request, Verifier, VerifierBuilder};
 use mcp_jack::signing::request_signing_string;
@@ -172,7 +171,6 @@ fn verifier(
     clock: &ScriptedClock,
 ) -> Verifier {
     VerifierBuilder::new(AUD.to_owned(), Arc::clone(state) as Arc<dyn StateStore>)
-        .nonces(Arc::new(NonceStore::new()))
         .audit(None)
         .native_tools(None)
         .window_seconds(WINDOW)
@@ -416,7 +414,6 @@ fn verifier_with_state(
     native: Option<Arc<dyn NativeTools>>,
 ) -> Verifier {
     VerifierBuilder::new(AUD.to_owned(), state)
-        .nonces(Arc::new(NonceStore::new()))
         .audit(None)
         .native_tools(native)
         .window_seconds(WINDOW)
@@ -639,7 +636,6 @@ fn durable_window_out_of_bounds_rejected_at_construction() {
     let state = Arc::new(MemoryState::new());
     let error =
         match VerifierBuilder::new(AUD.to_owned(), Arc::clone(&state) as Arc<dyn StateStore>)
-            .nonces(Arc::new(NonceStore::new()))
             .audit(None)
             .native_tools(None)
             .window_seconds(121)

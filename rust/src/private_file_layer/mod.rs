@@ -49,6 +49,18 @@ pub(crate) fn normalized_path(path: &Path) -> bool {
     platform::normalized_path(path)
 }
 
+/// Whether the final name of `path` is the file's own name. The owner marker is
+/// named after it, so an alias would take a second marker for the same file.
+pub(crate) fn own_file_name(path: &Path) -> bool {
+    #[cfg(windows)]
+    return platform::own_file_name(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
+}
+
 pub(crate) fn create_new(parent: &Parent, name: &OsStr) -> io::Result<File> {
     platform::create_new(parent, name)
 }

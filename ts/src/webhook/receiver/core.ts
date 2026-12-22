@@ -1,6 +1,6 @@
-import { encodeBase64URL } from "../../core/encoding.js";
+import { encodeBase64URL, keyId } from "../../core/encoding.js";
 import { crossCheckWebhookKey } from "../card/crosscheck.js";
-import { decodeBase64UrlStrict, parseWhsec, sha256Bytes } from "../crypto/primitives.js";
+import { decodeBase64UrlStrict, parseWhsec, secretLengthOk, sha256Bytes } from "../crypto/primitives.js";
 import {
   asymVerify,
   checkSignatureSchemes,
@@ -175,7 +175,11 @@ function collectHeaders(headers: HeaderPairs): Map<string, string[]> {
 
 function secretKey(entry: ReceiverSecret): Uint8Array {
   const value = entry && typeof entry === "object" ? entry.secret : undefined;
-  if (ArrayBuffer.isView(value)) return viewBytes(value);
+  if (ArrayBuffer.isView(value)) {
+    const key = viewBytes(value);
+    if (!secretLengthOk(key)) throw new Error("receiver secret must be 24 to 64 bytes long");
+    return key;
+  }
   const parsed = parseWhsec(value);
   if (!parsed.ok) throw new Error(`receiver secret must be a Buffer or a whsec_ value: ${parsed.reason}`);
   return parsed.key;
@@ -207,6 +211,8 @@ function acceptedKeys(
     if (serverKid !== null && kid === serverKid) continue;
     if (serverPublicKey !== null && publicKey === serverPublicKey) continue;
     const { kty, crv, x, raw } = key;
+    // The verifying bytes must be the published ones, or the R7.6 check compares another key.
+    if (!(raw instanceof Uint8Array) || encodeBase64URL(raw) !== x || publicKey !== x || kid !== keyId(raw)) continue;
     out.push({ kid, kty, crv, x, publicKey, raw });
   }
   return out;

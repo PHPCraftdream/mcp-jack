@@ -68,7 +68,6 @@ pub(super) struct PendingState {
 }
 
 /// The one dispatch operation a [`PendingRequest`] may need.
-#[derive(Debug)]
 pub(super) enum PendingAction {
     /// Ordinary MCP traffic, a client answer, or a non-`POST` request: accept
     /// and forward with the verified identity.

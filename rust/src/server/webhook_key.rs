@@ -51,19 +51,44 @@ fn no_arguments(arguments: &Option<Box<RawValue>>) -> bool {
 
 /// Serves only the explicit candidate route `jack.server.webhook_key`: it is
 /// handed the JWK set the Server Card publishes (`{"keys":[...]}`) and the
-/// egress ranges, keeps no state and returns them unchanged.
+/// egress ranges, keeps no state and returns the public part of each key.
 pub struct WebhookKeyTool {
     signing_keys: serde_json::Value,
     egress_ip_ranges: Vec<String>,
 }
 
+/// The JWK members the R7.3 profile reads; all of them are public strings.
+const PUBLIC_JWK_MEMBERS: [&str; 6] = ["kty", "crv", "x", "kid", "alg", "use"];
+
+/// Projects a JWK set onto its public string members; an entry that is not an
+/// object is dropped.
+fn public_jwk_set(set: &serde_json::Value) -> serde_json::Value {
+    let keys: Vec<serde_json::Value> = set
+        .get("keys")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_object)
+        .map(|jwk| {
+            PUBLIC_JWK_MEMBERS
+                .iter()
+                .filter_map(|name| Some((*name, jwk.get(*name).filter(|v| v.is_string())?)))
+                .map(|(name, value)| (name.to_owned(), value.clone()))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        })
+        .collect();
+    json!({ "keys": keys })
+}
+
 impl WebhookKeyTool {
-    /// Keeps the published key set and ranges; nothing is parsed or validated
-    /// here, so the answer is exactly the configured subset (spec 06 rule
-    /// R7.6: the tool narrows the card and never widens it).
+    /// Keeps the ranges and the public JWK members of the key set; any other
+    /// member (a private `d`, for example) is dropped here and never served.
+    /// The keys are not validated: publishing a subset of the card is the
+    /// caller's duty (spec 06 rule R7.6).
     pub fn new(signing_keys: serde_json::Value, egress_ip_ranges: Vec<String>) -> Self {
         Self {
-            signing_keys,
+            signing_keys: public_jwk_set(&signing_keys),
             egress_ip_ranges,
         }
     }

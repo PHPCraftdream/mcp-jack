@@ -5,7 +5,11 @@ import (
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
+	"math/big"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -661,4 +665,55 @@ func TestDSigEmissionOrder(t *testing.T) {
 			t.Fatalf("EmissionHeader returned %q alongside an error", header)
 		}
 	})
+}
+
+// The equation [S]B = R + [k]A holds for this signature, so crypto/ed25519
+// accepts it and only the strict small-order R rule of the SDK refuses it.
+func smallOrderRSignature(seed, message []byte) []byte {
+	order, _ := new(big.Int).SetString("7237005577332262213973186563042994240857116359379907606001950938285454250989", 10)
+	little := func(b []byte) *big.Int {
+		b = slices.Clone(b)
+		slices.Reverse(b)
+		return new(big.Int).SetBytes(b)
+	}
+	digest := sha512.Sum512(seed)
+	digest[0] &= 248
+	digest[31] = digest[31]&63 | 64
+	public := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	r := make([]byte, 32)
+	r[0] = 1 // the identity point
+	k := sha512.Sum512(slices.Concat(r, public, message))
+	s := new(big.Int).Mul(little(k[:]), little(digest[:32]))
+	encoded := s.Mod(s, order).FillBytes(make([]byte, 32))
+	slices.Reverse(encoded)
+	return append(r, encoded...)
+}
+
+func TestAsymmetricVerificationRefusesSmallOrderR(t *testing.T) {
+	public := ed25519.NewKeyFromSeed(testSeedA).Public().(ed25519.PublicKey)
+	keys := []dsig.AsymKey{{KID: testKID(public), Raw: public}}
+
+	content := dsig.V1aContent(testWebhookID, testTimestamp, testBody)
+	sig := smallOrderRSignature(testSeedA, content)
+	if !ed25519.Verify(public, content, sig) {
+		t.Fatal("the crafted signature must satisfy the plain equation")
+	}
+	entries := []dsig.Entry{{Scheme: "v1a", Sig: sig}}
+	if _, code := dsig.VerifyAsym(entries, keys, "sub_0000000000000001", testWebhookID, testTimestamp, testBody); code != "bad_server_signature" {
+		t.Fatalf("VerifyAsym code = %q, want bad_server_signature", code)
+	}
+
+	parts := dsig.W1Parts{
+		Aud: "https://service.example.test", SubscriptionID: "sub_0000000000000001", WebhookID: testWebhookID,
+		Timestamp: testTimestamp, CallbackURL: "https://hooks.example.test/hook", Body: testBody,
+	}
+	now, err := strconv.ParseInt(testTimestamp, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := "w1 kid=" + keys[0].KID + ",sig=" +
+		base64.RawURLEncoding.EncodeToString(smallOrderRSignature(testSeedA, []byte(dsig.W1SigningString(parts))))
+	if _, code := dsig.W1Verify(header, parts, dsig.W1Keys{Keys: keys, Now: now, Window: 30}); code != "bad_jack_signature" {
+		t.Fatalf("W1Verify code = %q, want bad_jack_signature", code)
+	}
 }

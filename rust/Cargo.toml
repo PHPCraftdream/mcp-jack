@@ -28,7 +28,7 @@ sha2 = "0.11"
 hmac = "0.13"
 base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 getrandom = "0.4"
 
 http = { version = "1", optional = true }

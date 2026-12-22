@@ -239,3 +239,21 @@ fn verifier_routes_webhook_key_and_keeps_server_key_denied() {
     assert_eq!(res.message, "operation is not permitted", "message");
     assert!(res.structured.is_none(), "a refusal carries no result");
 }
+
+#[test]
+fn only_public_jwk_members_are_served() {
+    let (_signer, caller) = caller_entry();
+    let mut keys = signing_keys();
+    keys["d"] = json!("set-level-private");
+    keys["keys"][0]["d"] = json!("private-scalar");
+    keys["keys"][0]["x5c"] = json!(["unrelated"]);
+    keys["keys"][0]["use"] = json!({"d": "nested-private"});
+    keys["keys"]
+        .as_array_mut()
+        .expect("keys array")
+        .push(json!("bare-private-string"));
+    let tool = WebhookKeyTool::new(keys, egress_ip_ranges());
+    let mut req = call_req(TOOL_SERVER_WEBHOOK_KEY, None, Some(&caller));
+    let result = NativeTools::call(&tool, &mut req).expect("the call is served");
+    assert_eq!(result.structured, expected_structured());
+}

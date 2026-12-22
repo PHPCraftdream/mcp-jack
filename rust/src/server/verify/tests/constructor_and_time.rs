@@ -255,3 +255,14 @@ fn freshness_is_judged_against_the_high_water_mark() {
     let res = v.verify(&get(&key, &entry.kid, NOW + 1010, &nonce(3)));
     assert!(res.accepted, "got {} {}", res.http_status, res.code);
 }
+
+#[test]
+fn two_explicit_nonce_stores_are_refused() {
+    let (_sandbox, store) = durable_test_store();
+    let result = VerifierBuilder::new(AUD, Arc::new(MemoryState::new()))
+        .nonces(Arc::new(NonceStore::new()))
+        .with_durable_nonces(Arc::clone(&store))
+        .try_build();
+    assert_eq!(result.err(), Some(VerifierConfigError::TwoNonceStores));
+    store.close().expect("close durable test store");
+}

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -704,6 +705,8 @@ test("durable store: recovery holds the exclusive owner and applies platform pri
     const live = DurableNonceStore.open(livePath, config);
     live.seedRecordsForTest(doc(live.state().meta, [], [intent], []));
     assert.equal(existsSync(livePath + ".owner"), true, "an open store holds the owner marker");
+    assert.throws(() => DurableNonceStore.seedDocumentForTest(livePath, doc(meta(), [], [], [])), unavailable,
+      "seeding must not replace the file of a live owner");
     assert.throws(() => DurableNonceStore.inspectRecovery(livePath, config), unavailable,
       "recovery must refuse while a live owner holds the marker");
     assert.throws(() => DurableNonceStore.reconcileUnknown(livePath, config, "x", intent), unavailable,
@@ -770,3 +773,23 @@ test("durable store: a fenced close releases the owner marker and reports recove
     assert.equal(snapshot.dirty, true);
     assert.equal(snapshot.unsafe, true);
   });
+
+test("durable store: a Windows alias of an open store takes no second owner", {
+  skip: STORE_PLATFORM === "win32" ? false : "only Windows maps these names to the same file",
+}, (context) => {
+  const { dir } = directory();
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "nonces.long-store");
+  DurableNonceStore.seedDocumentForTest(path, doc(meta(), [], [], []));
+  const config = options(scriptClock(100));
+  const owner = DurableNonceStore.open(path, config);
+  // The volume may not create 8.3 names; the other aliases always exist.
+  const short = spawnSync("cmd", ["/d", "/c", "for %I in (*.long-store) do @echo %~snxI"],
+    { cwd: dir, encoding: "utf8", windowsVerbatimArguments: true }).stdout.trim();
+  const aliases = ["nonces.long-store.", "nonces.long-store::$DATA", ...(short.includes("~") ? [short] : [])];
+  for (const alias of aliases) {
+    assert.throws(() => DurableNonceStore.open(dir + sep + alias, config), unavailable, alias);
+  }
+  owner.close();
+  DurableNonceStore.open(path, config).close();
+});

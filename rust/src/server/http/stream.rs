@@ -629,17 +629,33 @@ fn pump(work: StreamWork, mut tx: Sender<Bytes, std::convert::Infallible>) {
                 }
             }
         };
+        if !running {
+            // Terminal bytes stay in `out` and get the final grace below.
+            break;
+        }
         if !out.is_empty() {
             let chunk = Bytes::from(std::mem::take(&mut out));
-            let send_deadline = deadline;
-            if block_on_until_or_cancelled(tx.send_data(chunk), send_deadline, &cancellation)
-                .is_none_or(|result| result.is_err())
-            {
-                break;
+            // A slow reader is bounded by the duration and the cutoff, not by the wake window.
+            let send_deadline = [duration_deadline, cutoff_deadline]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(deadline);
+            match block_on_until_or_cancelled(
+                tx.send_data(chunk.clone()),
+                send_deadline,
+                &cancellation,
+            ) {
+                Some(Ok(())) => {}
+                Some(Err(_)) => break,
+                None => {
+                    // The chunk is part of the signed chain: without it no later frame
+                    // verifies, so it goes out with the end frame.
+                    out.extend_from_slice(&chunk);
+                    pipe.tick(now_ms(), &mut out);
+                    break;
+                }
             }
-        }
-        if !running {
-            break;
         }
     }
     // 2.16 and 5.1: exactly one end frame, cut back below the cutoff.
@@ -789,6 +805,93 @@ mod tests {
         );
         drop(slot);
         assert_eq!(registry.active("identity"), 0);
+    }
+
+    /// Pump input over a fixed signer; `inner` and the duration vary per test.
+    fn pump_work(inner: Box<dyn ChunkSource>, max_stream_duration_ms: u64) -> StreamWork {
+        let sid = "q9nUNYuH-Xf_cgJBVu4_Dg";
+        let signer = Arc::new(StaticStreamSigner::new(
+            crate::user_key::ServerSigningKey::from_bytes(&[7u8; 32]),
+            None,
+        ));
+        let open = StreamBuilder::open(
+            200,
+            "OsOug0yCJZPIkJ5Huk2UcIxlstzaz4b22EBRHfQHO0YgoHkDflI7kNPpSGO4HzueDASfxlEQRL1Kt45PN0pfBw",
+            "wltl591LbtvQV2vee3U5IpVRhqVxpnEeuh1NZh_mL88",
+            1_767_225_600,
+            sid,
+            signer.as_ref(),
+        )
+        .expect("static signer creates a valid open header")
+        .1;
+        StreamWork {
+            inner,
+            sid: sid.to_string(),
+            open_sig: open.sig,
+            open_ts: 1_767_225_600,
+            limits: StreamLimits {
+                max_stream_duration_ms,
+                ..StreamOptions::default().limits(30)
+            },
+            request_id: None,
+            method: "GET".to_string(),
+            cutoff: Box::new(|| None),
+            signer,
+            clock: Arc::new(|| 1_767_225_600),
+            release: None,
+            slot: Arc::new(StreamRegistry::new())
+                .try_acquire("identity", 1)
+                .expect("slot"),
+            cancellation: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Everything a reader receives when it stalls for `stall` before its first read.
+    fn read_after_stall(work: StreamWork, stall: Duration) -> String {
+        let (tx, mut body) = Channel::<Bytes, std::convert::Infallible>::new(1);
+        let pump_thread = std::thread::spawn(move || pump(work, tx));
+        std::thread::sleep(stall);
+        let mut received = Vec::new();
+        while let Some(Ok(frame)) = block_on(body.frame()) {
+            if let Ok(data) = frame.into_data() {
+                received.extend_from_slice(&data);
+            }
+        }
+        pump_thread.join().expect("pump thread must finish");
+        String::from_utf8(received).expect("the wire is UTF-8")
+    }
+
+    #[test]
+    fn a_reader_slower_than_the_wake_window_loses_no_frame() {
+        let work = pump_work(Box::new(TwoChunkSource(0)), 60_000);
+        let wire = read_after_stall(work, Duration::from_millis(3 * MAX_WAKE_MS));
+        assert_eq!(wire.matches("data: {\"ok\":true}").count(), 2, "{wire}");
+        assert_eq!(wire.matches("event: jack-end").count(), 1, "{wire}");
+    }
+
+    /// Two chunks, then silence until the deadline of every read.
+    struct SilentAfterTwo(TwoChunkSource);
+
+    impl ChunkSource for SilentAfterTwo {
+        fn next_chunk(&mut self, deadline: Option<Instant>) -> ChunkOutcome {
+            match self.0.next_chunk(deadline) {
+                ChunkOutcome::End => {
+                    if let Some(deadline) = deadline {
+                        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    }
+                    ChunkOutcome::Timeout
+                }
+                outcome => outcome,
+            }
+        }
+    }
+
+    #[test]
+    fn frames_blocked_at_the_duration_still_get_the_final_grace() {
+        let work = pump_work(Box::new(SilentAfterTwo(TwoChunkSource(0))), 2_000);
+        let wire = read_after_stall(work, Duration::from_millis(2_300));
+        assert_eq!(wire.matches("data: {\"ok\":true}").count(), 2, "{wire}");
+        assert_eq!(wire.matches("event: jack-end").count(), 1, "{wire}");
     }
 
     struct EmptySource;
