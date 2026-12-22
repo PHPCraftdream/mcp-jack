@@ -143,7 +143,7 @@ func TestBridgeEraProbeSelectsEraThroughStrictGateway(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			path := clitest.SaveJSON(t, dir, "gateway.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "gateway.seed", gatewayPrivate.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, Profile: "both"})
+			path := clitest.SaveJSON(t, dir, "gateway.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, dir, "gateway.seed", gatewayPrivate.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: clitest.CallTimeoutMS, MaxConcurrent: 4, Profile: "both"})
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan error, 1)
 			go func() { done <- gateway.Run(ctx, path, io.Discard) }()
@@ -154,7 +154,7 @@ func TestBridgeEraProbeSelectsEraThroughStrictGateway(t *testing.T) {
 					if err != nil {
 						t.Error(err)
 					}
-				case <-time.After(3 * time.Second):
+				case <-time.After(clitest.Patience):
 					t.Error("gateway did not stop")
 				}
 			})
@@ -163,7 +163,7 @@ func TestBridgeEraProbeSelectsEraThroughStrictGateway(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn := &transport.Connection{Endpoint: "http://" + listen + "/mcp", Aud: "svc", Pin: gatewayPublic, Signer: signer, Timeout: 2 * time.Second, Era: "auto"}
+			conn := &transport.Connection{Endpoint: "http://" + listen + "/mcp", Aud: "svc", Pin: gatewayPublic, Signer: signer, Timeout: clitest.Patience, Era: "auto"}
 			if err := probeBridgeEra(context.Background(), conn); err != nil {
 				t.Fatalf("probeBridgeEra: %v", err)
 			}
@@ -255,9 +255,9 @@ func bridgeProbeFreeLoopbackAddress(t *testing.T) string {
 
 func waitForBridgeProbeGateway(t *testing.T, address string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(clitest.Patience)
 	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/mcp", nil)
 		if err == nil {
 			resp, roundTripErr := http.DefaultTransport.RoundTrip(req)
