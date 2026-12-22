@@ -4,6 +4,8 @@ import { test } from "node:test";
 import {
   MemoryState,
   StateEdit,
+  inviteKept,
+  inviteLive,
   serializeInviteRecord,
   serializeRegistryEntry,
   type InviteRecord,
@@ -387,4 +389,24 @@ test("sequential updates: 32 commits plus 32 failures leave 32 keys, 16 toggles 
   }
   // 16 sequential toggles from absent end absent; a lost update breaks the parity.
   assert.equal(store.view().keys.length, writers);
+});
+
+test("a used invite is never live and its record is kept for 604800 seconds", () => {
+  const open: InviteRecord = { inviteId: "open", createdBy: "root", createdAt: 0, expiresAt: 100 };
+  const used: InviteRecord = { ...open, inviteId: "used", expiresAt: Number.MAX_SAFE_INTEGER, usedBy: "k1", usedAt: 50 };
+  const rows: [InviteRecord, number, boolean, boolean][] = [
+    [open, 99, true, true],
+    [open, 100, false, false],
+    [used, 50, false, true],
+    [used, 50 + 604799, false, true],
+    [used, 50 + 604800, false, false],
+  ];
+  for (const [record, now, live, kept] of rows) {
+    assert.equal(inviteLive(record, now), live, `${record.inviteId} live at ${now}`);
+    assert.equal(inviteKept(record, now), kept, `${record.inviteId} kept at ${now}`);
+  }
+  const state = new MemoryState();
+  state.update((edit) => edit.putInvite(used));
+  assert.equal(state.hasLiveInvite(60), false);
+  assert.deepEqual(state.lookupInvite("used"), used);
 });

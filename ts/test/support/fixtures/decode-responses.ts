@@ -1,5 +1,5 @@
-import { type JsonValue, type Mutable, type ResponseState, type FixtureResponse, type ResponseExpect, type ResponseCase, type ResponseVectors, type KeyCase, type KeyVectors, type LoadCase, type LoadVectors, type StateFileCase, type StateFileVectors } from "./types.js";
-import { asObject, rejectUnknownKeys, requireField, asString, asInt, asArray, optString, asHeaders } from "./decode-base.js";
+import { type JsonValue, type Mutable, type ResponseState, type FixtureResponse, type ResponseExpect, type ResponseCase, type ResponseVectors, type KeyCase, type KeyVectors, type EnrollCase, type LoadCase, type LoadVectors, type StateFileCase, type StateFileVectors } from "./types.js";
+import { asObject, rejectUnknownKeys, requireField, asString, asInt, asArray, asStringArray, optString, asHeaders } from "./decode-base.js";
 
 
 export function decodeResponseState(entry: JsonValue, what: string): ResponseState {
@@ -148,4 +148,29 @@ export function decodeStateFileVectors(entry: JsonValue, what: string): StateFil
       decodeStateFileCase(item, `${what}.cases[${index}]`),
     ),
   };
+}
+
+export function decodeEnrollCases(entry: JsonValue, what: string): readonly EnrollCase[] {
+  const doc = asObject(entry, what);
+  rejectUnknownKeys(doc, ["cases"], what);
+  return asArray(requireField(doc, "cases", what), `${what}.cases`).map((item, index) => {
+    const at = `${what}.cases[${index}]`;
+    const obj = asObject(item, at);
+    const text = ["id", "code", "seed_hex", "invite_key", "invite_id", "aud", "kid", "name", "invite_proof"];
+    rejectUnknownKeys(obj, [...text, "ts", "signing_string_lines"], at);
+    const str = (field: string): string => asString(requireField(obj, field, at), `${at}.${field}`);
+    return {
+      id: str("id"),
+      code: str("code"),
+      seedHex: str("seed_hex"),
+      inviteKey: str("invite_key"),
+      inviteId: str("invite_id"),
+      aud: str("aud"),
+      kid: str("kid"),
+      name: str("name"),
+      ts: asInt(requireField(obj, "ts", at), `${at}.ts`),
+      signingStringLines: asStringArray(requireField(obj, "signing_string_lines", at), `${at}.signing_string_lines`),
+      inviteProof: str("invite_proof"),
+    };
+  });
 }

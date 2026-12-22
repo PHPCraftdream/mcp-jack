@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { createHash, sign } from "node:crypto";
+import { sign } from "node:crypto";
 import { test } from "node:test";
 import { Code } from "../../../src/core/errors.js";
 import { rotateProofString } from "../../../src/core/signing.js";
 import { Native, bootstrapAdmin } from "../../../src/server/native.js";
 import { TOOL_ADMIN_INVITE_CREATE, TOOL_ADMIN_INVITE_LIST, TOOL_ADMIN_INVITE_REVOKE, TOOL_ADMIN_USER_CREATE, TOOL_ADMIN_USER_GET, TOOL_ADMIN_USER_LIST, TOOL_ADMIN_USER_REVOKE, TOOL_ADMIN_USER_SET_ADMIN, TOOL_ENROLL, TOOL_ROTATE_KEY, TOOL_WHOAMI } from "../../../src/server/verify.js";
+import type { NativeCall } from "../../../src/server/verify.js";
 import { MemoryState } from "../../../src/server/registry/state.js";
 import { encodeBase64URL } from "../../../src/core/encoding.js";
-import { NOW, native, key, entry, call, jackErrorOf, callError, createInvite, newKeyMaterial, ADMIN_TOOLS } from "./support.js";
+import { NOW, native, key, entry, call, enrollArgs, jackErrorOf, callError, createInvite, newKeyMaterial, ADMIN_TOOLS } from "./support.js";
 
 test("bootstrapAdmin then enroll consumes the first-admin invite", () => {
   const st = new MemoryState();
@@ -23,8 +24,8 @@ test("bootstrapAdmin then enroll consumes the first-admin invite", () => {
   assert.equal(invites.length, 1);
   const inv = invites[0];
   assert.ok(inv, "expected exactly one invite");
-  // The id is derived here independently of native.ts: base64url(SHA-256(raw code bytes)).
-  const expectedId = createHash("sha256").update(Buffer.from(code, "base64url")).digest("base64url");
+  // The id is derived here independently of the SDK (spec 03 section 3.2).
+  const expectedId = newKeyMaterial(`mcp-jack/v1/invite-key\n${code}`).kid;
   assert.equal(inv.inviteId, expectedId);
   assert.equal(inv.admin, true); // the bootstrap invite is an ADMIN invite
   assert.equal(inv.createdBy, "bootstrap");
@@ -35,7 +36,7 @@ test("bootstrapAdmin then enroll consumes the first-admin invite", () => {
   const result = native.call(
     call({
       tool: TOOL_ENROLL,
-      arguments: JSON.stringify({ code, name: "first", public_key: newbie.publicKey }),
+      arguments: enrollArgs(code, "first", newbie),
       caller: undefined,
       kid: newbie.kid,
       state: st,
@@ -46,13 +47,14 @@ test("bootstrapAdmin then enroll consumes the first-admin invite", () => {
   assert.ok(got, "enrolled key missing");
   assert.equal(got.admin, true); // admin inheritance from the invite
   assert.equal(got.notAfter, undefined); // the bootstrap invite sets no key ttl
-  assert.equal(st.view().invites.length, 0); // consumed
+  const used = [[newbie.kid, NOW]];
+  assert.deepEqual(st.view().invites.map((i) => [i.usedBy, i.usedAt]), used);
 
   // The same code cannot enroll twice: invalid_invite, with the target set even on failure.
   const newbie2 = key("newbie2");
   const again = call({
     tool: TOOL_ENROLL,
-    arguments: JSON.stringify({ code, name: "second", public_key: newbie2.publicKey }),
+    arguments: enrollArgs(code, "second", newbie2),
     caller: undefined,
     kid: newbie2.kid,
     state: st,
@@ -61,7 +63,7 @@ test("bootstrapAdmin then enroll consumes the first-admin invite", () => {
   assert.equal(err.httpStatus, 403);
   assert.equal(err.code, Code.INVALID_INVITE);
   assert.equal(again.target, "second");
-  assert.equal(st.view().invites.length, 0);
+  assert.deepEqual(st.view().invites.map((i) => [i.usedBy, i.usedAt]), used);
 });
 
 test("the invite code never appears in the stored state", () => {
@@ -99,7 +101,7 @@ test("a deterministic random source pins the exact invite code and id", () => {
   // so a wrong tool-side derivation (code or id) fails the comparison.
   const injected = Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 7 + 1) & 0xff));
   const expectedCode = injected.toString("base64url");
-  const expectedId = createHash("sha256").update(injected).digest("base64url");
+  const expectedId = newKeyMaterial(`mcp-jack/v1/invite-key\n${expectedCode}`).kid;
   const source = (n: number): Uint8Array => {
     assert.equal(n, 32);
     return new Uint8Array(injected);
@@ -511,7 +513,7 @@ test("a removed administrator cannot return through its own invite", () => {
         native.call(
           call({
             tool: TOOL_ENROLL,
-            arguments: JSON.stringify({ code, name: "back", public_key: newbie.publicKey }),
+            arguments: enrollArgs(code, "back", newbie),
             kid: newbie.kid,
             state: st,
           }),
@@ -520,4 +522,25 @@ test("a removed administrator cannot return through its own invite", () => {
       assert.equal(err.code, Code.INVALID_INVITE);
     }
   }
+});
+
+test("the enroll tool checks the proof itself, not trusting its dispatcher", () => {
+  const st = new MemoryState();
+  const code = bootstrapAdmin(st, NOW, 600);
+  const holder = key("newbie");
+  const thief = key("mallory");
+  const captured = enrollArgs(code, "first", holder);
+  const good = call({ tool: TOOL_ENROLL, arguments: captured, kid: holder.kid, state: st });
+  const cases: [string, NativeCall, string][] = [
+    ["another key", { ...good, kid: thief.kid }, Code.INVALID_INVITE],
+    ["another audience", { ...good, aud: "other" }, Code.INVALID_INVITE],
+    ["another ts", { ...good, ts: NOW + 1 }, Code.INVALID_INVITE],
+    ["a bearer code", { ...good, arguments: JSON.stringify({ code, name: "first", public_key: holder.publicKey }) }, Code.INVALID_PARAMS],
+  ];
+  for (const [label, attempt, want] of cases) {
+    assert.equal(jackErrorOf(() => native.call(attempt)).code, want, label);
+  }
+  assert.equal(st.view().keys.length, 0);
+  assert.equal(st.hasLiveInvite(NOW), true);
+  assert.equal(callError(good), undefined, "the captured request itself is valid");
 });

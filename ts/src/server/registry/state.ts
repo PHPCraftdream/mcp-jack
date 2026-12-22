@@ -2,13 +2,6 @@
  * In-memory registry and invite state with atomic update closures; the
  * last-admin rule depends on the atomicity. Ported from Go's state.go.
  */
-import { createHash } from "node:crypto";
-import { encodeBase64URL } from "../../core/encoding.js";
-
-/** base64url(SHA-256(raw invite-code bytes)); lives here so verify.ts and native.ts share it without an import cycle. */
-export function inviteIdOf(rawCode: Uint8Array): string {
-  return encodeBase64URL(createHash("sha256").update(Buffer.from(rawCode)).digest());
-}
 
 /** One registered key in the server state (spec 02 section 1, admin-only); field shapes match ts/test/fixtures.ts. */
 export interface RegistryEntry {
@@ -21,7 +14,7 @@ export interface RegistryEntry {
   readonly notAfter?: number | null;
 }
 
-/** One pending invite (spec 03 sections 3.2 and 9). */
+/** One invite, open or used (spec 03 sections 3.3 and 10); usedBy and usedAt are set together when an enrollment uses it. */
 export interface InviteRecord {
   readonly inviteId: string;
   /** Absent means not an admin invite (false). */
@@ -31,6 +24,28 @@ export interface InviteRecord {
   readonly expiresAt: number;
   /** Absent when unset; never null. */
   readonly keyTtlSeconds?: number;
+  /** The kid this invite enrolled; absent while the invite is open. */
+  readonly usedBy?: string;
+  /** When it was used; absent while the invite is open. */
+  readonly usedAt?: number;
+}
+
+/** How long the record of a used invite is kept (spec 03 section 3.3). */
+const USED_INVITE_SECONDS = 604800;
+
+/** Whether an enrollment used the invite. */
+export function inviteUsed(invite: InviteRecord): boolean {
+  return invite.usedBy !== undefined || invite.usedAt !== undefined;
+}
+
+/** Whether the invite can still enroll a key at now. */
+export function inviteLive(invite: InviteRecord, now: number): boolean {
+  return !inviteUsed(invite) && now < invite.expiresAt;
+}
+
+/** Whether the record is still worth storing at now: a live invite, or a used one for 604800 seconds after its use. */
+export function inviteKept(invite: InviteRecord, now: number): boolean {
+  return invite.usedAt === undefined ? inviteLive(invite, now) : now - invite.usedAt < USED_INVITE_SECONDS;
 }
 
 /** Immutable snapshot of the store: deep copies, keys sorted by kid, invites sorted by inviteId. */
@@ -60,6 +75,8 @@ export interface WireInviteRecord {
   created_at: number;
   expires_at: number;
   key_ttl_seconds?: number;
+  used_by?: string;
+  used_at?: number;
 }
 
 /** Snake_case wire object in Go struct-tag field order; admin is always written; bounds undefined map to null. */
@@ -74,7 +91,7 @@ export function serializeRegistryEntry(entry: RegistryEntry): WireRegistryEntry 
   };
 }
 
-/** Same for invites; key_ttl_seconds is omitted when unset (exactOptionalPropertyTypes). */
+/** Same for invites; key_ttl_seconds, used_by and used_at are omitted when unset (exactOptionalPropertyTypes). */
 export function serializeInviteRecord(invite: InviteRecord): WireInviteRecord {
   return {
     invite_id: invite.inviteId,
@@ -83,6 +100,8 @@ export function serializeInviteRecord(invite: InviteRecord): WireInviteRecord {
     created_at: invite.createdAt,
     expires_at: invite.expiresAt,
     ...(invite.keyTtlSeconds !== undefined ? { key_ttl_seconds: invite.keyTtlSeconds } : {}),
+    ...(invite.usedBy !== undefined ? { used_by: invite.usedBy } : {}),
+    ...(invite.usedAt !== undefined ? { used_at: invite.usedAt } : {}),
   };
 }
 
@@ -131,6 +150,12 @@ function cloneInvite(invite: InviteRecord): InviteRecord {
   }
   if (invite.keyTtlSeconds !== undefined) {
     out.keyTtlSeconds = invite.keyTtlSeconds;
+  }
+  if (invite.usedBy !== undefined) {
+    out.usedBy = invite.usedBy;
+  }
+  if (invite.usedAt !== undefined) {
+    out.usedAt = invite.usedAt;
   }
   return out;
 }
@@ -299,7 +324,7 @@ export class MemoryState implements StateStore {
 
   /** Whether any invite is still valid at now. */
   hasLiveInvite(now: number): boolean {
-    return this.invites.some((invite) => now < invite.expiresAt);
+    return this.invites.some((invite) => inviteLive(invite, now));
   }
 
   /**

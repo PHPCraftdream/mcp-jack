@@ -14,7 +14,7 @@ import {
 } from "../core/encoding.js";
 import { validatePublicKey, verify as verifyEd25519 } from "../core/ed25519.js";
 import { Code, JackError } from "../core/errors.js";
-import { rotateProofString } from "../core/signing.js";
+import { inviteIdOf, rotateProofString } from "../core/signing.js";
 import { validName } from "../core/syntax.js";
 import {
   TOOL_ADMIN_INVITE_CREATE,
@@ -36,7 +36,8 @@ import type {
   NativeTools,
   RawJsonNode,
 } from "./verify.js";
-import { inviteIdOf } from "./registry/state.js";
+import { parseInviteProof } from "./internal/invite-proof.js";
+import { inviteKept, inviteLive, inviteUsed } from "./registry/state.js";
 import type {
   InviteRecord,
   RegistryEntry,
@@ -220,6 +221,17 @@ function entryView(e: RegistryEntry): {
   };
 }
 
+/** The invite.list view of an invite; no key_ttl_seconds (Go inviteView). */
+function inviteView(i: InviteRecord): { invite_id: string; admin: boolean; created_by: string; created_at: number; expires_at: number } {
+  return {
+    invite_id: i.inviteId,
+    admin: i.admin === true,
+    created_by: i.createdBy,
+    created_at: i.createdAt,
+    expires_at: i.expiresAt,
+  };
+}
+
 /** Whether now is inside the entry's validity interval (null bounds are unbounded). */
 function entryActive(e: RegistryEntry, now: number): boolean {
   return (
@@ -239,19 +251,19 @@ export function activeAdmins(keys: readonly RegistryEntry[], now: number): numbe
   return n;
 }
 
-/** Removes every invite no longer valid at now from the pending edit, so an invite-editing update never keeps dead records (spec 03: expired invites are not listed and need not be stored). Runs inside the same atomic update; a later failure rolls it back with the whole edit (Go purgeExpiredInvites). */
-function purgeExpiredInvites(edit: StateEdit, now: number): void {
+/** Removes every expired invite and every used one past its retention from the pending edit, so an invite-editing update never keeps dead records (spec 03 section 3.3). Runs inside the same atomic update; a later failure rolls it back with the whole edit (Go purgeDeadInvites). */
+function purgeDeadInvites(edit: StateEdit, now: number): void {
   for (const invite of edit.invites()) {
-    if (now >= invite.expiresAt) {
+    if (!inviteKept(invite, now)) {
       edit.removeInvite(invite.inviteId);
     }
   }
 }
 
-/** An administrator that lost its rights must not return through an invite it kept (spec 03 section 4). */
+/** An administrator that lost its rights must not return through an invite it kept (spec 03 section 4). Used records stay: they grant nothing and show who came in through them. */
 function removeInvitesOf(edit: StateEdit, kid: string): void {
   for (const invite of edit.invites()) {
-    if (invite.createdBy === kid) edit.removeInvite(invite.inviteId);
+    if (!inviteUsed(invite) && invite.createdBy === kid) edit.removeInvite(invite.inviteId);
   }
 }
 
@@ -281,7 +293,7 @@ function randomSource(opts: NativeOptions): (n: number) => Uint8Array {
 }
 
 /** Draws an invite code; a failing or short random source is a plain Error (Go newInviteCode). */
-function drawInviteCode(random: (n: number) => Uint8Array): { code: string; raw: Uint8Array } {
+function drawInviteCode(random: (n: number) => Uint8Array): { code: string; inviteId: string } {
   let raw: Uint8Array;
   try {
     raw = random(32);
@@ -291,7 +303,8 @@ function drawInviteCode(random: (n: number) => Uint8Array): { code: string; raw:
   if (raw.length !== 32) {
     throw new Error("server: no randomness for the invite code");
   }
-  return { code: encodeBase64URL(raw), raw };
+  const code = encodeBase64URL(raw);
+  return { code, inviteId: inviteIdOf(code) };
 }
 
 /** The protocol-native tool implementation (Go NativeTools). */
@@ -331,32 +344,26 @@ export class Native implements NativeTools {
       throw new JackError(409, Code.KEY_EXISTS, "the key is already registered");
     }
     const args = parseArgs(c.arguments);
-    const code = strArg(args, "code");
     const name = strArg(args, "name");
     const publicKey = strArg(args, "public_key");
-    if (code === undefined || name === undefined || publicKey === undefined || !validName(name)) {
+    const proofGiven = strArg(args, "invite_key") !== undefined && strArg(args, "invite_proof") !== undefined;
+    if (!proofGiven || name === undefined || publicKey === undefined || !validName(name)) {
       throw invalidParams();
     }
     c.target = name;
 
-    let rawCode: Uint8Array;
-    try {
-      rawCode = decodeBase64URLFixed(code, 32);
-    } catch (err) {
-      // A malformed code is invalid_invite, not invalid_params.
-      if (err instanceof BadBase64UrlError) {
-        throw new JackError(403, Code.INVALID_INVITE, "the invite is not valid");
-      }
-      throw err;
+    // Checked here again, so the tool never depends on its dispatcher.
+    const proof = parseInviteProof(args);
+    if (proof === undefined || !proof.verifies(c.aud, c.kid, c.ts)) {
+      throw new JackError(403, Code.INVALID_INVITE, "the invite is not valid");
     }
-    const inviteId = inviteIdOf(rawCode);
 
     // A holder object, not a let, so the closure assignment is visible after update returns.
     const out: { entry: RegistryEntry | undefined } = { entry: undefined };
     runUpdate(c.state, (edit) => {
-      purgeExpiredInvites(edit, c.now);
-      const invite = edit.invite(inviteId);
-      if (invite === undefined || c.now >= invite.expiresAt) {
+      purgeDeadInvites(edit, c.now);
+      const invite = edit.invite(proof.inviteId);
+      if (invite === undefined || !inviteLive(invite, c.now)) {
         throw new JackError(403, Code.INVALID_INVITE, "the invite is not valid");
       }
       if (edit.keyByName(name) !== undefined) {
@@ -375,7 +382,7 @@ export class Native implements NativeTools {
         enrolled.notAfter = c.now + invite.keyTtlSeconds;
       }
       edit.putKey(enrolled);
-      edit.removeInvite(inviteId);
+      edit.putInvite({ ...invite, usedBy: c.kid, usedAt: c.now });
       out.entry = enrolled;
     });
     const enrolled = out.entry;
@@ -456,9 +463,15 @@ export class Native implements NativeTools {
       if (current.notAfter !== undefined) moved.notAfter = current.notAfter;
       edit.removeKey(current.kid);
       edit.putKey(moved);
-      // createdBy follows the key, so a later revoke still finds the invites.
+      // createdBy follows the key, so a later revoke still finds the invites;
+      // usedBy follows it, so the list still names a registered key.
       for (const invite of edit.invites()) {
-        if (invite.createdBy === current.kid) edit.putInvite({ ...invite, createdBy: newKid });
+        if (invite.createdBy !== current.kid && invite.usedBy !== current.kid) continue;
+        edit.putInvite({
+          ...invite,
+          ...(invite.createdBy === current.kid ? { createdBy: newKid } : {}),
+          ...(invite.usedBy === current.kid ? { usedBy: newKid } : {}),
+        });
       }
     });
     return { structured: { kid: newKid } };
@@ -633,19 +646,19 @@ export class Native implements NativeTools {
     }
 
     // Randomness is drawn BEFORE the update (Go parity); a bad source is an internal error.
-    let drawn: { code: string; raw: Uint8Array };
+    let drawn: { code: string; inviteId: string };
     try {
       drawn = drawInviteCode(this.random);
     } catch {
       throw new JackError(500, "internal_error", "internal error");
     }
-    const inviteId = inviteIdOf(drawn.raw);
+    const inviteId = drawn.inviteId;
     c.target = inviteId;
     const expiresAt = c.now + ttl;
 
     runUpdate(c.state, (edit) => {
       const caller = currentAdmin(edit, c);
-      purgeExpiredInvites(edit, c.now);
+      purgeDeadInvites(edit, c.now);
       const invite: Mutable<InviteRecord> = {
         inviteId,
         createdBy: caller.kid,
@@ -662,19 +675,17 @@ export class Native implements NativeTools {
   }
 
   private inviteList(c: NativeCall): NativeResult {
-    const live = c.state.view().invites.filter((i) => c.now < i.expiresAt);
+    const kept = c.state.view().invites.filter((i) => inviteKept(i, c.now));
+    const live = kept.filter((i) => !inviteUsed(i));
     live.sort((a, b) =>
       a.createdAt !== b.createdAt ? (a.createdAt < b.createdAt ? -1 : 1) : a.inviteId < b.inviteId ? -1 : a.inviteId > b.inviteId ? 1 : 0,
     );
+    // The view is sorted by invite id and the sort is stable.
+    const used = kept.filter(inviteUsed).sort((a, b) => (a.usedAt ?? 0) - (b.usedAt ?? 0));
     return {
       structured: {
-        invites: live.map((i) => ({
-          invite_id: i.inviteId,
-          admin: i.admin === true,
-          created_by: i.createdBy,
-          created_at: i.createdAt,
-          expires_at: i.expiresAt,
-        })),
+        invites: live.map(inviteView),
+        used_invites: used.map((i) => ({ ...inviteView(i), used_by: i.usedBy, used_at: i.usedAt })),
       },
     };
   }
@@ -688,9 +699,9 @@ export class Native implements NativeTools {
 
     runUpdate(c.state, (edit) => {
       currentAdmin(edit, c);
-      purgeExpiredInvites(edit, c.now);
+      purgeDeadInvites(edit, c.now);
       const invite = edit.invite(inviteId);
-      if (invite === undefined || c.now >= invite.expiresAt) {
+      if (invite === undefined || !inviteLive(invite, c.now)) {
         throw new JackError(404, Code.UNKNOWN_TARGET, "no such invite");
       }
       edit.removeInvite(inviteId);
@@ -711,16 +722,15 @@ export function bootstrapAdmin(
   }
   // Go returns the randomness error unwrapped.
   const drawn = drawInviteCode(randomSource(opts));
-  const inviteId = inviteIdOf(drawn.raw);
   const invite: Mutable<InviteRecord> = {
-    inviteId,
+    inviteId: drawn.inviteId,
     admin: true,
     createdBy: "bootstrap",
     createdAt: now,
     expiresAt: now + ttlSeconds,
   };
   state.update((edit) => {
-    purgeExpiredInvites(edit, now);
+    purgeDeadInvites(edit, now);
     edit.putInvite(invite);
   });
   return drawn.code;

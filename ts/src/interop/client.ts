@@ -17,7 +17,7 @@ import type { SigningFetch } from "../client/transport/transport.js";
 import { randomNonce, signRequest, verifyResponse } from "../client/signing/auth.js";
 import { InMemorySigner } from "../client/signing/signer.js";
 import { Client } from "../client/rpc.js";
-import { TOOL_ADMIN_USER_LIST, TOOL_ADMIN_USER_SET_ADMIN, TOOL_ENROLL, TOOL_WHOAMI } from "../client/tools.js";
+import { TOOL_ADMIN_USER_LIST, TOOL_ADMIN_USER_SET_ADMIN, TOOL_WHOAMI } from "../client/tools.js";
 import { parseJsonRaw } from "../server/verify.js";
 
 function fatal(msg: string): never {
@@ -740,6 +740,13 @@ const SCENARIOS: Readonly<Record<string, (e: Env) => Promise<StepResult>>> = {
     const enr1 = await sdkStep(typedClient(e, e.primaryName).enroll(inv.code, "newbie", signerFor(e, e.primaryName)));
     const bad1 = requireIntermediate(1, false, 0, "", enr1.step);
     if (bad1 !== undefined) return bad1;
+    const list2 = await sdkStep(typedClient(e, "root").adminUsedInviteList());
+    const bad2 = requireIntermediate(2, false, 0, "", list2.step);
+    if (bad2 !== undefined) return bad2;
+    const used = list2.value ?? [];
+    if (used.length !== 1 || used[0]?.inviteId !== inv.inviteId || used[0].usedBy !== signerFor(e, e.primaryName).kid()) {
+      fatal("enroll: the used invite does not name the enrolled key");
+    }
     return typedRawCall(e, signerFor(e, e.primaryName), TOOL_WHOAMI);
   },
   "enroll-used-invite": async (e) => {
@@ -752,11 +759,7 @@ const SCENARIOS: Readonly<Record<string, (e: Env) => Promise<StepResult>>> = {
     const bad1 = requireIntermediate(1, false, 0, "", enr1.step);
     if (bad1 !== undefined) return bad1;
     // Same code, signed by the primary identity (newbie2): single-use invite.
-    return typedRawCall(e, signerFor(e, e.primaryName), TOOL_ENROLL, {
-      code: inv.code,
-      name: "newbie2",
-      public_key: encodeBase64URL(signerFor(e, e.primaryName).publicKey()),
-    });
+    return (await sdkStep(typedClient(e, e.primaryName).enroll(inv.code, "newbie2", signerFor(e, e.primaryName)))).step;
   },
   "bootstrap-admin": async (e) => {
     const code = e.args.get("code");

@@ -5,11 +5,11 @@ import { test } from "node:test";
 import { formatRequestAuth, parseRequestAuth } from "../../../src/core/auth-header.js";
 import { encodeBase64URL, keyId } from "../../../src/core/encoding.js";
 import { Code } from "../../../src/core/errors.js";
-import { requestSigningString } from "../../../src/core/signing.js";
+import { enrollProof, inviteIdOf, requestSigningString } from "../../../src/core/signing.js";
 import { MemoryAuditSink } from "../../../src/server/audit.js";
 import { Native } from "../../../src/server/native.js";
 import { NonceStore } from "../../../src/server/registry/nonce.js";
-import { MemoryState, inviteIdOf } from "../../../src/server/registry/state.js";
+import { MemoryState } from "../../../src/server/registry/state.js";
 import type { RegistryEntry } from "../../../src/server/registry/state.js";
 import { Verifier, classifyBody, TOOL_ENROLL } from "../../../src/server/verify.js";
 import type { NativeCall, NativeResult, NativeTools, VerifyRequest } from "../../../src/server/verify.js";
@@ -174,21 +174,27 @@ export class RecordingNative implements NativeTools {
 export const ALICE = "alice";
 export const ROOT = "root";
 
-/** Fixed raw invite code; the harness stores only its hash, like the real tools. */
-export const ENROLL_CODE_RAW = new Uint8Array(32).fill(7);
+/** Fixed invite code; the harness stores only its invite id, like the real tools. */
+export const ENROLL_CODE = encodeBase64URL(new Uint8Array(32).fill(7));
 
-/** Stores an invite for ENROLL_CODE_RAW and returns the code string a client would send. */
+/** Stores an invite for ENROLL_CODE and returns the code string a client would send. */
 export function seedInvite(h: Harness, expiresAt: number = NOW + 60): string {
   h.state.update((edit) => {
-    edit.putInvite({ inviteId: inviteIdOf(ENROLL_CODE_RAW), createdBy: ROOT, createdAt: NOW - 1, expiresAt });
+    edit.putInvite({ inviteId: inviteIdOf(ENROLL_CODE), createdBy: ROOT, createdAt: NOW - 1, expiresAt });
   });
-  return encodeBase64URL(ENROLL_CODE_RAW);
+  return ENROLL_CODE;
 }
 
-/** A signed jack.enroll request body for key k carrying the given code member (omitted when undefined). */
-export function enrollBody(k: KeyMaterial, code: unknown): Uint8Array {
-  const args: Record<string, unknown> = { public_key: encodeBase64URL(k.pub) };
-  if (code !== undefined) args["code"] = code;
+/** A jack.enroll request body that proves code for key k at ts; members of change replace the arguments (undefined omits one). */
+export function enrollBody(k: KeyMaterial, code: string, change: Record<string, unknown> = {}, ts: number = NOW): Uint8Array {
+  const proof = enrollProof(code, loadRegistry().aud, k.kid, "fresh", ts);
+  const args: Record<string, unknown> = {
+    invite_key: proof.inviteKey,
+    invite_proof: proof.inviteProof,
+    name: "fresh",
+    public_key: encodeBase64URL(k.pub),
+    ...change,
+  };
   return encoder.encode(
     JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: TOOL_ENROLL, arguments: args } }),
   );

@@ -16,12 +16,12 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeBase64URL, keyId } from "../../../src/core/encoding.js";
-import { requestSigningString } from "../../../src/core/signing.js";
+import { enrollProof, inviteIdOf, requestSigningString } from "../../../src/core/signing.js";
 import { formatRequestAuth, parseRequestAuth } from "../../../src/core/auth-header.js";
 import { randomNonce, verifyResponse } from "../../../src/client/signing/auth.js";
 import { Native } from "../../../src/server/native.js";
 import { NonceStore } from "../../../src/server/registry/nonce.js";
-import { MemoryState, inviteIdOf } from "../../../src/server/registry/state.js";
+import { MemoryState } from "../../../src/server/registry/state.js";
 import type { RegistryEntry } from "../../../src/server/registry/state.js";
 import { Verifier } from "../../../src/server/verify.js";
 import type { VerifyRequest } from "../../../src/server/verify.js";
@@ -331,13 +331,14 @@ test("durable admission: enrollment reserves durably before invite consumption a
     const root = freshKey();
     // Admin root key registered first: enrollment needs a live admin creator.
     state.update((edit) => edit.putKey({ kid: root.kid, publicKey: encodeBase64URL(root.pub), name: "root", admin: true }));
-    const raw = new Uint8Array(32).fill(7);
-    const code = encodeBase64URL(raw);
-    state.update((edit) => edit.putInvite({ inviteId: inviteIdOf(raw), createdBy: "root", createdAt: 99, expiresAt: 200 }));
+    const code = encodeBase64URL(new Uint8Array(32).fill(7));
+    state.update((edit) => edit.putInvite({ inviteId: inviteIdOf(code), createdBy: "root", createdAt: 99, expiresAt: 200 }));
     const k = freshKey();
     // Exactly-one-nonce-profile: no volatile store alongside `durable`.
     const verifier = new Verifier({ aud: AUD, state, native: new Native(), now: clock, durable: admission });
-    const args = JSON.stringify({ name: "svc-enrolled", public_key: encodeBase64URL(k.pub), code });
+    const proof = enrollProof(code, AUD, k.kid, "svc-enrolled", 100);
+    const args = JSON.stringify({ invite_key: proof.inviteKey, invite_proof: proof.inviteProof,
+      name: "svc-enrolled", public_key: encodeBase64URL(k.pub) });
     const enrollBody = utf8(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.enroll","arguments":${args}}}`);
     const nonce = encodeBase64URL(randomNonce());
     const msg = requestSigningString("POST", TARGET, AUD, k.kid, 100, nonce, enrollBody);
@@ -350,7 +351,7 @@ test("durable admission: enrollment reserves durably before invite consumption a
       `answered by the native tool (status=${res.httpStatus} code=${res.code} message=${res.message})`);
     // The durable reservation was committed BEFORE the invite was consumed.
     assert.equal(store.state().counts.live, 1, "nonce reserved durably");
-    assert.equal(state.lookupInvite(inviteIdOf(raw)), undefined, "invite consumed after the reservation");
+    assert.equal(state.lookupInvite(inviteIdOf(code))?.usedBy, k.kid, "invite used after the reservation");
     // The verifier is built without any volatile store (exactly-one-nonce-profile), so the
     // old "volatile store untouched" check would be vacuous and is omitted.
     // The adapters finish the admission after the response; the direct verifier call does it here.

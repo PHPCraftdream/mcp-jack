@@ -1,6 +1,6 @@
 /** Typed MCP tool calls of the jack protocol (spec 03; port of Go client/tools.go). */
 import { encodeBase64URL } from "../core/encoding.js";
-import { rotateProofString } from "../core/signing.js";
+import { enrollProof, rotateProofString } from "../core/signing.js";
 import type { Client, JsonValue } from "./rpc.js";
 import type { Signer } from "./signing/signer.js";
 
@@ -62,6 +62,12 @@ export interface InviteListEntry {
   createdBy: string;
   createdAt: number;
   expiresAt: number;
+}
+
+/** One used invite and the key it enrolled (spec 03 section 3.3). The server keeps the record for 604800 seconds. */
+export interface UsedInviteEntry extends InviteListEntry {
+  usedBy: string;
+  usedAt: number;
 }
 
 /** Confirms a revoked invite. */
@@ -128,10 +134,22 @@ function decodeEntryFields(v: { readonly [key: string]: JsonValue }): { kid: str
   };
 }
 
-/** Enroll enrolls a NEW key with an invite code; the WHOLE request is signed by the new key (spec 03 section 3.2). */
-export function enroll(client: Client, code: string, name: string, newSigner: Signer): Promise<EnrollResult> {
-  const args = { code, name, public_key: encodeBase64URL(newSigner.publicKey()) };
-  return client.callWith(TOOL_ENROLL, args, newSigner).then((v) => {
+/**
+ * Enroll enrolls a NEW key with an invite code; the WHOLE request is signed by
+ * the new key (spec 03 section 3.2). The code itself is never sent: the request
+ * carries a proof made with the key derived from it, whose ts must equal the
+ * header ts, so the signing clock is pinned.
+ */
+export async function enroll(client: Client, code: string, name: string, newSigner: Signer): Promise<EnrollResult> {
+  const now = client.clock();
+  const proof = enrollProof(code, client.aud, newSigner.kid(), name, now);
+  const args = {
+    invite_key: proof.inviteKey,
+    invite_proof: proof.inviteProof,
+    name,
+    public_key: encodeBase64URL(newSigner.publicKey()),
+  };
+  return client.callWith(TOOL_ENROLL, args, newSigner, now).then((v) => {
     const rec = requireRecord(v);
     return {
       kid: asString(rec["kid"], "kid"),
@@ -224,25 +242,39 @@ export function adminInviteCreate(client: Client, params: InviteCreateParams): P
   });
 }
 
-/** AdminInviteList lists all invites. */
+/** Decodes one array member of the {"invites":[...],"used_invites":[...]} envelope. */
+function inviteArray(v: JsonValue, field: string): { readonly [key: string]: JsonValue }[] {
+  const items = requireRecord(v)[field];
+  if (!Array.isArray(items)) {
+    throw new Error(`jack client: field ${field} must be an array`);
+  }
+  return items.map(requireRecord);
+}
+
+function decodeInviteEntry(rec: { readonly [key: string]: JsonValue }): InviteListEntry {
+  return {
+    inviteId: asString(rec["invite_id"], "invite_id"),
+    admin: asBool(rec["admin"], "admin"),
+    createdBy: asString(rec["created_by"], "created_by"),
+    createdAt: asInt(rec["created_at"], "created_at"),
+    expiresAt: asInt(rec["expires_at"], "expires_at"),
+  };
+}
+
+/** AdminInviteList lists the live invites. */
 export function adminInviteList(client: Client): Promise<InviteListEntry[]> {
-  return client.callTool(TOOL_ADMIN_INVITE_LIST).then((v) => {
-    const rec = requireRecord(v);
-    const invites = rec["invites"];
-    if (!Array.isArray(invites)) {
-      throw new Error("jack client: field invites must be an array");
-    }
-    return invites.map((item) => {
-      const rec2 = requireRecord(item);
-      return {
-        inviteId: asString(rec2["invite_id"], "invite_id"),
-        admin: asBool(rec2["admin"], "admin"),
-        createdBy: asString(rec2["created_by"], "created_by"),
-        createdAt: asInt(rec2["created_at"], "created_at"),
-        expiresAt: asInt(rec2["expires_at"], "expires_at"),
-      };
-    });
-  });
+  return client.callTool(TOOL_ADMIN_INVITE_LIST).then((v) => inviteArray(v, "invites").map(decodeInviteEntry));
+}
+
+/** AdminUsedInviteList lists the used invites the server still keeps, each with the kid it enrolled. */
+export function adminUsedInviteList(client: Client): Promise<UsedInviteEntry[]> {
+  return client.callTool(TOOL_ADMIN_INVITE_LIST).then((v) =>
+    inviteArray(v, "used_invites").map((rec) => ({
+      ...decodeInviteEntry(rec),
+      usedBy: asString(rec["used_by"], "used_by"),
+      usedAt: asInt(rec["used_at"], "used_at"),
+    })),
+  );
 }
 
 /** AdminInviteRevoke revokes one invite. */

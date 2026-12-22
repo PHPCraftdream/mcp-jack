@@ -100,6 +100,8 @@ export interface AfterInvite {
   readonly createdAt: number;
   readonly expiresAt: number;
   readonly keyTtlSeconds?: number;
+  readonly usedBy?: string;
+  readonly usedAt?: number;
 }
 
 /** AfterState is the full durable state after a sequence step ran. */
@@ -157,6 +159,23 @@ export interface InviteRecord {
   readonly createdAt: number;
   readonly expiresAt: number;
   readonly keyTtlSeconds?: number;
+  readonly usedBy?: string;
+  readonly usedAt?: number;
+}
+
+/** One enrollment proof vector: the invite key derived from a code, the invite id, the signed text and the proof. */
+export interface EnrollCase {
+  readonly id: string;
+  readonly code: string;
+  readonly seedHex: string;
+  readonly inviteKey: string;
+  readonly inviteId: string;
+  readonly aud: string;
+  readonly kid: string;
+  readonly name: string;
+  readonly ts: number;
+  readonly signingStringLines: readonly string[];
+  readonly inviteProof: string;
 }
 
 /** SequenceState is the initial state of an admin sequence case. */
