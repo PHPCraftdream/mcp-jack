@@ -26,6 +26,12 @@ const configLimit = 16384
 // listening is told the bound address; tests replace it.
 var listening = func(net.Addr) {}
 
+// shuttingDown is called once the listener is closed; tests replace it.
+var shuttingDown = func() {}
+
+// shutdownGrace bounds the wait for deliveries in flight after cancellation.
+var shutdownGrace = 5 * time.Second
+
 type subscription struct {
 	ID          string `json:"id"`
 	Secret      string `json:"secret"`
@@ -59,6 +65,9 @@ func (values *stringList) Set(value string) error {
 }
 
 // Run receives until ctx ends. Events go to out; diag gets fixed lines only.
+// After ctx ends it waits at most shutdownGrace for deliveries in flight and
+// returns an error if the output failed or is still blocked. A blocked write to
+// out is then abandoned: it may outlive Run, but never writes the receipt log.
 func Run(ctx context.Context, args []string, out, diag io.Writer) error {
 	return eventsReceive(ctx, args, out, &diagnostics{out: diag})
 }
@@ -300,6 +309,7 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer, diag *diag
 	}
 	listening(listener.Addr())
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, ErrorLog: log.New(serverErrors{diag}, "", 0)}
+	server.RegisterOnShutdown(shuttingDown)
 	serveErr := make(chan error, 1)
 	go func() {
 		if *httpTest {
@@ -310,16 +320,18 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer, diag *diag
 	}()
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-		return nil
+		if server.Shutdown(shutdownCtx) != nil {
+			_ = server.Close()
+		}
+		return sink.stop()
 	case <-sink.failed:
 		_ = server.Close()
 		return errOutput
 	case serveErr := <-serveErr:
 		if errors.Is(serveErr, http.ErrServerClosed) {
-			return nil
+			return sink.stop()
 		}
 		return command.ErrConfig
 	}

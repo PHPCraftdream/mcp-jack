@@ -121,7 +121,7 @@ func eventsConfigForTest(t *testing.T) config {
 type faultyLog struct {
 	*os.File
 	failWrite, failSync, failTruncate bool
-	beforeWrite                       func()
+	beforeWrite, beforeSync           func()
 }
 
 func (l *faultyLog) Truncate(size int64) error {
@@ -145,6 +145,9 @@ func (l *faultyLog) WriteAt(line []byte, offset int64) (int, error) {
 }
 
 func (l *faultyLog) Sync() error {
+	if l.beforeSync != nil {
+		l.beforeSync()
+	}
 	if l.failSync {
 		l.failSync = false
 		return errors.New("sync failed")
@@ -312,7 +315,7 @@ func fillForCompaction(t *testing.T) (*receiptSink, *bytes.Buffer, string) {
 			t.Fatal(err)
 		}
 	}
-	now += webhook.DedupRetention + 1
+	now += diskRetention + 1
 	if err := sink.record(padded("sub_1", "evt_recent", "event")); err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +411,7 @@ func TestReceiptLogThatCannotShrinkRefusesBeforePrinting(t *testing.T) {
 
 func TestUndatedRecordsExpireFromTheLastWrite(t *testing.T) {
 	journal := []byte(`{"subscription_id":"sub_1","webhook_id":"evt_1","kind":"event","message":{}}` + "\n")
-	for now, want := range map[int64]int{sinkStart + webhook.DedupRetention: 0, sinkStart + webhook.DedupRetention + 1: 1} {
+	for now, want := range map[int64]int{sinkStart + diskRetention: 0, sinkStart + diskRetention + 1: 1} {
 		kept, dropped, err := compactReceipts(journal, now, sinkStart)
 		if err != nil || len(dropped) != want {
 			t.Fatalf("now=%d dropped=%v err=%v", now, dropped, err)
@@ -416,5 +419,155 @@ func TestUndatedRecordsExpireFromTheLastWrite(t *testing.T) {
 		if _, err := loadReceipts(kept); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Every line the sink writes must load again, whatever body the SDK accepted.
+func TestEveryWrittenRecordLoadsAgain(t *testing.T) {
+	// The SDK decoder accepts nesting up to 10,000; the record adds one level.
+	deep := strings.Repeat("[", 9999) + strings.Repeat("]", 9999)
+	bodies := map[string]string{
+		"repeated name":         `{"data":{"a":1,"a":2}}`,
+		"repeated escaped name": `{"data":[{"a":1,"\u0061":2}]}`,
+		"lone surrogate names":  `{"data":{"\ud800":1,"\udc00":2}}`,
+		"repeated top name":     `{"data":{},"data":{},"message":1,"message":2}`,
+		"deepest nesting":       `{"data":` + deep + `}`,
+		"invalid UTF-8":         "{\"data\":{\"a\":\"\xff\",\"\xfe\":1,\"\xfd\":2}}",
+		"escaped characters":    "{\"data\":\"<>&\u2028\"}",
+	}
+	for name, body := range bodies {
+		for _, kind := range []string{"event", "gap", "terminated", "verification"} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				if !json.Valid([]byte(body)) {
+					t.Fatal("the body is not one the SDK would accept")
+				}
+				sink, _, _, path := receiptSinkForTest(t)
+				m := webhook.ReceivedMessage{SubscriptionID: "sub_1", WebhookID: "msg_1", Kind: kind, Raw: json.RawMessage(body)}
+				if err := sink.record(m); err != nil {
+					t.Fatal(err)
+				}
+				if loaded := reloadReceipts(t, path); !loaded["msg_1"] {
+					t.Fatalf("receipts = %v", loaded)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				accepted, terminated := restoreReceiverState(data)
+				if len(accepted) != 1 || accepted[0] != "msg_1" || (len(terminated) == 1) != (kind == "terminated") {
+					t.Fatalf("restored accepted=%q terminated=%q", accepted, terminated)
+				}
+				kept, _, err := compactReceipts(data, sinkStart, sinkStart)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if loaded, err := loadReceipts(kept); err != nil || !loaded["msg_1"] {
+					t.Fatalf("compacted: %v, %v", loaded, err)
+				}
+			})
+		}
+	}
+}
+
+func TestRecordThatFillsTheLogLoadsAgain(t *testing.T) {
+	sink, _, _, path := receiptSinkForTest(t)
+	m := webhook.ReceivedMessage{SubscriptionID: "sub_1", WebhookID: "msg_1", Kind: "gap", Raw: json.RawMessage(`""`)}
+	line, err := json.Marshal(receipt{SubscriptionID: m.SubscriptionID, WebhookID: m.WebhookID, Kind: m.Kind, AcceptedAt: sinkStart, Message: m.Raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Raw = json.RawMessage(`"` + strings.Repeat("x", stateLimit-len(line)-1) + `"`)
+	if err := sink.record(m); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != stateLimit {
+		t.Fatalf("log: %v, %v", info, err)
+	}
+	reloadReceipts(t, path)
+}
+
+func TestLoadReceiptsKeepsRecordMembersStrict(t *testing.T) {
+	for _, line := range []string{
+		`{"subscription_id":"s","webhook_id":"a","webhook_id":"b","kind":"event","message":{}}`,
+		`{"subscription_id":"s","webhook_id":"a","kind":"event","Kind":"gap","message":{}}`,
+		`{"subscription_id":"s","webhook_id":"a","kind":"event","message":{},"message":{}}`,
+		`{"subscription_id":"s","webhook_id":"a","kind":"event","message":{},"extra":1}`,
+		`{"subscription_id":"s","webhook_id":"a","kind":"event","message":{}} {}`,
+		`{"subscription_id":"s","webhook_id":"a","kind":"event","message":{]}`,
+		`{"subscription_id":"s","webhook_id":"a","kind":"event"}`,
+		"{\"subscription_id\":\"\xff\",\"webhook_id\":\"a\",\"kind\":\"event\",\"message\":{}}",
+		"",
+	} {
+		if _, err := loadReceipts([]byte(line + "\n")); err == nil {
+			t.Errorf("accepted %q", line)
+		}
+	}
+}
+
+// outputFunc is an output under the test's control.
+type outputFunc func([]byte) (int, error)
+
+func (f outputFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestRetentionCountsFromTheAcceptance(t *testing.T) {
+	sink, log, _, path := receiptSinkForTest(t)
+	now := int64(sinkStart)
+	sink.now = func() time.Time { return time.Unix(now, 0) }
+	sink.out = outputFunc(func(p []byte) (int, error) { now += 3600; return len(p), nil })
+	log.beforeSync = func() { now += syncAllowance }
+	if err := sink.record(receivedForTest("evt_1")); err != nil {
+		t.Fatal(err)
+	}
+	accepted := now
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, dropped, err := compactReceipts(data, accepted+webhook.DedupRetention, sinkStart); err != nil || len(dropped) != 0 {
+		t.Fatalf("dropped within the window: %v, %v", dropped, err)
+	}
+	if _, dropped, err := compactReceipts(data, accepted+diskRetention+1, sinkStart); err != nil || len(dropped) != 1 {
+		t.Fatalf("kept after the window: %v, %v", dropped, err)
+	}
+}
+
+func TestRecordWithATooSlowSyncIsRefused(t *testing.T) {
+	sink, log, _, path := receiptSinkForTest(t)
+	now := int64(sinkStart)
+	sink.now = func() time.Time { return time.Unix(now, 0) }
+	log.beforeSync = func() { now += syncAllowance + 1 }
+	if sink.record(receivedForTest("evt_1")) == nil {
+		t.Fatal("a record older than its acceptance was acknowledged")
+	}
+	if loaded := reloadReceipts(t, path); len(loaded) != 0 {
+		t.Fatalf("receipts = %v", loaded)
+	}
+	log.beforeSync = nil
+	if err := sink.record(receivedForTest("evt_1")); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+func TestStopDoesNotWaitForABlockedOutput(t *testing.T) {
+	sink, _, _, path := receiptSinkForTest(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	sink.out = outputFunc(func(p []byte) (int, error) {
+		close(entered)
+		<-release
+		return len(p), nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- sink.record(receivedForTest("evt_1")) }()
+	<-entered
+	if err := sink.stop(); !errors.Is(err, errOutput) {
+		t.Errorf("stop with a blocked output = %v", err)
+	}
+	sink.close()
+	close(release)
+	if <-done == nil {
+		t.Fatal("a delivery was acknowledged after the stop")
+	}
+	if loaded := reloadReceipts(t, path); len(loaded) != 0 {
+		t.Fatalf("receipts = %v", loaded)
 	}
 }
