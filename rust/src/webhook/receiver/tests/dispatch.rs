@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use crate::webhook::card::{KeySnapshot, KeySource};
 use crate::webhook::receiver::tests::{
     headers, receiver, secret, verification_body, CHALLENGE, EVENT_BODY, NOW, OTHER_WEBHOOK_ID,
     SUBSCRIPTION_ID, WEBHOOK_ID,
@@ -476,6 +477,100 @@ fn retention_starts_when_the_enqueue_succeeds() {
     assert!(deliver_at(&receiver, WEBHOOK_ID, NOW + 1301));
 }
 
+/// A key source that moves the clock by the given milliseconds once per call.
+struct SlowKeys {
+    millis: Arc<AtomicU64>,
+    delay: AtomicU64,
+}
+
+impl KeySource for SlowKeys {
+    fn snapshot(&self, _: i64) -> KeySnapshot {
+        let delay = self.delay.swap(0, Ordering::SeqCst);
+        self.millis.fetch_add(delay, Ordering::SeqCst);
+        KeySnapshot::empty()
+    }
+}
+
+/// Retention counts the key retrieval before the enqueue, for an event and for
+/// a verification envelope (spec 06 R3.16).
+#[test]
+fn retention_counts_the_key_retrieval() {
+    for body in [EVENT_BODY.to_vec(), verification_body()] {
+        let millis = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&millis);
+        // Rounds up to 100 s.
+        let source = Arc::new(SlowKeys {
+            millis: Arc::clone(&millis),
+            delay: AtomicU64::new(99_001),
+        });
+        let receiver = ReceiverBuilder::new()
+            .monotonic_clock(Arc::new(move || {
+                Duration::from_millis(clock.load(Ordering::SeqCst))
+            }))
+            .key_source(Some(source as Arc<dyn KeySource>))
+            .secrets(vec![ReceiverSecret {
+                secret: secret(),
+                subscription_id: Some(SUBSCRIPTION_ID.to_owned()),
+                callback_url: None,
+            }])
+            .routed(vec![SUBSCRIPTION_ID.to_owned()])
+            .try_build()
+            .expect("valid receiver");
+        let outcome = receiver.handle(NOW, &headers(WEBHOOK_ID, &body), &body, |_| Ok(()));
+        assert!(outcome.recorded, "{:?}", outcome.code);
+        assert!(!deliver_at(&receiver, WEBHOOK_ID, NOW + 1300));
+        assert!(deliver_at(&receiver, WEBHOOK_ID, NOW + 1301));
+    }
+}
+
+/// A delivery that waited for a failed enqueue of the same id counts that wait
+/// (spec 06 R3.16).
+#[test]
+fn retention_counts_the_wait_for_an_in_flight_id() {
+    let millis = Arc::new(AtomicU64::new(0));
+    let (read, reads) = mpsc::channel();
+    let clock = Arc::clone(&millis);
+    let receiver = ReceiverBuilder::new()
+        .monotonic_clock(Arc::new(move || {
+            let now = Duration::from_millis(clock.load(Ordering::SeqCst));
+            let _ = read.send(());
+            now
+        }))
+        .secrets(vec![ReceiverSecret {
+            secret: secret(),
+            subscription_id: Some(SUBSCRIPTION_ID.to_owned()),
+            callback_url: None,
+        }])
+        .routed(vec![SUBSCRIPTION_ID.to_owned()])
+        .try_build()
+        .expect("valid receiver");
+    let signed = headers(WEBHOOK_ID, EVENT_BODY);
+    let (entered, in_enqueue) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let (shared, headers) = (&receiver, &signed);
+        let first = scope.spawn(move || {
+            shared.handle(NOW, headers, EVENT_BODY, |_| {
+                entered.send(()).expect("the test waits");
+                released.recv().expect("the test releases");
+                Err(failed_enqueue())
+            })
+        });
+        in_enqueue.recv().expect("the first delivery enqueues");
+        while reads.try_recv().is_ok() {}
+        let second = scope.spawn(|| receiver.handle(NOW, &signed, EVENT_BODY, |_| Ok(())));
+        // The timeout is reached only by a regression.
+        let early = reads.recv_timeout(Duration::from_secs(60));
+        millis.store(99_001, Ordering::SeqCst);
+        release.send(()).expect("the first delivery waits");
+        assert_eq!(first.join().expect("first").status, 503);
+        assert!(second.join().expect("second").recorded);
+        early.expect("the clock is read before waiting for the id");
+    });
+    assert!(!deliver_at(&receiver, WEBHOOK_ID, NOW + 1300));
+    assert!(deliver_at(&receiver, WEBHOOK_ID, NOW + 1301));
+}
+
 /// Only the application can bring a terminated subscription back
 /// (spec 06 R3.17, R8.4).
 #[test]
@@ -502,8 +597,6 @@ fn a_terminated_subscription_returns_only_when_reinstated() {
 /// reach it (spec 06 R3.13, R7.2).
 #[test]
 fn a_forged_delivery_never_asks_the_key_source() {
-    use crate::webhook::card::{KeySnapshot, KeySource};
-
     struct Counting(AtomicUsize);
     impl KeySource for Counting {
         fn snapshot(&self, _: i64) -> KeySnapshot {

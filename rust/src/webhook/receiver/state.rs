@@ -220,7 +220,8 @@ pub struct Receiver {
     /// The `w1` settings, or `None` when the header is ignored
     /// (spec 06 R4.6).
     jack: Option<JackConfig>,
-    /// Measures how long an enqueue ran (spec 06 R3.16).
+    /// Measures the time from the start of `handle` to acceptance
+    /// (spec 06 R3.16).
     clock: MonotonicClock,
     /// The one mutex and condition variable over routing, termination,
     /// secrets, accepted ids and in-flight ids (spec 06 R1.10,
@@ -348,6 +349,8 @@ impl Receiver {
     where
         F: FnOnce(&[Value]) -> EnqueueResult,
     {
+        // R3.16: read before any waiting, for retention.
+        let start = (self.clock)();
         let all = collect_headers(headers);
 
         // Step 1 (R3.1): a required header absent, or present with an empty
@@ -478,8 +481,9 @@ impl Receiver {
                 state.entries[verified.matched].subscription_id = Some(subscription_id.to_owned());
                 state.routed.insert(subscription_id.to_owned());
             }
+            let at = self.accepted_at(now, start);
             self.dispatch
-                .record(&mut state, webhook_id, now, self.dedup_retention);
+                .record(&mut state, webhook_id, at, self.dedup_retention);
             return DeliveryOutcome::ok(ACCEPTED_STATUS, json!({ "challenge": challenge }), true);
         }
         if verified.deferred {
@@ -492,7 +496,6 @@ impl Receiver {
         }
         // R1.10: the durable enqueue runs with no state lock held.
         drop(state);
-        let start = (self.clock)();
         let enqueued = {
             let _release = AbandonOnUnwind {
                 dispatch: &self.dispatch,
@@ -501,7 +504,7 @@ impl Receiver {
             enqueue(std::slice::from_ref(&message))
         };
         // R3.16: retention counts from the successful enqueue.
-        let enqueued_at = enqueued_at(now, (self.clock)().saturating_sub(start));
+        let at = self.accepted_at(now, start);
         let mut state = self.dispatch.lock();
         if enqueued.is_err() {
             // R1.10, R3.17: nothing is recorded, so the sender's retry of the
@@ -516,7 +519,7 @@ impl Receiver {
             state.routed.remove(subscription_id);
         }
         self.dispatch
-            .record(&mut state, webhook_id, enqueued_at, self.dedup_retention);
+            .record(&mut state, webhook_id, at, self.dedup_retention);
         DeliveryOutcome {
             status: ACCEPTED_STATUS,
             body: json!({ "status": "accepted" }),
@@ -581,6 +584,14 @@ impl Receiver {
                 .collect(),
             accepted: state.accepted.keys().cloned().collect(),
         })
+    }
+
+    /// Adds the time spent since `start` to `now`, rounded up to whole seconds
+    /// so retention is never short.
+    fn accepted_at(&self, now: i64, start: Duration) -> i64 {
+        let took = (self.clock)().saturating_sub(start);
+        let seconds = took.as_secs() + u64::from(took.subsec_nanos() > 0);
+        now.saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
     }
 
     /// Releases the reservation of one id and answers its rejection
@@ -761,13 +772,6 @@ impl Receiver {
         }
         Ok(())
     }
-}
-
-/// Adds the enqueue duration to `now`, rounded up to whole seconds so
-/// retention is never short.
-fn enqueued_at(now: i64, took: Duration) -> i64 {
-    let seconds = took.as_secs() + u64::from(took.subsec_nanos() > 0);
-    now.saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
 }
 
 /// Builds the rejection answer of one closed code (spec 06 section 3).

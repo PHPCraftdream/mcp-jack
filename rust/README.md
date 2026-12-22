@@ -55,7 +55,7 @@ let service = layer.layer(tower::service_fn(
 
 ## Webhook configuration builders
 
-Webhook configurations are constructed with builders; `SenderConfig` is internal and receiver config fields are private. A sender requires its transport, resolver, clock and endpoint-verification gate; receiver defaults are retained and checked by `try_build`.
+Webhook configurations are constructed with builders; `SenderConfig` is internal and receiver config fields are private. A sender requires its transport, resolver, clock and endpoint-verification gate; receiver defaults are retained and checked by `try_build`. A receiver `window` under 300 s is local policy, stricter than the profile; `require_webhook_key_check` compares two key sets and does not replace control of the Server Card source.
 
 ```rust,ignore
 use mcp_jack::webhook::http::SenderBuilder;
@@ -503,7 +503,19 @@ rolls back that ACK. The error type, `RotationRefreshError`, tells the two apart
 `Committed { error, result }` carries the committed revision and cursors (the
 response is still refused), `NotConfirmed(error)` means no ACK was confirmed. An
 uncertain CAS returns no ACK, retains the dirty/owner gates, and is not retried
-or automatically recovered. `?` into `JackError` drops the committed outcome.
+or automatically recovered. `?` into `JackError` drops the committed outcome, so
+check `committed()` first:
+
+```rust,ignore
+let result = controller
+    .accept_refresh(response, expected_id, &cursor)
+    .map_err(|error| {
+        if let Some(committed) = error.committed() {
+            record_trust_change(committed); // the application's own bookkeeping
+        }
+        JackError::from(error)
+    })?;
+```
 
 There is no automatic refresh, hidden key discovery, retry, or pagination.
 The caller explicitly requests any next page; the explicit HTTP sender is
