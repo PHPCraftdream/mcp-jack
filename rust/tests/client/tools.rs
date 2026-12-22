@@ -63,10 +63,10 @@ fn new_fixture_client(srv: &Arc<TestServer>, signer: InMemorySigner, nonce_b64u:
         transport,
     )
     .clock(fixed_clock(FIXTURE_NOW))
-    // The admin-list test issues two calls, so the fixture nonce is
-    // queued twice (Go queues it once, which exhausts its queue). The
-    // fake server does no replay detection, so reuse is harmless here.
-    .nonce_source(queued_nonce(&[nonce_b64u, nonce_b64u]))
+    // The admin-list test issues three calls, so the fixture nonce is queued
+    // three times. The fake server does no replay detection, so reuse is
+    // harmless here.
+    .nonce_source(queued_nonce(&[nonce_b64u; 3]))
     .response_window(30)
     .try_build()
     .expect("valid fixture client")

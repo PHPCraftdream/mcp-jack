@@ -167,10 +167,9 @@ test("admin list decodes the wrappers", async () => {
         "}}"),
     );
   };
-  // Two calls are made, so the SAME nonce is queued twice; Go queues one and its
-  // TestAdminListDecodesWrappers therefore fails on the second call.
-  // Built inline instead of via newFixtureClient, whose single-nonce queue would
-  // exhaust on the second call; config otherwise identical.
+  // Three calls are made, so the SAME nonce is queued three times. Built inline
+  // instead of via newFixtureClient, whose single-nonce queue would exhaust on
+  // the second call; config otherwise identical.
   const client = new Client({
     baseUrl: "https://mcp.test/mcp",
     aud: fixtureAud,
