@@ -46,11 +46,17 @@ export interface SignedStreamSession {
   readonly status: number;
   /** The response header pairs the open header was verified against. */
   readonly headers: readonly (readonly [string, string])[];
-  /** The verified message data values, in order; throws the `StreamVerifyError` after the last one on failure (4.4). */
+  /**
+   * The verified message data values, in order; throws the `StreamVerifyError` after the last one on failure (4.4).
+   * Leaving the loop releases this view only: call `cancel()` to close the connection.
+   */
   messages(): AsyncIterableIterator<string>;
   /** The same data values as 6.1 bytes; errors after the bytes that already verified (4.4). */
   sse(): ReadableStream<Uint8Array>;
-  /** Caller cancellation: closes the connection and resolves `done`; idempotent. */
+  /**
+   * Caller cancellation: closes the connection and resolves `done`; idempotent. Aborting `init.signal` does the
+   * same. Both views then yield what already verified and fail with `stream_truncated`.
+   */
   cancel(): Promise<void>;
   /** The final terminal; resolves once and never rejects. */
   readonly done: Promise<StreamVerifyResult>;
@@ -111,6 +117,7 @@ export async function openSignedStream(
       abort,
     });
     keepLink = true;
+    void pump.done.then(unlink); // every terminal drops the caller-signal listener
     const session: SignedStreamSession = {
       sid: pump.sid,
       status,
