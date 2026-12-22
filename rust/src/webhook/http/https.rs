@@ -209,47 +209,50 @@ impl WebhookTransport for HttpsTransport {
         let roots = Arc::clone(&self.roots);
         let max_body_bytes = request.max_body_bytes;
         let port = parts.port;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| refused())?;
-        // R1.6: the ONE absolute deadline of this attempt was stamped at the
-        // caller's entry, so the DNS lookups and the request build are already
-        // charged to it. The budget is sampled here — after the request and
-        // the runtime are built — and the whole attempt, the connect phase and
-        // the response phase are each clamped to what is left.
-        let remaining = request.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(timeout());
-        }
-        let connect_timeout = request.connect_timeout.min(remaining);
-        let response_timeout = request.response_timeout.min(remaining);
-        let attempt = async {
-            match tokio::time::timeout(
-                remaining,
-                run(
-                    http_request,
-                    address,
-                    port,
-                    server_name,
-                    roots,
-                    connect_timeout,
-                    response_timeout,
-                    max_body_bytes,
-                ),
-            )
-            .await
-            {
-                Ok(result) => result,
-                Err(_) => Err(timeout()),
+        let attempt = || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| refused())?;
+            // R1.6: the ONE absolute deadline of this attempt was stamped at the
+            // caller's entry, so the DNS lookups and the request build are already
+            // charged to it. The budget is sampled here — after the request and
+            // the runtime are built — and the whole attempt, the connect phase and
+            // the response phase are each clamped to what is left.
+            let remaining = request.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timeout());
             }
+            let connect_timeout = request.connect_timeout.min(remaining);
+            let response_timeout = request.response_timeout.min(remaining);
+            runtime.block_on(async {
+                match tokio::time::timeout(
+                    remaining,
+                    run(
+                        http_request,
+                        address,
+                        port,
+                        server_name,
+                        roots,
+                        connect_timeout,
+                        response_timeout,
+                        max_body_bytes,
+                    ),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(timeout()),
+                }
+            })
         };
         // The caller may itself run on a Tokio thread (the receiver entry point
-        // refreshing its card), where a nested `block_on` panics.
+        // refreshing its card), where a nested `block_on` and the drop of a
+        // runtime both panic: the runtime lives and dies on this thread.
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .name("mcp-jack-webhook-send".to_owned())
-                .spawn_scoped(scope, || runtime.block_on(attempt))
+                .spawn_scoped(scope, attempt)
                 .map_err(|_| refused())?
                 .join()
                 .unwrap_or_else(|_| Err(refused()))

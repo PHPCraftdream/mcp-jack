@@ -9,12 +9,14 @@ use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::webhook::delivery::LastError;
 use crate::webhook::http::https::{read_response, HttpsTransport};
 use crate::webhook::http::transport::{TransportRequest, TransportResponse, WebhookTransport};
 use crate::webhook::ssrf::delivery::ConnectTarget;
 
 /// The receiver entry point refreshes its card on a Tokio thread, where a
-/// nested `block_on` panics; the transport must answer there as anywhere.
+/// nested `block_on` and the drop of a runtime panic; the transport must answer
+/// there as anywhere, also when the deadline has already passed.
 #[tokio::test]
 async fn the_transport_can_be_called_from_a_tokio_thread() {
     // A port that was just released refuses connections.
@@ -22,7 +24,7 @@ async fn the_transport_can_be_called_from_a_tokio_thread() {
         .and_then(|listener| listener.local_addr())
         .expect("local port")
         .port();
-    let request = TransportRequest {
+    let mut request = TransportRequest {
         url: format!("https://127.0.0.1:{port}/card"),
         method: "GET",
         headers: Vec::new(),
@@ -39,6 +41,9 @@ async fn the_transport_can_be_called_from_a_tokio_thread() {
     };
     let transport = HttpsTransport::new().expect("transport");
     assert!(transport.send(&request).is_err(), "nothing listens there");
+    request.deadline = Instant::now();
+    let spent = transport.send(&request).expect_err("no time is left");
+    assert_eq!(spent.error, LastError::Timeout);
 }
 
 /// The answer of a peer that writes `wire` and then closes or stalls.
