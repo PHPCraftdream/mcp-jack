@@ -146,7 +146,9 @@ func DecodeConfig(path string, dst any) error {
 	if err != nil {
 		return err
 	}
-	if value, err := strictjson.Scan(b); err != nil || !strictjson.ExactNames(value, reflect.TypeOf(dst)) {
+	value, err := strictjson.Scan(b)
+	// encoding/json reads null into a struct without an error.
+	if _, object := value.(map[string]any); err != nil || !object || !strictjson.ExactNames(value, reflect.TypeOf(dst)) {
 		return command.ErrConfig
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
