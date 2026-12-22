@@ -152,7 +152,7 @@ Added after the dated audit. The rows name the tests that are meant to prove eac
 | Each client SDK against each server SDK (§9) | - | - | - | MX |
 | Nonce store commands, `snake_case` output (§7) | GO `local_test.go` | RS `stores.rs` | TS `stores.test.ts` | ID `nonce/*` |
 | Server key commands, status changes nothing (§7) | GO `local_test.go` | RS `stores.rs` | TS `stores.test.ts` | ID `server-key/*` |
-| A store of another SDK is refused (§5) | - | - | - | ID `foreign/*` |
+| A store of another SDK is refused; Rust and TypeScript share the rotation ring (§5) | - | - | - | ID `foreign/*`, `shared/server-key` |
 | Store files are created with mode 0600 on unix | - | `rust/src/private_file_layer/mod.rs` test | TS `stores.test.ts` | - |
 | Gateway: `whoami`/`key-rotate` for every caller, no rotation to a server key | `internal/cli/internal/gateway/policy_test.go` (`TestGatewayRefusesRotationToServerKeys`) | gateway is Go only | gateway is Go only | - |
 

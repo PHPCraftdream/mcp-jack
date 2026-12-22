@@ -94,7 +94,7 @@ The three SDKs and `jack` run the same commands ([spec 07](../spec/07-commands.m
 | No retry | A remote command sends exactly one request: no retry, redirect, proxy, cookie or era probe. After a failure the server may still have applied the change; the operator checks the state. `key-rotate` flushes the new seed before the request so a lost answer does not lose the key. |
 | Unsigned 401 hint | For `enroll` an HTTP 401, signed or not, prints a hint about the invite or key. Whoever can answer the connection can produce it. It is not a verified fact and changes nothing else. |
 | Windows | Permissions, owners and ACLs are neither checked nor set: the operator restricts the directory. Symbolic links and junctions are refused as input files. |
-| Foreign stores | A nonce or rotation store of another SDK is refused. |
+| Foreign stores | A nonce store of another SDK is refused, and so is a rotation ring between Go and Rust or TypeScript. Rust and TypeScript share one ring format. |
 
 ## Modern profile, signed streams and webhooks
 

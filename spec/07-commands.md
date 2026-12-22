@@ -93,7 +93,7 @@ A configuration is one JSON object in UTF-8 without a byte order mark. Member na
 
 **Server key** (`server-key-*`): `version` 1; `store_file`; `endpoint`, an absolute `http` or `https` URL with a host and without user information, fragment, backslash and control characters, at most 2048 bytes, in which every `%` starts an escape of two hex digits and a port is digits; `aud`, 1..1024 bytes; `window` 1..120; `anchor_kid` and `anchor_public_key`, matching; `anchor_reference`, 1..1024 bytes; optional `signers`, an array of `{reference,kid,seed_file}` without a repeated pair of reference and kid, at most 1153 entries. Only `server-key-announce` reads the seed files, and it needs at least one signer.
 
-A store file belongs to the SDK that created it: the three SDKs keep nonces and the rotation ring in different formats, and a command refuses a store of another SDK. The state file, the client configuration and all key files are common to the three.
+A store file belongs to the SDK that created it, with one exception. The three SDKs keep nonces in different formats, and Go keeps the rotation ring in its own format; a command refuses such a store of another SDK. Rust and TypeScript share one rotation ring format, so the `server-key-*` commands of either read and publish in a ring the other created. The state file, the client configuration and all key files are common to the three.
 
 ## 6. Remote commands
 

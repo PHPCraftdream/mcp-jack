@@ -70,17 +70,25 @@ function labelScenarios() {
 
 /** Every argument case. An accepted one names files in a missing directory. */
 function argumentScenarios() {
-  return fixtures.argument_cases.map((c) => ({
-    id: `arguments/${c.id}`,
-    async run(run) {
-      const missing = run.path('absent/file');
-      const args = c.args.map((a) => a.replaceAll('{P}', missing).replaceAll('{S}', sep));
-      const observation = await run.exec(args);
-      // `gateway` is a service of the jack binary, so it gets as far as its config.
-      const service = run.subject.name === 'jack' && c.id === 'service-is-not-a-command';
-      run.expect(observation, refusal(c.accepted || service ? 'config' : 'usage'));
-    },
-  }));
+  return fixtures.argument_cases.flatMap((c) => {
+    const given = (run) => c.args.map((a) => a.replaceAll('{P}', run.path('absent/file')).replaceAll('{S}', sep));
+    const scenario = {
+      id: `arguments/${c.id}`,
+      async run(run) {
+        run.expect(await run.exec(given(run)), refusal(c.accepted ? 'config' : 'usage'));
+      },
+    };
+    if (c.id !== 'service-is-not-a-command') return [scenario];
+    // `gateway` is a service of the jack binary, so there it gets as far as its
+    // config and is not compared with the SDK hosts.
+    return [{ ...scenario, skip: (subject) => subject.name === 'jack' }, {
+      id: `${scenario.id}/jack`,
+      skip: (subject) => subject.name !== 'jack',
+      async run(run) {
+        run.expect(await run.exec(given(run)), refusal('config'));
+      },
+    }];
+  });
 }
 
 // ---- configurations --------------------------------------------------------
@@ -102,7 +110,7 @@ function configScenario(c) {
       if (c.type === 'client') return clientCase(run, c, escaped);
       // A lenient reader of a relative path would find this place.
       const store = run.path('file');
-      const document = c.document.replaceAll('{P}', escaped(store));
+      const document = c.document.replaceAll('{P}', escaped(store)).replaceAll('{S}', escaped(sep));
       const value = parsedDocument(document);
       const text = (v, fallback) => (typeof v === 'string' && v !== '' ? v : fallback);
       const config = run.file('config.json', document);
@@ -123,7 +131,9 @@ async function clientCase(run, c, escaped) {
   const server = await run.server(() => signed(result(spec.answer)));
   client(run, server);
   run.file('file', KEYS.alice.seed);
-  let document = c.document.replaceAll('{P}', escaped(run.path('key')))
+  // Where a reader that normalizes `key/../x` would end up.
+  run.file('x', KEYS.alice.seed);
+  let document = c.document.replaceAll('{P}', escaped(run.path('key'))).replaceAll('{S}', escaped(sep))
     .replaceAll('PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw', KEYS.svc.public_key)
     .replaceAll('OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58', KEYS.svc.kid);
   const endpoint = c.accepted ? /("endpoint"\s*:\s*)"[^"]*"/ : /("endpoint"\s*:\s*)"https:\/\/mcp\.test\/mcp"/;

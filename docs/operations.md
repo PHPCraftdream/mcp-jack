@@ -173,7 +173,7 @@ The `user-*` and `invite-*` commands need an administrator key and a gateway wit
 
 A remote command sends exactly one request and never repeats it. With `era` `auto` it uses the legacy form, so set `modern` for a modern-only server. `enroll` answered with HTTP 401, signed or not, prints a hint that the invite may be invalid, expired or used, or the key unknown. An unsigned 401 is not proof of anything.
 
-The `nonce-*` and `server-key-*` commands are offline: stop the server that uses the store first. A command works only with a store created by the same SDK, because the three SDKs keep nonces and the rotation ring in different formats. The state file, the client config and the key files are common to all three.
+The `nonce-*` and `server-key-*` commands are offline: stop the server that uses the store first. A command works only with a store created by the same SDK, because the three SDKs keep nonces in different formats and Go keeps the rotation ring in its own. The one exception: Rust and TypeScript share the rotation ring format, so `server-key-*` of either works with a ring of the other. The state file, the client config and the key files are common to all three.
 
 ### Files and Windows
 

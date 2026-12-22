@@ -215,6 +215,10 @@ async function status(run, config, { announced = null } = {}) {
   ensure(value.high_water === 0 || near(value.high_water), 'high_water is not a current time');
   value.store_id = '<store id>';
   if (value.high_water) value.high_water = '<time>';
+  // The clock revision also moves whenever a command finds that a second has passed.
+  ensure(Number.isSafeInteger(value.clock_revision) && value.clock_revision >= 1, 'clock_revision is not a count');
+  if (!announced) ensure(value.clock_revision === 1, `clock_revision is ${value.clock_revision} before the clock was used`);
+  value.clock_revision = '<clock revision>';
   if (announced) {
     ensure(value.head_hash === announced, 'head_hash is not the hash of the announced record');
     value.head_hash = '<hash>';
@@ -226,6 +230,21 @@ async function status(run, config, { announced = null } = {}) {
   ensure(value.head_ordinal === (announced ? 1 : 0), `head_ordinal is ${value.head_ordinal}`);
   ensure(value.publication_present === Boolean(announced), 'publication_present is wrong');
   ensure(Number.isSafeInteger(value.owner_generation) && Number.isSafeInteger(value.state_revision), 'revisions are not integers');
+}
+
+/** Status, the first publication and status again. */
+async function announceRing(run, config) {
+  await status(run, config);
+  const observation = await run.exec(announceArgs(config));
+  const value = parseLine(observation, ['ordinal', 'hash', 'published_at', 'activates_at', 'state_revision', 'record']);
+  checkPublication(value);
+  const { hash } = value;
+  Object.assign(value, { hash: '<hash>', published_at: '<time>', activates_at: '<time+172800>', record: '<record>' });
+  observation.stdout = `${JSON.stringify(value)}\n`;
+  collapseStore(observation, 'ring', 'modified');
+  run.expect(observation, { stdout: observation.stdout, files: { '<store>': '<store>' } });
+  ensure(value.ordinal === 1, `ordinal is ${value.ordinal}`);
+  await status(run, config, { announced: hash });
 }
 
 /** Verifies the published record (candidate/server-key-rotation.md section 2). */
@@ -252,17 +271,7 @@ function serverKeyScenarios() {
     async run(run) {
       const config = serverKeyConfig(run);
       await initRing(run, config);
-      await status(run, config);
-      const observation = await run.exec(announceArgs(config));
-      const value = parseLine(observation, ['ordinal', 'hash', 'published_at', 'activates_at', 'state_revision', 'record']);
-      checkPublication(value);
-      const { hash } = value;
-      Object.assign(value, { hash: '<hash>', published_at: '<time>', activates_at: '<time+172800>', record: '<record>' });
-      observation.stdout = `${JSON.stringify(value)}\n`;
-      collapseStore(observation, 'ring', 'modified');
-      run.expect(observation, { stdout: observation.stdout, files: { '<store>': '<store>' } });
-      ensure(value.ordinal === 1, `ordinal is ${value.ordinal}`);
-      await status(run, config, { announced: hash });
+      await announceRing(run, config);
       await step(run, initArgs(config), refusal('config'));
     },
   };
@@ -311,14 +320,12 @@ function foreignScenarios() {
   const scenarios = [];
   // `turn` picks one of the two other SDKs, so that every pair is covered.
   for (const turn of [0, 1]) {
-    const maker = (run) => {
-      const others = Object.keys(makers).filter((sdk) => sdk !== SDK_OF[run.subject.name]);
-      return run.subjects.find((s) => s.name === makers[others[turn]]);
-    };
-    const skip = (subject, all) => {
-      const others = Object.keys(makers).filter((sdk) => sdk !== SDK_OF[subject.name]);
-      return !all.some((s) => s.name === makers[others[turn]]);
-    };
+    const other = (subject) => makers[Object.keys(makers).filter((sdk) => sdk !== SDK_OF[subject.name])[turn]];
+    const maker = (run) => run.subjects.find((s) => s.name === other(run.subject));
+    const skip = (subject, all) => !all.some((s) => s.name === other(subject));
+    // Rust and TypeScript share the ring format (spec 07 section 5): that pair is
+    // `shared/server-key`.
+    const sharedRing = (subject) => SDK_OF[subject.name] !== 'go' && other(subject) !== 'go';
     scenarios.push({
       id: `foreign/nonce/${turn}`,
       skip,
@@ -329,7 +336,7 @@ function foreignScenarios() {
       },
     }, {
       id: `foreign/server-key/${turn}`,
-      skip,
+      skip: (subject, all) => skip(subject, all) || sharedRing(subject),
       async run(run) {
         const config = serverKeyConfig(run);
         await initRing(run, config, maker(run).argv);
@@ -338,6 +345,16 @@ function foreignScenarios() {
       },
     });
   }
+  const partner = { rust: 'ts', ts: 'rust' };
+  scenarios.push({
+    id: 'shared/server-key',
+    skip: (subject, all) => !all.some((s) => s.name === partner[subject.name]),
+    async run(run) {
+      const config = serverKeyConfig(run);
+      await initRing(run, config, run.subjects.find((s) => s.name === partner[run.subject.name]).argv);
+      await announceRing(run, config);
+    },
+  });
   return scenarios;
 }
 

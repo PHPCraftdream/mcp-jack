@@ -38,7 +38,7 @@ The same command set runs in Go, Rust and TypeScript ([spec 07](../spec/07-comma
 | Platforms | Linux, macOS, Windows. `gateway`, `bridge` and `events receive` do not run on Windows |
 | Era | Client config `era`: `legacy` (default), `modern`, `auto`. Commands do not probe: `auto` uses the legacy form |
 | Shared files | State file, client config and key files are common to the three SDKs |
-| Store files | Nonce and rotation stores belong to the SDK that created them |
+| Store files | Nonce stores and the Go rotation ring belong to the SDK that created them; Rust and TypeScript share one rotation ring format |
 | Server | `whoami` and `key-rotate` need a server that serves `jack.whoami` and `jack.key.rotate`; the Go gateway does for every registered caller |
 
 ## 2026-07-28 changes and Jack handling
