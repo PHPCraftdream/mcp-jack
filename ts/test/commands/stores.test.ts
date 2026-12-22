@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bodyHash, encodeBase64URL } from "../../src/core/encoding.js";
 import { RotationServerStore } from "../../src/rotation/server/store.js";
 import type { RotationServerStoreOptions } from "../../src/rotation/server/store-format.js";
 import { DurableNonceStore } from "../../src/server/durable/store.js";
+import { STORE_PLATFORM } from "../../src/internal/platform.js";
 import { ClientUserKey } from "../../src/user-key/key.js";
 import { privateDirectory, privateFile, refused, run, succeed } from "./support.js";
 
@@ -117,4 +118,33 @@ test("rotation store inspection: exclusive, no clock, no change, reads dirty and
   const fenced = readFileSync(store);
   assert.equal(RotationServerStore.inspect(store, options).fenced, true);
   assert.deepEqual(readFileSync(store), fenced);
+});
+
+test("store files, owner markers and replacements are created with mode 0600", { skip: process.platform === "win32" }, (context) => {
+  const { dir, store, options } = serverKeys(context);
+  const previous = process.umask(0o022);
+  context.after(() => process.umask(previous));
+  const mode = (path: string): number => statSync(path).mode & 0o777;
+
+  RotationServerStore.initializeUnused(store, { ...options, now: () => 1000 });
+  assert.equal(mode(store), 0o600);
+  const ring = RotationServerStore.open(store, { ...options, now: () => 1000 });
+  // The open rewrote the file through a temporary one.
+  assert.deepEqual([mode(store), mode(`${store}.owner`)], [0o600, 0o600]);
+  ring.close();
+
+  const nonces = join(dir, "nonces");
+  const profile = { deploymentId: "d", window: 30 };
+  DurableNonceStore.initializeUnused(nonces, profile);
+  assert.equal(mode(nonces), 0o600);
+  const owner = DurableNonceStore.open(nonces, profile);
+  assert.deepEqual([mode(nonces), mode(`${nonces}.owner`)], [0o600, 0o600]);
+  owner.close();
+
+  if (STORE_PLATFORM !== "portable") return;
+  // A store an earlier release left with the umask mode still opens.
+  chmodSync(nonces, 0o644);
+  chmodSync(store, 0o644);
+  assert.equal(RotationServerStore.inspect(store, options).dirty, false);
+  DurableNonceStore.open(nonces, profile).close();
 });

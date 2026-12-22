@@ -111,7 +111,7 @@ export class RotationFileOwner {
     const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
       (STORE_PLATFORM === "linux" ? constants.O_NOFOLLOW : 0);
     const fd = STORE_PLATFORM === "linux" ? openSync(path + ".owner", flags, 0o600)
-      : STORE_PLATFORM === "portable" ? openSync(path + ".owner", "wx") : openSync(path + ".owner", flags);
+      : STORE_PLATFORM === "portable" ? openSync(path + ".owner", "wx", 0o600) : openSync(path + ".owner", flags);
     try { writeOwned(fd, marker); } finally { closeSync(fd); }
     syncStoreDirectory(path);
     return new RotationFileOwner(path, marker);
@@ -134,7 +134,7 @@ export class RotationFileOwner {
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
         (STORE_PLATFORM === "linux" ? constants.O_NOFOLLOW : 0);
       const fd = STORE_PLATFORM === "linux" ? openSync(path, flags, 0o600)
-        : STORE_PLATFORM === "portable" ? openSync(path, "wx") : openSync(path, flags);
+        : STORE_PLATFORM === "portable" ? openSync(path, "wx", 0o600) : openSync(path, flags);
       created = true;
       try { writeOwned(fd, bytes); } finally { closeSync(fd); }
       syncStoreDirectory(path);
@@ -192,7 +192,7 @@ export class RotationFileOwner {
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
         (STORE_PLATFORM === "linux" ? constants.O_NOFOLLOW : 0);
       const fd = STORE_PLATFORM === "linux" ? openSync(temporary, flags, 0o600)
-        : STORE_PLATFORM === "portable" ? openSync(temporary, "wx") : openSync(temporary, flags);
+        : STORE_PLATFORM === "portable" ? openSync(temporary, "wx", 0o600) : openSync(temporary, flags);
       try { writeOwned(fd, next); } finally { closeSync(fd); }
       if (STORE_PLATFORM !== "linux") refuseStoreSymlink(this.path);
       this.ensure();
