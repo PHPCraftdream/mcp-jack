@@ -47,6 +47,29 @@ test("private file owner: exclusive unused create, exact CAS, owned reads, clean
   reopened.close();
 });
 
+test("private file owner: CAS compares exact view bytes and keeps no caller buffer", (context) => {
+  const root = directory();
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "state");
+  RotationFileOwner.initializeUnused(path, Buffer.from("first"));
+  const owner = RotationFileOwner.open(path);
+  context.after(() => { try { owner.close(); } catch { /* Test-owned cleanup only. */ } });
+  // Views at an offset, not Buffers: only the viewed bytes count.
+  const view = (text: string): Uint8Array => new Uint8Array(Buffer.from(`<${text}>`)).subarray(1, 1 + text.length);
+  for (const wrong of ["firsu", "firs", "first!"]) {
+    assert.throws(() => owner.replace(view(wrong), view("never")), code("rotation_state_changed"));
+  }
+  const expected = view("first");
+  const desired = view("second");
+  owner.replace(expected, desired);
+  assert.deepEqual([expected, desired], [view("first"), view("second")], "inputs are not modified");
+  desired.fill(0);
+  assert.equal(readFileSync(path, "utf8"), "second");
+  owner.replace(view("second"), view("third"));
+  assert.equal(readFileSync(path, "utf8"), "third");
+  owner.close();
+});
+
 test("private file owner: fenced/abandoned marker never auto-breaks across processes", (context) => {
   const root = directory();
   context.after(() => rmSync(root, { recursive: true, force: true }));

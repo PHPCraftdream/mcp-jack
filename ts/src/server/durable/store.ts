@@ -20,9 +20,9 @@ import { bodyHash, decodeBase64URLFixed } from "../../core/encoding.js";
 import { JackError } from "../../core/errors.js";
 import { RotationError } from "../../rotation/wire/record.js";
 import {
-  DURABLE_MAX_COMBINED, DURABLE_MAX_PURGE, DURABLE_MAX_TIMESTAMP, DURABLE_MAX_TOMBSTONES, DURABLE_FORMAT_VERSION,
+  DURABLE_MAX_COMBINED, DURABLE_MAX_TIMESTAMP, DURABLE_MAX_TOMBSTONES, DURABLE_FORMAT_VERSION,
   decodeDocument, durableAdmissionError, durableUnavailable, encodeDocument, findSorted, insertSorted, intentIdOf,
-  pairKeyOf, removeSorted, sortKeyOf, validateReceipt,
+  pairKeyOf, purgeExpired, removeSorted, sortKeyOf, validateReceipt,
 } from "./format.js";
 import type { DurableDocument, DurableMetadata, DurableReceipt, DurableRecordKind } from "./format.js";
 import type { DurableStoreInternalOptions } from "./store-internal.js";
@@ -378,21 +378,9 @@ export class DurableNonceStore {
   private purge(work: WorkingDoc, now: number, key: string): void {
     if (now < work.meta.highWater) throw new Error("durable: purge below high water");
     withMeta(work, { highWater: now });
-    const expired = work.live
-      .filter((row) => row.retainUntil < now)
-      .sort((a, b) => a.retainUntil - b.retainUntil || (sortKeyOf(a) < sortKeyOf(b) ? -1 : 1));
-    const batch: string[] = [];
-    const exact = expired.find((row) => sortKeyOf(row) === key);
-    if (exact !== undefined) batch.push(sortKeyOf(exact));
-    for (const row of expired) {
-      if (batch.length >= DURABLE_MAX_PURGE) break;
-      const rowKey = sortKeyOf(row);
-      if (rowKey !== key && !batch.includes(rowKey)) batch.push(rowKey);
-    }
-    for (const rowKey of batch) {
-      work.live = removeSorted(work.live, rowKey);
-      withMeta(work, { live: work.meta.live - 1 });
-    }
+    const { rows, removed } = purgeExpired(work.live, now, key);
+    work.live = rows;
+    withMeta(work, { live: work.meta.live - removed.length });
   }
 
   /** One raw clock sample plus H/freshness/validate checks (Go checkSample). */

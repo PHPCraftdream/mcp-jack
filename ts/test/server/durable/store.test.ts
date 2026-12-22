@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { createHash, randomBytes } from "node:crypto";
 import { bodyHash, decodeBase64URLFixed, encodeBase64URL } from "../../../src/core/encoding.js";
 import { DurableNonceStore } from "../../../src/server/durable/store.js";
-import { intentIdOf, pairKeyOf } from "../../../src/server/durable/format.js";
+import { encodeDocument, intentIdOf, pairKeyOf } from "../../../src/server/durable/format.js";
 import type { DurableStoreOptions as RootDurableStoreOptions } from "../../../src/index.js";
 import type { DurableStoreInternalOptions } from "../../../src/server/durable/store-internal.js";
 import type { DurableDocument, DurableMetadata, DurableReceipt } from "../../../src/server/durable/format.js";
@@ -410,6 +410,36 @@ test("durable store: purge removes at most 128 expired rows per transaction", (c
   secondReservation.release();
   store.close();
 });
+
+test("durable store: an expired exact pair beyond the batch cut is purged; a failed intent rolls back",
+  (context) => {
+    const { dir, path } = directory();
+    context.after(() => rmSync(dir, { recursive: true, force: true }));
+    const expired = sortByPair(Array.from({ length: 200 }, (_, index) => {
+      const row = rowFor(`cut-${index}`, index);
+      return { ...row, timestamp: 61, retainUntil: 91, highWater: 61 };
+    }));
+    const last = expired[199] as DurableReceipt;
+    DurableNonceStore.seedDocumentForTest(path, doc(meta({ live: expired.length }), expired, [], []));
+    const store = DurableNonceStore.open(path, options(scriptClock(100, 101, 101, 101)));
+    const reservation = store.reserve(admission(last.kid, last.nonce, 101));
+    // The pair takes one of the 128 slots: rows 0..126 go with it.
+    assert.deepEqual(store.state().live, sortByPair([...expired.slice(127, 199), reservation.receipt]));
+    assert.equal(store.state().meta.highWater, 101);
+    assert.deepEqual(readFileSync(path), Buffer.from(encodeDocument(store.state())));
+    reservation.release();
+    store.close();
+
+    const path2 = join(dir, "nonce-store-abort");
+    DurableNonceStore.seedDocumentForTest(path2, doc(meta({ live: expired.length }), expired, [], []));
+    const aborting = DurableNonceStore.open(path2, options(scriptClock(100, 101, 101, 101), () => "abort"));
+    const before = readFileSync(path2);
+    assert.throws(() => aborting.reserve(admission(last.kid, last.nonce, 101)), unavailable);
+    assert.deepEqual(aborting.state().live, expired);
+    assert.equal(aborting.state().meta.highWater, 100);
+    assert.deepEqual(readFileSync(path2), before);
+    assert.throws(() => aborting.close(), unavailable);
+  });
 
 test("durable store: expiry equality stays live; only retainUntil+1 after an H advance expires",
   (context) => {

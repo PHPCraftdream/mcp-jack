@@ -180,20 +180,21 @@ export class RotationFileOwner {
     catch { return refuse(); }
   }
 
-  /** Exact byte CAS for the serialized owner; crypto/handler code is not called inside. */
+  /**
+   * Exact byte CAS for the serialized owner; crypto/handler code is not called inside.
+   * Fully synchronous, so the caller's buffers are used without copies.
+   */
   replace(expected: Uint8Array, desired: Uint8Array): void {
     this.ensure();
     if (!bounded(expected) || !bounded(desired)) refuse();
-    const before = Buffer.from(expected);
-    const next = Buffer.from(desired);
-    if (!Buffer.from(this.read()).equals(before)) refuse("rotation_state_changed");
+    if (Buffer.compare(this.read(), expected) !== 0) refuse("rotation_state_changed");
     const temporary = join(dirname(this.path), `.${basename(this.path)}.${randomBytes(16).toString("hex")}.tmp`);
     try {
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
         (STORE_PLATFORM === "linux" ? constants.O_NOFOLLOW : 0);
       const fd = STORE_PLATFORM === "linux" ? openSync(temporary, flags, 0o600)
         : STORE_PLATFORM === "portable" ? openSync(temporary, "wx", 0o600) : openSync(temporary, flags);
-      try { writeOwned(fd, next); } finally { closeSync(fd); }
+      try { writeOwned(fd, desired); } finally { closeSync(fd); }
       if (STORE_PLATFORM !== "linux") refuseStoreSymlink(this.path);
       this.ensure();
       renameSync(temporary, this.path);
