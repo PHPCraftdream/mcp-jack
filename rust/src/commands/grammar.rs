@@ -22,11 +22,63 @@ pub(super) struct Opt {
     pub(super) required: bool,
 }
 
+/// A group of commands a host can offer (spec 07 section 3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Group {
+    /// A program that uses a key.
+    Client,
+    /// A program that administers a server with an administrator key.
+    Admin,
+    /// A program that runs a server.
+    Server,
+}
+
+impl Group {
+    /// Whether the choice `groups` has this group; an empty choice has all.
+    fn chosen(self, groups: &[Group]) -> bool {
+        groups.is_empty() || groups.contains(&self)
+    }
+}
+
+/// What puts a command into a choice: its own group, or those of its roles.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Membership {
+    Group(Group),
+    Roles(&'static [(&'static str, Group)]),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Spec {
     pub(super) name: &'static str,
-    pub(super) roles: &'static [&'static str],
+    pub(super) membership: Membership,
+    /// The options as the help line shows them.
+    pub(super) usage: &'static str,
     pub(super) options: &'static [Opt],
+}
+
+impl Spec {
+    pub(super) fn offered(&self, groups: &[Group]) -> bool {
+        match self.membership {
+            Membership::Group(group) => group.chosen(groups),
+            Membership::Roles(_) => self.roles(groups).next().is_some(),
+        }
+    }
+
+    /// The roles of this command that exist in the choice.
+    pub(super) fn roles<'a>(
+        &self,
+        groups: &'a [Group],
+    ) -> impl Iterator<Item = &'static str> + use<'a> {
+        let roles: &'static [(&'static str, Group)] = match self.membership {
+            Membership::Group(_) => &[],
+            Membership::Roles(roles) => roles,
+        };
+        roles
+            .iter()
+            .filter(|(_, group)| group.chosen(groups))
+            .map(|(role, _)| *role)
+    }
 }
 
 const fn req(name: &'static str, kind: Kind) -> Opt {
@@ -45,10 +97,16 @@ const fn optional(name: &'static str, min: u64, max: u64) -> Opt {
     }
 }
 
-const fn command(name: &'static str, options: &'static [Opt]) -> Spec {
+const fn command(
+    name: &'static str,
+    group: Group,
+    usage: &'static str,
+    options: &'static [Opt],
+) -> Spec {
     Spec {
         name,
-        roles: &[],
+        membership: Membership::Group(group),
+        usage,
         options,
     }
 }
@@ -62,17 +120,41 @@ const INVITE_FILE: Opt = req("invite-file", Kind::Path);
 pub(super) const COMMANDS: [Spec; 20] = [
     Spec {
         name: "keygen",
-        roles: &["server", "user"],
+        membership: Membership::Roles(&[("server", Group::Server), ("user", Group::Client)]),
+        usage: "--secret FILE --public FILE",
         options: &[req("secret", Kind::Path), req("public", Kind::Path)],
     },
-    command("bootstrap", &[req("state", Kind::Path), INVITE_FILE]),
-    command("enroll", &[CONFIG, INVITE_FILE, req("name", Kind::Name)]),
-    command("whoami", &[CONFIG]),
-    command("key-rotate", &[CONFIG, req("new-key-file", Kind::Path)]),
-    command("user-list", &[CONFIG]),
-    command("user-get", &[CONFIG, KID]),
+    command(
+        "bootstrap",
+        Group::Server,
+        "--state FILE --invite-file FILE",
+        &[req("state", Kind::Path), INVITE_FILE],
+    ),
+    command(
+        "enroll",
+        Group::Client,
+        "--config FILE --invite-file FILE --name NAME",
+        &[CONFIG, INVITE_FILE, req("name", Kind::Name)],
+    ),
+    command("whoami", Group::Client, "--config FILE", &[CONFIG]),
+    command(
+        "key-rotate",
+        Group::Client,
+        "--config FILE --new-key-file FILE",
+        &[CONFIG, req("new-key-file", Kind::Path)],
+    ),
+    command("user-list", Group::Admin, "--config FILE", &[CONFIG]),
+    command(
+        "user-get",
+        Group::Admin,
+        "--config FILE --kid KID",
+        &[CONFIG, KID],
+    ),
     command(
         "user-create",
+        Group::Admin,
+        "--config FILE --public FILE --name NAME --admin true|false [--not-before \
+         TIME] [--not-after TIME]",
         &[
             CONFIG,
             req("public", Kind::Path),
@@ -82,10 +164,23 @@ pub(super) const COMMANDS: [Spec; 20] = [
             optional("not-after", 0, MAX_TIME),
         ],
     ),
-    command("user-set-admin", &[CONFIG, KID, ADMIN]),
-    command("user-revoke", &[CONFIG, KID]),
+    command(
+        "user-set-admin",
+        Group::Admin,
+        "--config FILE --kid KID --admin true|false",
+        &[CONFIG, KID, ADMIN],
+    ),
+    command(
+        "user-revoke",
+        Group::Admin,
+        "--config FILE --kid KID",
+        &[CONFIG, KID],
+    ),
     command(
         "invite-create",
+        Group::Admin,
+        "--config FILE --invite-file FILE --admin true|false [--ttl-seconds N] \
+         [--key-ttl-seconds N]",
         &[
             CONFIG,
             INVITE_FILE,
@@ -94,16 +189,26 @@ pub(super) const COMMANDS: [Spec; 20] = [
             optional("key-ttl-seconds", 1, 31_536_000),
         ],
     ),
-    command("invite-list", &[CONFIG]),
-    command("invite-list-used", &[CONFIG]),
-    command("invite-revoke", &[CONFIG, req("invite-id", Kind::Id)]),
+    command("invite-list", Group::Admin, "--config FILE", &[CONFIG]),
+    command("invite-list-used", Group::Admin, "--config FILE", &[CONFIG]),
+    command(
+        "invite-revoke",
+        Group::Admin,
+        "--config FILE --invite-id INVITE_ID",
+        &[CONFIG, req("invite-id", Kind::Id)],
+    ),
     command(
         "nonce-init-unused",
+        Group::Server,
+        "--config FILE --confirm-unused-deployment DEPLOYMENT_ID",
         &[CONFIG, req("confirm-unused-deployment", Kind::Text)],
     ),
-    command("nonce-inspect", &[CONFIG]),
+    command("nonce-inspect", Group::Server, "--config FILE", &[CONFIG]),
     command(
         "nonce-reconcile-terminal",
+        Group::Server,
+        "--config FILE --expected-hash HASH --receipt-file FILE \
+         --confirm-no-redelivery INTENT_ID",
         &[
             CONFIG,
             req("expected-hash", Kind::Id),
@@ -113,15 +218,24 @@ pub(super) const COMMANDS: [Spec; 20] = [
     ),
     command(
         "server-key-init-unused",
+        Group::Server,
+        "--config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
         &[
             CONFIG,
             req("confirm-unused-endpoint", Kind::Text),
             req("confirm-unused-aud", Kind::Text),
         ],
     ),
-    command("server-key-status", &[CONFIG]),
+    command(
+        "server-key-status",
+        Group::Server,
+        "--config FILE",
+        &[CONFIG],
+    ),
     command(
         "server-key-announce",
+        Group::Server,
+        "--config FILE --reference REFERENCE --kid KID",
         &[CONFIG, req("reference", Kind::Text), KID],
     ),
 ];
@@ -135,6 +249,14 @@ pub(super) const NAMES: [&str; COMMANDS.len()] = {
     }
     names
 };
+
+pub(super) fn names_for(groups: &[Group]) -> Vec<&'static str> {
+    COMMANDS
+        .iter()
+        .filter(|spec| spec.offered(groups))
+        .map(|spec| spec.name)
+        .collect()
+}
 
 /// A command line that satisfies the grammar.
 #[derive(Debug)]
@@ -164,16 +286,17 @@ impl<'a> Invocation<'a> {
     }
 }
 
-pub(super) fn parse(args: &[String]) -> Result<Invocation<'_>, Fail> {
+/// Parses a command line; what the choice `groups` lacks does not exist.
+pub(super) fn parse<'a>(args: &'a [String], groups: &[Group]) -> Result<Invocation<'a>, Fail> {
     let (first, mut rest) = args.split_first().ok_or(Fail::Usage)?;
     let spec = COMMANDS
         .iter()
-        .find(|spec| spec.name == first)
+        .find(|spec| spec.name == first && spec.offered(groups))
         .ok_or(Fail::Usage)?;
     let mut role = None;
-    if !spec.roles.is_empty() {
+    if matches!(spec.membership, Membership::Roles(_)) {
         let (word, after) = rest.split_first().ok_or(Fail::Usage)?;
-        role = spec.roles.iter().copied().find(|role| role == word);
+        role = spec.roles(groups).find(|role| role == word);
         if role.is_none() {
             return Err(Fail::Usage);
         }

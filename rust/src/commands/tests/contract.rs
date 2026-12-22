@@ -1,8 +1,33 @@
+use std::path::Path;
+
 use serde_json::Value;
 
+use super::Sandbox;
+
 use crate::commands::documents;
-use crate::commands::grammar::{self, Kind, COMMANDS};
+use crate::commands::grammar::{self, Kind, Membership, COMMANDS};
 use crate::commands::output::{self, Fail};
+use crate::commands::{names_for, run_for, Group};
+
+fn group_name(group: Group) -> &'static str {
+    match group {
+        Group::Client => "client",
+        Group::Admin => "admin",
+        Group::Server => "server",
+    }
+}
+
+/// `None` for a choice that names an unknown group, which `Group` cannot hold.
+fn choice(value: &Value) -> Option<Vec<Group>> {
+    texts(value)
+        .iter()
+        .map(|name| {
+            [Group::Client, Group::Admin, Group::Server]
+                .into_iter()
+                .find(|&group| group_name(group) == name)
+        })
+        .collect()
+}
 
 fn fixture() -> Value {
     let path = concat!(
@@ -38,7 +63,19 @@ fn the_command_table_is_the_fixture_table() {
     assert_eq!(crate::commands::names(), names.as_slice());
     for (spec, command) in COMMANDS.iter().zip(commands) {
         let roles = command.get("role").map(texts).unwrap_or_default();
-        assert_eq!(spec.roles, roles.as_slice(), "{}", spec.name);
+        assert_eq!(spec.roles(&[]).collect::<Vec<_>>(), roles, "{}", spec.name);
+        match spec.membership {
+            Membership::Group(group) => {
+                assert_eq!(command["group"], group_name(group), "{}", spec.name);
+            }
+            Membership::Roles(members) => {
+                let expected = command["role_groups"].as_object().expect("role_groups");
+                assert_eq!(members.len(), expected.len(), "{}", spec.name);
+                for &(role, group) in members {
+                    assert_eq!(expected[role], group_name(group), "{role}");
+                }
+            }
+        }
         let options = command["options"].as_array().expect("options");
         assert_eq!(spec.options.len(), options.len(), "{}", spec.name);
         for (option, expected) in spec.options.iter().zip(options) {
@@ -68,9 +105,69 @@ fn help_is_the_fixture_help() {
         .iter()
         .map(|line| line.replace("{program}", "host jack") + "\n")
         .collect();
-    assert_eq!(output::help("host jack"), expected);
+    assert_eq!(output::help("host jack", &[]), expected);
     // A label that looks like the placeholder is inserted as it is.
-    assert!(output::help("{program}").starts_with("{program} keygen"));
+    assert!(output::help("{program}", &[]).starts_with("{program} keygen"));
+}
+
+#[test]
+fn every_selection_has_its_names_and_help() {
+    let fixture = fixture();
+    let selections = fixture["selections"].as_array().expect("selections");
+    assert_eq!(selections.len(), 7);
+    for selection in selections {
+        let id = selection["groups"].to_string();
+        let groups = choice(&selection["groups"]).expect("known groups");
+        assert_eq!(names_for(&groups), texts(&selection["names"]), "{id}");
+        let expected: String = texts(&selection["help"])
+            .iter()
+            .map(|line| line.replace("{program}", "host jack") + "\n")
+            .collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let help = ["help".to_owned()];
+        let status = run_for(&groups, &help, "host jack", &mut out, &mut err);
+        assert_eq!((status, err.len()), (0, 0), "{id}");
+        assert_eq!(String::from_utf8(out).expect("UTF-8"), expected, "{id}");
+    }
+    assert_eq!(names_for(&[]), crate::commands::names());
+}
+
+#[test]
+fn group_cases() {
+    let fixture = fixture();
+    // No parent directory, so an accepted command stops at its first file
+    // check, and `usage` shows that a refused one did not get that far.
+    let sandbox = Sandbox::new();
+    let path = Path::new(&sandbox.path("missing"))
+        .join("p")
+        .to_str()
+        .expect("UTF-8 path")
+        .to_owned();
+    let cases = fixture["group_cases"].as_array().expect("cases");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let id = case["id"].as_str().expect("id");
+        let accepted = case["accepted"].as_bool().expect("accepted");
+        let Some(groups) = choice(&case["groups"]) else {
+            assert!(!accepted, "{id}");
+            continue;
+        };
+        let args: Vec<String> = texts(&case["args"])
+            .iter()
+            .map(|arg| arg.replace("{P}", &path))
+            .collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = run_for(&groups, &args, "jack", &mut out, &mut err);
+        let help = matches!(args.as_slice(), [only] if only == "help" || only == "--help");
+        let expected: &[u8] = match (accepted, help) {
+            (true, true) => b"",
+            (true, false) => b"jack: invalid configuration or private storage\n",
+            (false, _) => b"jack: invalid command or options; see help\n",
+        };
+        assert_eq!(err, expected, "{id}");
+        assert_eq!(status, u8::from(!expected.is_empty()), "{id}");
+        assert_eq!(out.is_empty(), !(accepted && help), "{id}");
+    }
 }
 
 #[test]
@@ -111,7 +208,7 @@ fn argument_cases() {
         let accepted = case["accepted"].as_bool().expect("accepted");
         let help = matches!(args.as_slice(), [only] if only == "help" || only == "--help");
         if accepted && !help {
-            assert!(grammar::parse(&args).is_ok(), "{id}");
+            assert!(grammar::parse(&args, &[]).is_ok(), "{id}");
             continue;
         }
         let (mut out, mut err) = (Vec::new(), Vec::new());

@@ -134,6 +134,8 @@ let status = mcp_jack::commands::run(&args, "my-tool admin", &mut std::io::stdou
 std::process::ExitCode::from(status)
 ```
 
+To offer only some command groups, call `mcp_jack::commands::run_for(&[Group::Client], &args, ...)` instead; `names_for` lists the names of that choice, and an empty choice means all.
+
 TypeScript (`mcp-jack/commands`):
 
 ```ts

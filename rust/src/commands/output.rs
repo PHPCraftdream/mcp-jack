@@ -5,6 +5,8 @@ use std::io::Write;
 
 use serde_json::Value;
 
+use super::grammar::{self, Group, COMMANDS};
+
 /// Why a command failed. It carries no supplied value, path or SDK error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Fail {
@@ -33,53 +35,86 @@ impl fmt::Display for Fail {
     }
 }
 
-const HELP: [&str; 30] = [
-    "{program} keygen server|user --secret FILE --public FILE",
-    "{program} bootstrap --state FILE --invite-file FILE",
-    "{program} enroll --config FILE --invite-file FILE --name NAME",
-    "{program} whoami --config FILE",
-    "{program} key-rotate --config FILE --new-key-file FILE",
-    "{program} user-list --config FILE",
-    "{program} user-get --config FILE --kid KID",
-    "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
-    "{program} user-set-admin --config FILE --kid KID --admin true|false",
-    "{program} user-revoke --config FILE --kid KID",
-    "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
-    "{program} invite-list --config FILE",
-    "{program} invite-list-used --config FILE",
-    "{program} invite-revoke --config FILE --invite-id INVITE_ID",
-    "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
-    "{program} nonce-inspect --config FILE",
-    "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
-    "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
-    "{program} server-key-status --config FILE",
-    "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
-    "{program} help",
-    "",
-    "Every FILE is an absolute path. TIME is in Unix seconds.",
-    "Commands with --config that reach a server send one signed request and never repeat it.",
-    "After a failed remote command the result is unknown: look at the server's state before you try again.",
-    "invite-create writes the code only to the new private file; after an error the file is kept.",
-    "key-rotate writes the new key before the request and does not change the config.",
-    "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
-    "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
-    "The server that uses a store must be stopped before a nonce or server-key command.",
+/// The closing lines of the help, each with the commands it is about; it is
+/// shown when one of them exists. A line about no command is always shown.
+const NOTES: [(&str, &[&str]); 8] = [
+    ("Every FILE is an absolute path. TIME is in Unix seconds.", &[]),
+    (
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        REMOTE,
+    ),
+    (
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        REMOTE,
+    ),
+    (
+        "invite-create writes the code only to the new private file; after an error the file is kept.",
+        &["invite-create"],
+    ),
+    (
+        "key-rotate writes the new key before the request and does not change the config.",
+        &["key-rotate"],
+    ),
+    (
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        &["nonce-init-unused", "server-key-init-unused"],
+    ),
+    (
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        &["nonce-inspect", "nonce-reconcile-terminal", "server-key-status"],
+    ),
+    (
+        "The server that uses a store must be stopped before a nonce or server-key command.",
+        &[
+            "nonce-init-unused",
+            "nonce-inspect",
+            "nonce-reconcile-terminal",
+            "server-key-init-unused",
+            "server-key-status",
+            "server-key-announce",
+        ],
+    ),
 ];
 
-pub(super) fn help(program: &str) -> String {
-    let mut text = String::new();
-    for line in HELP {
-        // Only the leading label is a placeholder, and the label is not re-scanned.
-        match line.strip_prefix("{program}") {
-            Some(rest) => {
-                text.push_str(program);
-                text.push_str(rest);
-            }
-            None => text.push_str(line),
+/// The commands that reach a server.
+const REMOTE: &[&str] = &[
+    "enroll",
+    "whoami",
+    "key-rotate",
+    "user-list",
+    "user-get",
+    "user-create",
+    "user-set-admin",
+    "user-revoke",
+    "invite-create",
+    "invite-list",
+    "invite-list-used",
+    "invite-revoke",
+];
+
+pub(super) fn help(program: &str, groups: &[Group]) -> String {
+    let mut lines = Vec::new();
+    for spec in COMMANDS.iter().filter(|spec| spec.offered(groups)) {
+        let roles: Vec<&str> = spec.roles(groups).collect();
+        let mut line = format!("{program} {}", spec.name);
+        if !roles.is_empty() {
+            line.push(' ');
+            line.push_str(&roles.join("|"));
         }
-        text.push('\n');
+        line.push(' ');
+        line.push_str(spec.usage);
+        lines.push(line);
     }
-    text
+    lines.push(format!("{program} help"));
+    lines.push(String::new());
+    let names = grammar::names_for(groups);
+    for (note, about) in NOTES {
+        if about.is_empty() || about.iter().any(|name| names.contains(name)) {
+            lines.push(note.to_owned());
+        }
+    }
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 pub(super) fn write(stream: &mut dyn Write, text: &str) -> Result<(), Fail> {
