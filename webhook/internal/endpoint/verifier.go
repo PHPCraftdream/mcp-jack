@@ -85,7 +85,25 @@ type pair struct{ principal, url string }
 type Cache struct {
 	mu      sync.Mutex
 	entries map[pair]time.Time
+	sweepAt int // number of entries that triggers the next sweep
 	now     func() time.Time
+}
+
+// minSweep is the table size below which expired entries are left alone.
+const minSweep = 64
+
+// sweep drops expired entries once the table doubled since the last sweep, so
+// its cost stays constant per insert, and returns the next threshold.
+func sweep[K comparable, V any](entries map[K]V, sweepAt int, expired func(V) bool) int {
+	if len(entries) < max(sweepAt, minSweep) {
+		return sweepAt
+	}
+	for key, value := range entries {
+		if expired(value) {
+			delete(entries, key)
+		}
+	}
+	return 2 * len(entries)
 }
 
 // NewCache creates an empty verification cache.
@@ -119,7 +137,8 @@ func (c *Cache) Put(principal, canonicalURL string, ttl time.Duration) {
 	if principal == "" || canonicalURL == "" {
 		return
 	}
-	expiry := c.currentTime().Add(ttl)
+	now := c.currentTime()
+	expiry := now.Add(ttl)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if ttl <= 0 {
@@ -129,7 +148,15 @@ func (c *Cache) Put(principal, canonicalURL string, ttl time.Duration) {
 	if c.entries == nil {
 		c.entries = make(map[pair]time.Time)
 	}
+	c.sweepAt = sweep(c.entries, c.sweepAt, func(expiry time.Time) bool { return !now.Before(expiry) })
 	c.entries[key] = expiry
+}
+
+// Len returns the number of stored verdicts, expired ones included.
+func (c *Cache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
 }
 
 // GateConfig supplies the verification routes, clock, and nonce source.
@@ -165,13 +192,13 @@ type nonceRecord struct {
 // empty principal or a URL rejected by urlcheck.Check is challenge_failed/pair;
 // Fresh returns false for such a pair. Gate must not be copied after first use.
 type Gate struct {
-	cfg   GateConfig
-	docMu sync.Mutex
-	docs  map[string]cachedDoc
+	cfg         GateConfig
+	docMu       sync.Mutex
+	docs        map[string]cachedDoc
+	docsSweepAt int
 
 	nonceMu     sync.Mutex
-	pending     map[pair]nonceKey
-	nonces      map[nonceKey]nonceRecord // reverse index for pending and retired nonces
+	nonces      map[nonceKey]nonceRecord // issued nonces, until they are forgotten
 	lastPruneAt int64
 }
 
@@ -203,7 +230,7 @@ func NewGate(cfg GateConfig) (*Gate, error) {
 	}
 	return &Gate{
 		cfg: cfg, docs: make(map[string]cachedDoc),
-		pending: make(map[pair]nonceKey), nonces: make(map[nonceKey]nonceRecord),
+		nonces: make(map[nonceKey]nonceRecord),
 	}, nil
 }
 
@@ -262,8 +289,9 @@ func (g *Gate) cacheVerdict(key pair, ttl time.Duration) {
 	g.cfg.Cache.Put(key.principal, key.url, ttl)
 }
 
-// Begin issues 16 random bytes as a 22-character unpadded base64url nonce,
-// replacing any pending nonce for the pair. Its age may not exceed NonceTTL.
+// Begin issues 16 random bytes as a 22-character unpadded base64url nonce. Its
+// age may not exceed NonceTTL. Every attempt has its own nonce (R5.3), so
+// concurrent deliveries to one pair do not cancel each other's challenge.
 // A nonce source failure or collision returns challenge_failed/random.
 func (g *Gate) Begin(principal, canonicalURL string) (string, *Error) {
 	key, _, ok := checkedPair(principal, canonicalURL)
@@ -284,8 +312,6 @@ func (g *Gate) Begin(principal, canonicalURL string) (string, *Error) {
 		return "", challengeFailure("random")
 	}
 	g.nonces[id] = nonceRecord{value: value, pair: key, issuedAt: now}
-	// Replacing the pair index invalidates its previous nonce immediately.
-	g.pending[key] = id
 	return base64.RawURLEncoding.EncodeToString(value[:]), nil
 }
 
@@ -310,11 +336,10 @@ func (g *Gate) Accept(principal, canonicalURL, nonce, echoed string, ttl time.Du
 	now := g.cfg.Now()
 	g.pruneNonces(now)
 	record, found := g.nonces[id]
-	pendingID, pending := g.pending[record.pair]
 	switch {
 	case !found || subtle.ConstantTimeCompare(record.value[:], echo[:]) != 1:
 		return challengeFailure("mismatch")
-	case !record.consumed && (!pending || pendingID != id || (record.pair == key && !matchesSent)):
+	case !record.consumed && record.pair == key && !matchesSent:
 		return challengeFailure("mismatch")
 	case g.nonceExpired(record, now):
 		return challengeFailure("expired")
@@ -325,7 +350,6 @@ func (g *Gate) Accept(principal, canonicalURL, nonce, echoed string, ttl time.Du
 	}
 	record.consumed = true
 	g.nonces[id] = record
-	delete(g.pending, key)
 	g.cacheVerdict(key, ttl)
 	return nil
 }
@@ -353,9 +377,6 @@ func (g *Gate) pruneNonces(now int64) {
 	g.lastPruneAt = now
 	for id, record := range g.nonces {
 		if now >= record.issuedAt && uint64(now)-uint64(record.issuedAt) > 2*uint64(g.cfg.NonceTTL) {
-			if current, ok := g.pending[record.pair]; ok && current == id {
-				delete(g.pending, record.pair)
-			}
 			delete(g.nonces, id)
 		}
 	}
@@ -403,6 +424,7 @@ func (g *Gate) fetchDoc(ctx context.Context, docURL string) ([]string, *Error) {
 	if ttl := cacheControlTTL(res.Header); ttl > 0 {
 		expires := time.Unix(g.cfg.Now(), 0).Add(time.Duration(ttl) * time.Second)
 		g.docMu.Lock()
+		g.docsSweepAt = sweep(g.docs, g.docsSweepAt, func(doc cachedDoc) bool { return !now.Before(doc.expires) })
 		g.docs[docURL] = cachedDoc{receivers: slices.Clone(receivers), expires: expires}
 		g.docMu.Unlock()
 	}

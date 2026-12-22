@@ -163,7 +163,9 @@ export class WebhookSender {
   /**
    * Delivers a verified message, preserving its id and signing again on each retry.
    * An attempt starting after the R1.8 window is abandoned with `timeout`, using the injected clock, never wall time.
-   * Verification is re-checked before every attempt; an expired pair ends the delivery without sending.
+   * An endpoint that could not be asked for its challenge is asked again at the next R1.8 slot, so a short outage
+   * does not lose the message. Verification is re-checked before every attempt; an expired pair ends the delivery
+   * without sending.
    */
   async deliver(target: WebhookDeliveryTarget, message: OutboundMessage): Promise<DeliveryOutcome> {
     const { webhookId, body } = message;
@@ -175,29 +177,45 @@ export class WebhookSender {
     const deliveryTarget = { ...target };
     const checked = checkTargetUrl(deliveryTarget);
     if (!checked.ok) return { ...notSent, lastError: callbackUrlError(checked.code), gate: "refuse" };
-    const expiresAt = this.#expiresAt(deliveryTarget);
+    let expiresAt = this.#expiresAt(deliveryTarget);
     const pair: VerifiedPair = { principal: deliveryTarget.principal, canonicalUrl: checked.canonical };
     const decision = await this.gate(deliveryTarget, message, expiresAt);
     if (decision.action === "send-challenge") return { ...notSent, lastError: null, gate: "send-challenge" };
-    if (decision.action === "refuse" && !(await this.challenge(deliveryTarget, expiresAt)).verified) {
-      return { ...notSent, lastError: "challenge_failed", gate: "send-challenge" };
-    }
+    const unverified = { ...notSent, lastError: "challenge_failed", gate: "send-challenge" } as const;
+    let verification = decision.action === "refuse" ? await this.challenge(deliveryTarget, expiresAt) : null;
+    if (verification?.verified === false && verification.unavailable !== true) return unverified;
 
     const { transport, now } = this.options;
     const { callbackUrl } = deliveryTarget;
     const path = requestPath(checked);
     const wait = this.options.sleep ?? sleep;
     const t0 = now();
+    let sent = 0;
     // senderDecision ends the loop no later than attempt four.
     for (let attempt = 1; ; attempt += 1) {
       const startedAt = attempt === 1 ? t0 : now();
       if (startedAt > t0 + RETRY_WINDOW_SECONDS) {
-        return { webhookId, attempts: attempt - 1, accepted: false, lastError: "timeout", status: null, gate: "deliver" };
+        return { webhookId, attempts: sent, accepted: false, lastError: "timeout", status: null, gate: "deliver" };
+      }
+      if (verification?.verified === false) {
+        if (attempt > 1) {
+          expiresAt = this.#expiresAt(deliveryTarget);
+          verification = await this.challenge(deliveryTarget, expiresAt);
+        }
+        if (!verification.verified) {
+          if (verification.unavailable !== true) return unverified;
+          const responseTime = now();
+          const again = senderDecision({ attempt, t0, responseTime, transport: "challenge_failed" });
+          if (again.action !== "retry") return unverified;
+          await wait((again.nextAt - responseTime) * 1000);
+          continue;
+        }
       }
       // A wait may outlive the verified pair; never send an event to an endpoint that is no longer verified.
       if (!(await this.#stillVerified(pair, expiresAt))) {
-        return { webhookId, attempts: attempt - 1, accepted: false, lastError: "challenge_failed", status: null, gate: "refuse" };
+        return { webhookId, attempts: sent, accepted: false, lastError: "challenge_failed", status: null, gate: "refuse" };
       }
+      sent += 1;
       const timestamp = String(Math.floor(startedAt));
       const headers = this.#headers(deliveryTarget, webhookId, timestamp, body);
       const result = await transport.request(callbackUrl, { method: "POST", path, headers, body });
@@ -213,12 +231,12 @@ export class WebhookSender {
         transport: result.ok ? null : transportError(result.code),
       });
       if (retry.action === "accept") {
-        return { webhookId, attempts: attempt, accepted: true, lastError: null, status, gate: "deliver" };
+        return { webhookId, attempts: sent, accepted: true, lastError: null, status, gate: "deliver" };
       }
       // R1.9: policy refusals are final, even though ordinary connection failures can retry.
       if (retry.action === "final" || (!result.ok &&
           (result.code === "redirect_refused" || result.code === "blocked_address" || result.code === "dns_rebinding"))) {
-        return { webhookId, attempts: attempt, accepted: false, lastError: retry.lastError, status, gate: "deliver" };
+        return { webhookId, attempts: sent, accepted: false, lastError: retry.lastError, status, gate: "deliver" };
       }
       await wait((retry.nextAt - responseTime) * 1000);
     }

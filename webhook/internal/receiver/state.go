@@ -1,6 +1,10 @@
 package receiver
 
-import "slices"
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+)
 
 // SecretState exposes the binding of a configured secret, never its key bytes.
 type SecretState struct {
@@ -20,6 +24,27 @@ func (r *Receiver) Route(ids []string) {
 	for _, id := range ids {
 		r.routed[id] = struct{}{}
 	}
+}
+
+// Reinstate clears the terminated mark of the given IDs and routes them again.
+// A subscription ID is derived from its key (R8.4), so a subscription created
+// again after a terminated envelope has the same ID. Only the application knows
+// that this happened; no delivery clears the mark.
+func (r *Receiver) Reinstate(ids []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range ids {
+		delete(r.terminated, id)
+		r.routed[id] = struct{}{}
+	}
+}
+
+// SetWebhookKeyToolResult replaces the tool result of the R7.6 cross-check, for
+// example after the server rotated its webhook key.
+func (r *Receiver) SetWebhookKeyToolResult(result json.RawMessage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg.WebhookKey.ToolResult = bytes.Clone(result)
 }
 
 // State returns routing, termination, deduplication and secret binding state.

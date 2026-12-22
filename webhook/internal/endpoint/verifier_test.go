@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,7 +181,6 @@ func TestEndpointGateNonces(t *testing.T) {
 	}
 
 	replacement := beginEndpointNonce(t, g, "alice", endpointURL)
-	assertEndpointError(t, g.Accept("alice", endpointURL, alice, alice, 0), "challenge_failed", "mismatch")
 	assertEndpointError(t, g.Accept("alice", endpointURL, alice, replacement, 0), "challenge_failed", "mismatch")
 	_, err := g.Begin("alice", endpointURL) // exhausted reader must leave the pending nonce intact
 	assertEndpointError(t, err, "challenge_failed", "random")
@@ -420,4 +420,33 @@ func TestEndpointGateDocumentTLS(t *testing.T) {
 			t.Fatal("blocked address must be refused after lookup, without dialing or verifying")
 		}
 	})
+}
+
+// Two deliveries to one unverified pair overlap: neither may cancel the
+// challenge of the other (R5.3: a nonce is fresh per attempt).
+func TestEndpointGateConcurrentChallengesOfOnePair(t *testing.T) {
+	g := newEndpointGate(t, endpoint.GateConfig{})
+	first := beginEndpointNonce(t, g, "alice", endpointURL)
+	second := beginEndpointNonce(t, g, "alice", endpointURL)
+	assertEndpointError(t, g.Accept("alice", endpointURL, second, second, 0), "", "")
+	assertEndpointError(t, g.Accept("alice", endpointURL, first, first, 0), "", "")
+	assertEndpointError(t, g.Accept("alice", endpointURL, first, first, 0), "challenge_failed", "reused")
+}
+
+// Expired verdicts must not accumulate: a subscriber can vary its URL.
+func TestCacheSweepsExpiredVerdicts(t *testing.T) {
+	cache := endpoint.NewCache()
+	cache.Put("alice", "https://example.test/kept", 24*time.Hour)
+	for i := range 1000 {
+		if i%32 == 0 {
+			time.Sleep(time.Millisecond) // a coarse clock must see the earlier entries expire
+		}
+		cache.Put("alice", "https://example.test/"+strconv.Itoa(i), time.Nanosecond)
+	}
+	if n := cache.Len(); n > 200 {
+		t.Fatalf("%d entries after 1000 expired verdicts", n)
+	}
+	if !cache.Get("alice", "https://example.test/kept") {
+		t.Fatal("a live verdict was swept")
+	}
 }

@@ -96,8 +96,16 @@ type Receiver struct {
 	routed     map[string]struct{}
 	terminated map[string]struct{}
 	accepted   map[string]int64
+	sweptAt    int64
 	persisted  map[string]struct{}
 }
+
+// maxJackWindow is the longest w1 window of R4.4, in seconds.
+const maxJackWindow = 120
+
+// sweepSeconds is the least time between two sweeps of expired accepted IDs, so
+// the table follows one retention window and not the process lifetime.
+const sweepSeconds = 60
 
 // New initializes a receiver and copies mutable configuration, retaining the
 // live key source. Secrets must supply raw key bytes, not a whsec_ string or a
@@ -115,6 +123,9 @@ func New(cfg Config) (*Receiver, error) {
 	if cfg.Jack != nil {
 		jack := *cfg.Jack
 		jack.Window = defaultIfZero(jack.Window, wire.DefaultJackWindowSeconds)
+		if jack.Window < 1 || jack.Window > maxJackWindow {
+			return nil, errors.New("receiver: the jack window must be 1 to 120 seconds")
+		}
 		jack.CallbackURLs = maps.Clone(jack.CallbackURLs)
 		cfg.Jack = &jack
 	}
@@ -399,6 +410,14 @@ func (r *Receiver) Handle(d Delivery) Result {
 		return reject("enqueue_failed")
 	}
 
+	if differenceExceeds(d.Now, r.sweptAt, sweepSeconds) || differenceExceeds(r.sweptAt, d.Now, sweepSeconds) {
+		r.sweptAt = d.Now
+		for id, at := range r.accepted {
+			if differenceExceeds(d.Now, at, r.cfg.DedupRetention) {
+				delete(r.accepted, id)
+			}
+		}
+	}
 	r.accepted[id] = d.Now
 	if message.Kind == wire.KindVerification {
 		if deferred {

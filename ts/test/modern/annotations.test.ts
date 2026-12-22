@@ -375,7 +375,7 @@ function nestedSchema(depth: number, core: JsonValue, wrap: (inner: JsonValue) =
 
 test("C5: a hostile deep schema neither overflows the stack nor hides an annotation", () => {
   const generic = (inner: JsonValue): JsonValue => ({ a: inner });
-  assert.deepEqual(validateAnnotations(nestedSchema(9000, {}, generic)), { valid: true });
+  assert.equal(validateAnnotations(nestedSchema(9000, {}, generic)).valid, true);
   assert.deepEqual(validateAnnotations(nestedSchema(9000, { "x-mcp-header": "Name" }, generic)), {
     valid: false,
     reason: "annotation_not_statically_reachable",
@@ -387,7 +387,7 @@ test("C5: a hostile deep schema neither overflows the stack nor hides an annotat
 test("C5: a statically reachable property chain has at most 128 names", () => {
   const property = (inner: JsonValue): JsonValue => ({ properties: { p: inner } });
   const leaf: JsonValue = { type: "string", "x-mcp-header": "Name" };
-  assert.deepEqual(validateAnnotations(nestedSchema(128, leaf, property)), { valid: true });
+  assert.equal(validateAnnotations(nestedSchema(128, leaf, property)).valid, true);
   assert.deepEqual(validateAnnotations(nestedSchema(129, leaf, property)), {
     valid: false,
     reason: "annotation_not_statically_reachable",

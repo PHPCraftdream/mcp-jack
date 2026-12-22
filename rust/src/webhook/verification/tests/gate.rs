@@ -544,3 +544,18 @@ fn nonces_past_their_life_are_forgotten() {
     assert_eq!(gate.pending_consumed(&first), None, "past its life");
     assert_eq!(gate.pending_consumed(&second), Some(false));
 }
+
+/// Expired verifications do not accumulate (spec 06 R5.2).
+#[test]
+fn expired_verifications_are_swept_on_insert() {
+    use crate::webhook::verification::cache::VerificationCache;
+
+    let mut cache = VerificationCache::new();
+    cache.record("alice", "https://example.test/forever", 0, None);
+    for index in 0..1_000i64 {
+        let url = format!("https://example.test/{index}");
+        cache.record("alice", &url, index * 1_000, Some(500));
+    }
+    assert!(cache.len() <= 128, "{} entries", cache.len());
+    assert!(cache.is_verified("alice", "https://example.test/forever", i64::MAX));
+}

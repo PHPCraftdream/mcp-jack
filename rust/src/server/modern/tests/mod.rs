@@ -480,11 +480,14 @@ fn every_accepted_body_keeps_its_meta_version() {
         ),
     ] {
         let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{params}}}"#);
+        let parsed: Result<std::collections::HashMap<String, Box<serde_json::value::RawValue>>, _> =
+            serde_json::from_str(&body);
+        assert!(parsed.is_ok(), "{row}: {:?}", parsed.err());
         let stripped = TestRequest::new("POST", &[], &body).classify(Profile::Both);
-        assert_eq!(
-            refused(&stripped).reason,
-            RefusalReason::VersionHeaderMissing,
-            "{row}"
+        assert!(
+            matches!(&stripped, ModernOutcome::Refuse(refusal)
+                if refusal.reason == RefusalReason::VersionHeaderMissing),
+            "{row}: {stripped:?}"
         );
         let headers = [
             ("MCP-Protocol-Version", "2026-07-28"),

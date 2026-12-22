@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { v1Sign } from "../../../src/webhook/crypto/signatures.js";
+import { InMemorySigner } from "../../../src/client/signing/signer.js";
+import { v1Sign, w1Sign } from "../../../src/webhook/crypto/signatures.js";
 import { adaptNodeRequest, createNodeHandler } from "../../../src/webhook/receiver/adapter.js";
 import { WebhookReceiver } from "../../../src/webhook/receiver/core.js";
 import type { EnqueueDelivered, ReceiverRequest, WebhookReceiverConfig } from "../../../src/webhook/receiver/core.js";
@@ -286,4 +287,74 @@ test("the Node adapter rejects an oversized Content-Length without reading the s
   assert.equal(body.error.code, "body_too_large");
   assert.equal(iterated, false);
   assert.equal(calls, 0);
+});
+
+/** An Ed25519 webhook key as the card publishes it, with its signer. */
+function webhookKey(byte: number) {
+  const signer = new InMemorySigner(new Uint8Array(32).fill(byte));
+  const raw = signer.publicKey();
+  const x = Buffer.from(raw).toString("base64url");
+  const record = { kid: signer.kid(), kty: "OKP", crv: "Ed25519", x, publicKey: x, raw } as const;
+  return { record, sign: (message: Uint8Array) => signer.sign(message) };
+}
+
+test("a terminated subscription returns only when the application reinstates it", async () => {
+  const receiver = receiverWith(async () => {});
+  const terminated = { type: "terminated", error: { code: -32024, message: "Forbidden" } };
+  const end = "msg_terminated_7Qk2mZ4rT9xV1bN6pL3sD8wY5cJ0hG2f";
+  assert.equal((await receiver.handle(signedRequest(terminated, end))).status, 200);
+  receiver.route([SUBSCRIPTION_ID]);
+  assert.equal((await receiver.handle(signedRequest(GAP))).code, "subscription_terminated");
+  receiver.reinstate([SUBSCRIPTION_ID]);
+  assert.equal((await receiver.handle(signedRequest(GAP))).status, 200);
+  assert.deepEqual(receiver.snapshot().terminated, []);
+});
+
+test("expired accepted ids are swept", async () => {
+  const receiver = new WebhookReceiver({
+    window: 10_000,
+    dedupRetentionSeconds: 100,
+    secrets: [{ secret: SECRET, subscriptionId: SUBSCRIPTION_ID }],
+    routed: [SUBSCRIPTION_ID],
+    enqueue: async () => {},
+  });
+  const other = "msg_gap_1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1U";
+  assert.equal((await receiver.handle(signedRequest(GAP))).recorded, true);
+  assert.equal((await receiver.handle({ ...signedRequest(GAP), now: NOW + 100 })).recorded, false);
+  assert.equal((await receiver.handle({ ...signedRequest(GAP, other), now: NOW + 101 })).recorded, true);
+  assert.deepEqual(receiver.snapshot().accepted, [other]);
+});
+
+test("a challenge-bound secret verifies the next event, and key rotation reaches a running receiver", async () => {
+  const callbackUrl = "https://hooks.example.test/hooks/alice";
+  const oldKey = webhookKey(1);
+  const newKey = webhookKey(2);
+  const tool = (key: typeof oldKey) => ({ webhook_key: { signing_keys: { keys: [key.record].map(({ kid, kty, crv, x }) => ({ kid, kty, crv, x })) } } });
+  const receiver = new WebhookReceiver({
+    secrets: [{ secret: SECRET, callbackUrl }],
+    keys: [oldKey.record],
+    jack: { aud: "aud", callbackUrls: {} },
+    webhookKeyCheck: "require",
+    webhookKeyToolResult: tool(oldKey),
+    enqueue: async () => {},
+  });
+  const deliver = (key: typeof oldKey, message: Record<string, unknown>, webhookId: string) => {
+    const request = signedRequest(message, webhookId);
+    const header = w1Sign({ kid: key.record.kid, publicKey: key.record.raw, sign: key.sign }, {
+      aud: "aud", subscriptionId: SUBSCRIPTION_ID, webhookId, timestamp: String(NOW), callbackUrl, body: request.body as Uint8Array,
+    });
+    return receiver.handle({ ...request, headers: [...request.headers, ["jack-webhook-auth", header]] });
+  };
+  const verification = await deliver(oldKey, { type: "verification", challenge: NONCE }, "msg_verification_7Qk2mZ4rT9xV1bN6pL3sD8wY5cJ0hG2f");
+  assert.equal(verification.status, 200, String(verification.code));
+  const event = await deliver(oldKey, GAP, WEBHOOK_ID);
+  assert.equal(event.status, 200, String(event.code));
+
+  const next = "msg_gap_1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1U";
+  assert.equal((await deliver(newKey, GAP, next)).code, "unknown_webhook_key");
+  receiver.setKeys([newKey.record]);
+  assert.equal((await deliver(oldKey, GAP, next)).code, "unknown_webhook_key", "a removed key stops verifying");
+  assert.equal((await deliver(newKey, GAP, next)).code, "webhook_key_mismatch");
+  receiver.setWebhookKeyToolResult(tool(newKey));
+  assert.equal((await deliver(newKey, GAP, next)).status, 200);
 });

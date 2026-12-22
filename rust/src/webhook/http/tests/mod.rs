@@ -11,5 +11,7 @@
 
 mod deadline;
 mod entry;
+#[cfg(feature = "client-http")]
+mod https;
 mod rebinding;
 mod verification;

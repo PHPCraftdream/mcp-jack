@@ -62,7 +62,8 @@ impl JackConfigBuilder {
         self.config.aud = value.into();
         self
     }
-    /// Sets the freshness window in seconds.
+    /// Sets the freshness window in seconds, 1 to 120 (spec 06 R4.4); the
+    /// receiver refuses any other value when it is built.
     pub fn window(mut self, value: i64) -> Self {
         self.config.window = value;
         self

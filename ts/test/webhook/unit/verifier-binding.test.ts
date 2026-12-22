@@ -180,3 +180,49 @@ test("a correct challenge echo verifies and caches only the challenged pair", as
     reason: "no_route",
   });
 });
+
+test("overlapping challenges of one pair do not cancel each other", async () => {
+  const waiting: (() => void)[] = [];
+  const nonces = [NONCE, "A".repeat(21) + "Q"];
+  const transport: VerificationTransport = {
+    async request(_url, request) {
+      if (request.method === "GET") return { ok: true, response: response(404) };
+      const { challenge } = JSON.parse(new TextDecoder().decode(request.body)) as { challenge: string };
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return { ok: true, response: response(200, JSON.stringify({ challenge })) };
+    },
+  };
+  const verifier = new EndpointVerifier({ transport, now, nonceSource: () => nonces.shift() ?? NONCE });
+  const both = [1, 2].map(() => verifier.verify(PAIR, NOW + 300, { challenge: () => ({ headers: {} }) }));
+  while (waiting.length < 2) await new Promise((resolve) => setImmediate(resolve));
+  // The later challenge is answered first.
+  waiting[1]?.();
+  assert.equal((await both[1])?.verified, true);
+  waiting[0]?.();
+  assert.equal((await both[0])?.verified, true);
+});
+
+test("a cache hit does not extend the verdict", async () => {
+  let clock = NOW;
+  const cache = new VerificationCache({ now: () => clock });
+  const transport: VerificationTransport = { async request() { return { ok: false, code: "connection_refused" }; } };
+  const verifier = new EndpointVerifier({ transport, cache, now: () => clock });
+  cache.set(PAIR, NOW + 100);
+  clock = NOW + 99;
+  assert.equal((await verifier.verify(PAIR, clock + 300)).route, "cache");
+  clock = NOW + 100;
+  assert.equal((await verifier.verify(PAIR, clock + 300)).verified, false);
+});
+
+test("expired verdicts are swept", () => {
+  let clock = NOW;
+  const cache = new VerificationCache({ now: () => clock });
+  const kept = { principal: "alice", canonicalUrl: "https://hooks.example.test/kept" };
+  cache.set(kept, NOW + 1e9);
+  for (let i = 0; i < 1_000; i += 1) {
+    cache.set({ principal: "alice", canonicalUrl: `https://hooks.example.test/${i}` }, clock + 1);
+    clock += 2;
+  }
+  assert.ok(cache.size <= 128, `${cache.size} entries`);
+  assert.equal(cache.has(kept), true);
+});

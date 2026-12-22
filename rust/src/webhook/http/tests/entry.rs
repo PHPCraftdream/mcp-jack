@@ -220,3 +220,19 @@ async fn an_empty_body_reaches_the_receiver() {
     assert_eq!(code_of(&response), codes::MISSING_WEBHOOK_HEADER);
     assert_eq!(calls.get(), 0);
 }
+
+/// A `401` names its scheme, as in the Go receiver.
+#[tokio::test]
+async fn an_unauthorized_answer_names_its_scheme() {
+    let mut pairs = headers(WEBHOOK_ID, EVENT_BODY);
+    pairs[2].1 = "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned();
+    let response = accept(
+        &receiver(),
+        NOW,
+        request(&pairs, Full::new(Bytes::from_static(EVENT_BODY))),
+        |_messages| Ok(()),
+    )
+    .await;
+    assert_eq!(response.status(), ::http::StatusCode::UNAUTHORIZED);
+    assert_eq!(response.headers()["www-authenticate"], "Webhook-Signature");
+}

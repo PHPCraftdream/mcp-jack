@@ -297,9 +297,15 @@ pub(crate) fn resolve_answers(
     if answers.is_empty() {
         return Err(no_answer());
     }
-    let recheck = resolve_one(resolver, endpoint, deadline)?;
+    let mut recheck = resolve_one(resolver, endpoint, deadline)?;
     if recheck.is_empty() {
         return Err(no_answer());
+    }
+    // Resolvers rotate the order of their answers. The decision compares the
+    // first recheck answer with the address to connect to, so that address
+    // goes first while the host still has it; only its absence is a rebinding.
+    if let Some(index) = recheck.iter().position(|address| *address == answers[0]) {
+        recheck.swap(0, index);
     }
     Ok((answers, recheck))
 }
@@ -436,5 +442,11 @@ pub fn adapt_response(outcome: &DeliveryOutcome) -> ::http::Response<::bytes::By
         ::http::header::CONTENT_TYPE,
         ::http::HeaderValue::from_static("application/json"),
     );
+    if status == ::http::StatusCode::UNAUTHORIZED {
+        response.headers_mut().insert(
+            ::http::header::WWW_AUTHENTICATE,
+            ::http::HeaderValue::from_static("Webhook-Signature"),
+        );
+    }
     response
 }

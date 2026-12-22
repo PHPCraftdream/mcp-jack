@@ -269,3 +269,57 @@ fn a_card_without_a_matching_remote_is_an_error_and_current_is_empty() {
     assert_eq!(empty, KeySnapshot::empty());
     assert_eq!(transport.calls(), 2);
 }
+
+/// A card host that is down does not cost every delivery a fetch, and the pause
+/// ends by itself (spec 06 R7.2).
+#[test]
+fn a_failed_refresh_is_not_repeated_at_once() {
+    let key = card_key("paused key");
+    let transport = ScriptedTransport::failing_from(vec![response(card_body(&[jwk(&key)]))], 0);
+    let source = source(&transport);
+    for now in [NOW, NOW + 1, NOW + 4] {
+        assert_eq!(source.current(now), KeySnapshot::empty());
+    }
+    assert_eq!(transport.calls(), 1);
+    source.current(NOW + 5);
+    assert_eq!(transport.calls(), 2);
+    // A clock that stepped far back does not extend the pause.
+    source.current(NOW - 1_000);
+    assert_eq!(transport.calls(), 3);
+}
+
+/// Concurrent deliveries with a stale card share one fetch.
+#[test]
+fn concurrent_reads_of_a_stale_card_share_one_fetch() {
+    use crate::webhook::card::source::{CardResponse, CardSource, CardTransport};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    struct Slow(CardResponse, AtomicUsize);
+    impl CardTransport for Slow {
+        fn fetch_card(&self, _: &str) -> Result<CardResponse, crate::webhook::WebhookError> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            Ok(self.0.clone())
+        }
+    }
+    let key = card_key("shared key");
+    let transport = Arc::new(Slow(response(card_body(&[jwk(&key)])), AtomicUsize::new(0)));
+    let source = CardSource::new(
+        crate::webhook::card::tests::MCP_URL,
+        Arc::clone(&transport) as Arc<dyn CardTransport>,
+        None,
+        None,
+    )
+    .expect("source");
+    let start = Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                start.wait();
+                assert_eq!(accepted_kids(&source.current(NOW)), vec![key.kid.as_str()]);
+            });
+        }
+    });
+    assert_eq!(transport.1.load(Ordering::SeqCst), 1);
+}

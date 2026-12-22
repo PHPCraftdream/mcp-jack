@@ -35,7 +35,7 @@
 //! instead of panicking.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{json, Value};
 
@@ -45,15 +45,22 @@ use crate::webhook::card::{accept_jwk_set, cross_check_webhook_key_jwks, Webhook
 use crate::webhook::delivery::freshness;
 use crate::webhook::receiver::body::BodyCollector;
 use crate::webhook::receiver::config::{JackConfig, ReceiverConfig};
-use crate::webhook::receiver::dispatch::{Dispatch, ReceiverState, Reservation, SecretEntry};
+use crate::webhook::receiver::dispatch::{
+    AbandonOnUnwind, Dispatch, ReceiverState, Reservation, SecretEntry,
+};
 use crate::webhook::receiver::errors::{rejection, DeliveryOutcome};
+use crate::webhook::receiver::grammar::{
+    content_length_ok, fields_ok, subscription_ok, timestamp_ok, webhook_id_ok,
+};
 use crate::webhook::signatures::{
     asymmetric_verify, check_schemes, decode_signatures, parse_signature_header, v1_verify,
-    SignatureContent,
+    DecodedSignature, SignatureContent,
 };
-use crate::webhook::verification::nonce::nonce_ok;
 use crate::webhook::w1::{self, JackSigningParts};
 use crate::webhook::{codes, MessageKind, WebhookError};
+
+/// The longest Jack `w1` window, in seconds (spec 06 R4.4).
+const MAX_JACK_WINDOW: i64 = 120;
 
 /// The `webhook-id` header name, lowercased (spec 06 R1.1).
 const H_ID: &str = "webhook-id";
@@ -80,23 +87,8 @@ const REQUIRED: [&str; 4] = [H_ID, H_TS, H_SIG, H_SUB];
 /// The decoded length of a configured MCP server public key (spec 06 R4.5).
 const SERVER_KEY_BYTES: usize = 32;
 
-/// The shortest and longest `webhook-id`, in characters (spec 06 R1.4).
-const WEBHOOK_ID_LEN: std::ops::RangeInclusive<usize> = 8..=128;
-
-/// The longest `webhook-timestamp`, in characters (spec 06 R1.5).
-const TIMESTAMP_MAX_CHARS: usize = 12;
-
-/// The number of hex characters of a subscription id (spec 06 R3.5).
-const SUBSCRIPTION_ID_HEX: usize = 16;
-
-/// The prefix of every subscription id (spec 06 R3.5).
-const SUBSCRIPTION_ID_PREFIX: &str = "sub_";
-
 /// The status every accepted delivery answers with (spec 06 R3.18).
 const ACCEPTED_STATUS: u16 = 200;
-
-/// The days of each month in a non-leap year (spec 06 R1.3).
-const MONTH_DAYS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 /// The verdict of the caller's durable enqueue (spec 06 R1.10, R3.17).
 ///
@@ -151,6 +143,10 @@ struct Verified {
     /// The index of the entry whose secret verified the `v1` HMAC
     /// (spec 06 R3.13, R5.6).
     matched: usize,
+    /// The callback url the matched entry was registered with (spec 06 R5.6).
+    callback_url: Option<String>,
+    /// The decoded signature entries, for step 14 (spec 06 R3.12).
+    signatures: Vec<DecodedSignature>,
 }
 
 /// The values steps 7 to 15 read, grouped so the pipeline takes one argument
@@ -169,10 +165,6 @@ struct Context<'a> {
     timestamp: &'a str,
     /// The `X-MCP-Subscription-Id` of steps 5, 7 and 8 (spec 06 R3.5).
     subscription_id: &'a str,
-    /// The accepted card keys of steps 14 and 15 (spec 06 R3.14, R7.3).
-    accepted: &'a [WebhookKeyRecord],
-    /// The raw published JWKs of the R7.6 cross-check (spec 06 R7.6).
-    published: &'a [Value],
 }
 
 /// The framework-neutral receiver of spec 06 section 3 (R3.1-R3.18).
@@ -217,7 +209,7 @@ pub struct Receiver {
     require_webhook_key_check: bool,
     /// The `jack.server.webhook_key` tool result of the R7.6 cross-check
     /// (spec 06 R7.6).
-    webhook_key_tool: Option<Value>,
+    webhook_key_tool: Mutex<Option<Value>>,
     /// The `w1` settings, or `None` when the header is ignored
     /// (spec 06 R4.6).
     jack: Option<JackConfig>,
@@ -242,6 +234,16 @@ impl Receiver {
     pub(crate) fn new(config: ReceiverConfig) -> Result<Self, WebhookError> {
         // R1.2: the shared bounded collector validates the configured limit.
         BodyCollector::new(config.max_body)?;
+        // R4.4: the Jack window is never more than 120 s.
+        if let Some(jack) = &config.jack {
+            if !(1..=MAX_JACK_WINDOW).contains(&jack.window) {
+                return Err(WebhookError::new(
+                    0,
+                    "invalid_config",
+                    "the jack window must be 1 to 120 seconds",
+                ));
+            }
+        }
         let server_kid = config.mcp_server_kid.clone();
         let server_public_key = config.mcp_server_public_key.clone();
         let server_key_id = server_kid
@@ -277,7 +279,7 @@ impl Receiver {
             published,
             key_source: config.key_source,
             require_webhook_key_check: config.require_webhook_key_check,
-            webhook_key_tool: config.webhook_key_tool,
+            webhook_key_tool: Mutex::new(config.webhook_key_tool),
             jack: config.jack,
             dispatch: Dispatch::new(state),
         })
@@ -366,12 +368,29 @@ impl Receiver {
                 return reject(codes::BODY_TOO_LARGE);
             }
         }
-        // R7.1-R7.4: the keys valid at this delivery's clock time. The source
-        // is caller code, so its snapshot is taken with no lock held.
+        let context = Context {
+            now,
+            all: &all,
+            body,
+            webhook_id,
+            timestamp,
+            subscription_id,
+        };
+        // Steps 7 to 13 (R3.7-R3.13): the pipeline reads the one state mutex.
+        let verified = match self
+            .dispatch
+            .with_state(|state| self.verify(state, &context))
+        {
+            Ok(verified) => verified,
+            Err(code) => return reject(code),
+        };
+        // R7.1-R7.4: the keys valid at this delivery's clock time. A source may
+        // fetch the card, so it is asked only for a delivery whose HMAC
+        // verified, and it is caller code, so no lock is held.
         let snapshot = self.key_source.as_ref().map(|source| source.snapshot(now));
         let sourced = snapshot.as_ref().map(|snapshot| {
-            // A source is caller code: its records pass the same R7.3 filter as
-            // the static keys, so the verifying key is the one `x` publishes.
+            // The records of a source pass the same R7.3 filter as the static
+            // keys, so the verifying key is the one `x` publishes.
             accepted_keys(
                 &snapshot.accepted,
                 self.server_key_id.as_deref(),
@@ -386,24 +405,10 @@ impl Receiver {
             }
             _ => (self.keys.as_slice(), self.published.as_slice()),
         };
-        let context = Context {
-            now,
-            all: &all,
-            body,
-            webhook_id,
-            timestamp,
-            subscription_id,
-            accepted,
-            published,
-        };
-        // Steps 7 to 15 (R3.7-R3.15): the pipeline reads the one state mutex.
-        let verified = match self
-            .dispatch
-            .with_state(|state| self.verify(state, &context))
-        {
-            Ok(verified) => verified,
-            Err(code) => return reject(code),
-        };
+        // Steps 14 and 15 (R3.14, R3.15, R7.6).
+        if let Err(code) = self.verify_identity(&context, &verified, accepted, published) {
+            return reject(code);
+        }
         // Step 16 (R3.16, R1.10): an id already answered with a 2xx stays
         // answered while retention holds, and an id another delivery owns is
         // waited for before it is re-checked.
@@ -444,7 +449,8 @@ impl Receiver {
                 state.entries[verified.matched].subscription_id = Some(subscription_id.to_owned());
                 state.routed.insert(subscription_id.to_owned());
             }
-            self.dispatch.record(&mut state, webhook_id, now);
+            self.dispatch
+                .record(&mut state, webhook_id, now, self.dedup_retention);
             return DeliveryOutcome::ok(ACCEPTED_STATUS, json!({ "challenge": challenge }), true);
         }
         if verified.deferred {
@@ -457,7 +463,13 @@ impl Receiver {
         }
         // R1.10: the durable enqueue runs with no state lock held.
         drop(state);
-        let enqueued = enqueue(std::slice::from_ref(&message));
+        let enqueued = {
+            let _release = AbandonOnUnwind {
+                dispatch: &self.dispatch,
+                id: webhook_id,
+            };
+            enqueue(std::slice::from_ref(&message))
+        };
         let mut state = self.dispatch.lock();
         if enqueued.is_err() {
             // R1.10, R3.17: nothing is recorded, so the sender's retry of the
@@ -471,7 +483,8 @@ impl Receiver {
             state.terminated.insert(subscription_id.to_owned());
             state.routed.remove(subscription_id);
         }
-        self.dispatch.record(&mut state, webhook_id, now);
+        self.dispatch
+            .record(&mut state, webhook_id, now, self.dedup_retention);
         DeliveryOutcome {
             status: ACCEPTED_STATUS,
             body: json!({ "status": "accepted" }),
@@ -491,6 +504,29 @@ impl Receiver {
         for id in ids {
             state.routed.insert(id.clone());
         }
+    }
+
+    /// Clears the terminated mark of `ids` and routes them again
+    /// (spec 06 R3.17).
+    ///
+    /// A subscription id is derived from its key (R8.4), so a subscription
+    /// created again after a `terminated` envelope has the same id. Only the
+    /// application knows that this happened; no delivery clears the mark.
+    pub fn reinstate(&self, ids: &[String]) {
+        let mut state = self.dispatch.lock();
+        for id in ids {
+            state.terminated.remove(id);
+            state.routed.insert(id.clone());
+        }
+    }
+
+    /// Replaces the `jack.server.webhook_key` result of the R7.6 cross-check,
+    /// for example after the server rotated its webhook key (spec 06 R7.4).
+    pub fn set_webhook_key_tool(&self, result: Option<Value>) {
+        *self
+            .webhook_key_tool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = result;
     }
 
     /// Returns the observable routing, termination, secret and dedup state
@@ -526,13 +562,11 @@ impl Receiver {
         reject(code)
     }
 
-    /// Runs steps 7 to 15 against the state under the one lock
-    /// (spec 06 R3.7-R3.15).
+    /// Runs steps 7 to 13 against the state under the one lock
+    /// (spec 06 R3.7-R3.13).
     ///
-    /// The function is pure: it reads secrets, routing, termination, the
-    /// configured callback urls and the accepted keys, verifies the `v1`
-    /// HMAC, the freshness window, the optional asymmetric entries, the Jack
-    /// `w1` header and the optional R7.6 cross-check, and returns the entry
+    /// The function is pure: it reads secrets, routing and termination,
+    /// verifies the `v1` HMAC and the freshness window, and returns the entry
     /// that matched or the first failing code. It never calls the enqueue
     /// callback and never takes another lock.
     fn verify(&self, state: &ReceiverState, ctx: &Context<'_>) -> Result<Verified, &'static str> {
@@ -604,13 +638,42 @@ impl Receiver {
         if let Err(error) = freshness(ctx.now, seconds, self.window) {
             return Err(error.code);
         }
+        Ok(Verified {
+            deferred,
+            matched,
+            callback_url: state.entries[matched].callback_url.clone(),
+            signatures: decoded,
+        })
+    }
+
+    /// Runs steps 14 and 15 and the R7.6 cross-check with the card keys of this
+    /// delivery, after its HMAC and freshness verified (spec 06 R3.14, R3.15).
+    fn verify_identity(
+        &self,
+        ctx: &Context<'_>,
+        verified: &Verified,
+        accepted: &[WebhookKeyRecord],
+        published: &[Value],
+    ) -> Result<(), &'static str> {
+        let content = SignatureContent {
+            webhook_id: ctx.webhook_id,
+            timestamp: ctx.timestamp,
+            body: ctx.body,
+        };
         // Step 14 (R3.14): asymmetric verification, only when identity is
         // enforced.
         if self.enforce_server_identity {
-            if ctx.accepted.is_empty() {
+            if accepted.is_empty() {
                 return Err(codes::NO_SERVER_KEYS);
             }
-            if asymmetric_verify(&decoded, ctx.subscription_id, &content, ctx.accepted).is_none() {
+            if asymmetric_verify(
+                &verified.signatures,
+                ctx.subscription_id,
+                &content,
+                accepted,
+            )
+            .is_none()
+            {
                 return Err(codes::BAD_SERVER_SIGNATURE);
             }
         }
@@ -619,15 +682,14 @@ impl Receiver {
             let Some(header_value) = single(ctx.all, H_JACK) else {
                 return Err(codes::MISSING_JACK_AUTH);
             };
-            // R5.6: the pending path signs the verified entry's callback url;
-            // a routed id signs the configured callback url of R4.3.
-            let callback_url = if deferred {
-                state.entries[matched].callback_url.as_deref()
-            } else {
-                jack.callback_urls
-                    .get(ctx.subscription_id)
-                    .map(String::as_str)
-            };
+            // R5.6: the pending path signs the verified entry's callback url.
+            // A routed id signs the configured url of R4.3, or the url its
+            // secret was bound under when none is configured.
+            let configured = jack
+                .callback_urls
+                .get(ctx.subscription_id)
+                .filter(|_| !verified.deferred);
+            let callback_url = configured.or(verified.callback_url.as_ref());
             let parts = JackSigningParts {
                 aud: &jack.aud,
                 subscription_id: ctx.subscription_id,
@@ -637,13 +699,13 @@ impl Receiver {
                 // that binds one, so the empty placeholder only lets the
                 // earlier checks of R4.1-R4.4 run in their spec order; the
                 // entry is refused as bad_jack_signature right after them.
-                callback_url: callback_url.unwrap_or_default(),
+                callback_url: callback_url.map(String::as_str).unwrap_or_default(),
                 body: ctx.body,
             };
             if let Err(error) = w1::verify(
                 Some(header_value),
                 &parts,
-                ctx.accepted,
+                accepted,
                 ctx.now,
                 jack.window,
                 self.server_key_id.as_deref(),
@@ -657,13 +719,15 @@ impl Receiver {
         // R7.6: the optional cross-check of the raw published card JWKs
         // against the native tool result.
         if self.require_webhook_key_check {
-            if let Err(error) =
-                cross_check_webhook_key_jwks(ctx.published, self.webhook_key_tool.as_ref(), true)
-            {
+            let tool = self
+                .webhook_key_tool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Err(error) = cross_check_webhook_key_jwks(published, tool.as_ref(), true) {
                 return Err(error.code);
             }
         }
-        Ok(Verified { deferred, matched })
+        Ok(())
     }
 }
 
@@ -739,208 +803,4 @@ fn accepted_keys(
         mcp_server_public_key,
     )
     .accepted
-}
-
-/// Reports whether `value` matches `^[A-Za-z0-9_-]{8,128}$` (spec 06 R1.4).
-fn webhook_id_ok(value: &str) -> bool {
-    WEBHOOK_ID_LEN.contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
-
-/// Reports whether `value` matches `^(0|[1-9][0-9]{0,11})$` (spec 06 R1.5).
-fn timestamp_ok(value: &str) -> bool {
-    value == "0"
-        || (!value.is_empty()
-            && value.len() <= TIMESTAMP_MAX_CHARS
-            && value.as_bytes()[0] != b'0'
-            && value.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
-/// Reports whether `value` matches `^sub_[0-9a-f]{16}$` (spec 06 R3.5).
-fn subscription_ok(value: &str) -> bool {
-    match value.strip_prefix(SUBSCRIPTION_ID_PREFIX) {
-        Some(rest) => {
-            rest.len() == SUBSCRIPTION_ID_HEX
-                && rest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        }
-        None => false,
-    }
-}
-
-/// Reports whether `value` matches `^[0-9]+$` (spec 06 R3.6).
-fn content_length_ok(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// Validates the field set of one parsed envelope or event occurrence
-/// (spec 06 R1.3, R3.18).
-///
-/// An `EventOccurrence` needs the four required members, a `gap` needs
-/// `cursor` a string or `null`, a `terminated` needs an `error` object with an
-/// integer `code` and a string `message` and an optional object `data`, and a
-/// `verification` needs a challenge matching the nonce rule of R5.3. Members
-/// outside the shape are ignored.
-fn fields_ok(kind: Option<MessageKind>, message: &Value) -> bool {
-    match kind {
-        Some(MessageKind::Verification) => message
-            .get("challenge")
-            .and_then(Value::as_str)
-            .is_some_and(nonce_ok),
-        Some(MessageKind::Gap) => {
-            matches!(message.get("cursor"), Some(Value::String(_) | Value::Null))
-        }
-        Some(MessageKind::Terminated) => terminated_ok(message),
-        Some(MessageKind::Event) | None => event_ok(message),
-    }
-}
-
-/// Validates one `terminated` envelope (spec 06 R1.3).
-fn terminated_ok(message: &Value) -> bool {
-    let Some(error) = message.get("error") else {
-        return false;
-    };
-    if !error.is_object() {
-        return false;
-    }
-    let Some(code) = error.get("code") else {
-        return false;
-    };
-    if !is_integer(code) || error.get("message").and_then(Value::as_str).is_none() {
-        return false;
-    }
-    match error.get("data") {
-        None => true,
-        Some(data) => data.is_object(),
-    }
-}
-
-/// Validates one `EventOccurrence` (spec 06 R1.3).
-fn event_ok(message: &Value) -> bool {
-    if !message.get("data").is_some_and(Value::is_object) {
-        return false;
-    }
-    if let Some(cursor) = message.get("cursor") {
-        if !(cursor.is_string() || cursor.is_null()) {
-            return false;
-        }
-    }
-    let Some(event_id) = message.get("eventId").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(name) = message.get("name").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(timestamp) = message.get("timestamp").and_then(Value::as_str) else {
-        return false;
-    };
-    !event_id.is_empty() && !name.is_empty() && is_iso_timestamp(timestamp)
-}
-
-/// Reports whether `value` is a JSON number with no fractional part, the
-/// `Number.isInteger` check of the `terminated` envelope (spec 06 R1.3).
-fn is_integer(value: &Value) -> bool {
-    match value {
-        Value::Number(number) => {
-            number.as_i64().is_some()
-                || number.as_u64().is_some()
-                || number.as_f64().is_some_and(|float| float.fract() == 0.0)
-        }
-        _ => false,
-    }
-}
-
-/// Reports whether `value` is the RFC 3339 profile of an occurrence timestamp
-/// (spec 06 R1.3).
-///
-/// The form is `YYYY-MM-DDThh:mm:ss` with an optional fractional part and a
-/// mandatory `Z`, `+hh:mm` or `-hh:mm` zone; calendar and clock ranges are
-/// checked by arithmetic, including leap days, so `not-a-date`,
-/// `2026-02-30T00:00:00Z`, `2026-01-01` and `2026-01-01T00:00:00` are all
-/// invalid.
-fn is_iso_timestamp(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() < 20 {
-        return false;
-    }
-    if !digits(&bytes[0..4])
-        || bytes[4] != b'-'
-        || !digits(&bytes[5..7])
-        || bytes[7] != b'-'
-        || !digits(&bytes[8..10])
-        || bytes[10] != b'T'
-        || !digits(&bytes[11..13])
-        || bytes[13] != b':'
-        || !digits(&bytes[14..16])
-        || bytes[16] != b':'
-        || !digits(&bytes[17..19])
-    {
-        return false;
-    }
-    let mut index = 19;
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        let start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        if index == start {
-            return false;
-        }
-    }
-    let zone = &bytes[index..];
-    let zone_ok = match zone.len() {
-        1 => zone[0] == b'Z',
-        6 => {
-            (zone[0] == b'+' || zone[0] == b'-')
-                && zone[3] == b':'
-                && digits(&zone[1..3])
-                && digits(&zone[4..6])
-                && two(&zone[1..3]) <= 23
-                && two(&zone[4..6]) <= 59
-        }
-        _ => false,
-    };
-    if !zone_ok {
-        return false;
-    }
-    let year = four(&bytes[0..4]);
-    let month = two(&bytes[5..7]);
-    let day = two(&bytes[8..10]);
-    let hour = two(&bytes[11..13]);
-    let minute = two(&bytes[14..16]);
-    let second = two(&bytes[17..19]);
-    if !(1..=12).contains(&month) {
-        return false;
-    }
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let month_days = if month == 2 && leap {
-        29
-    } else {
-        MONTH_DAYS[(month - 1) as usize]
-    };
-    if !(1..=month_days).contains(&day) {
-        return false;
-    }
-    hour <= 23 && minute <= 59 && second <= 59
-}
-
-/// Reports whether every byte is an ASCII decimal digit (spec 06 R1.3).
-fn digits(bytes: &[u8]) -> bool {
-    bytes.iter().all(u8::is_ascii_digit)
-}
-
-/// Reads two decimal digits (spec 06 R1.3).
-fn two(bytes: &[u8]) -> u32 {
-    u32::from(bytes[0] - b'0') * 10 + u32::from(bytes[1] - b'0')
-}
-
-/// Reads four decimal digits (spec 06 R1.3).
-fn four(bytes: &[u8]) -> u32 {
-    bytes
-        .iter()
-        .fold(0u32, |value, byte| value * 10 + u32::from(byte - b'0'))
 }

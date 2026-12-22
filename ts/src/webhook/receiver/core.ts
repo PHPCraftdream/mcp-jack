@@ -218,6 +218,9 @@ function acceptedKeys(
   return out;
 }
 
+/** The least time between two sweeps of expired accepted ids, in seconds. */
+const SWEEP_SECONDS = 60;
+
 /** A deterministic webhook receiver with in-memory routing, termination and deduplication. */
 export class WebhookReceiver {
   private readonly window: number;
@@ -225,10 +228,12 @@ export class WebhookReceiver {
   private readonly retention: number;
   private readonly enforce: boolean;
   private readonly serverKeyId: string | null;
-  private readonly keys: readonly AcceptedWebhookKey[];
+  private readonly serverKid: string | null;
+  private readonly serverPublicKey: string | null;
+  private keys: readonly AcceptedWebhookKey[];
   private readonly webhookKeyCheck: "require" | "ignore";
-  private readonly webhookKeyTool: unknown;
-  private readonly webhookKeyCardEntries: readonly unknown[] | undefined;
+  private webhookKeyTool: unknown;
+  private webhookKeyCardEntries: readonly unknown[] | undefined;
   private readonly jack: ReceiverJackConfig | null;
   private readonly jackWindow: number;
   private readonly entries: readonly SecretEntry[];
@@ -236,6 +241,7 @@ export class WebhookReceiver {
   private readonly enqueue: EnqueueDelivered;
   private readonly terminated = new Set<string>();
   private readonly accepted = new Map<string, number>();
+  private sweptAt = -Infinity;
   private readonly inFlight = new Map<string, Promise<void>>();
 
   /** Builds a receiver with its original callback URLs and initial routing. */
@@ -247,6 +253,8 @@ export class WebhookReceiver {
     this.enforce = config.enforceServerIdentity === true;
     const serverKid = typeof config.mcpServerKid === "string" ? config.mcpServerKid : null;
     const serverPublicKey = typeof config.mcpServerPublicKey === "string" ? config.mcpServerPublicKey : null;
+    this.serverKid = serverKid;
+    this.serverPublicKey = serverPublicKey;
     this.serverKeyId = serverKid ?? serverKidOf(serverPublicKey);
     this.keys = acceptedKeys(config.keys, serverKid, serverPublicKey);
     this.webhookKeyCheck = config.webhookKeyCheck === "require" ? "require" : "ignore";
@@ -322,7 +330,9 @@ export class WebhookReceiver {
     if (jack !== null) {
       const header = all.get(H_JACK)?.[0];
       if (header === undefined) return reject("missing_jack_auth");
-      const callbackUrl = deferred ? matched.callbackUrl : jack.callbackUrls?.[subscriptionId];
+      // R5.6: a pending secret signs the URL it was registered with. A routed id signs the configured URL (R4.3),
+      // or the URL its secret was bound under when none is configured.
+      const callbackUrl = (deferred ? undefined : jack.callbackUrls?.[subscriptionId]) ?? matched.callbackUrl;
       const checked = w1Verify(
         header,
         { ...parts, aud: jack.aud, subscriptionId, callbackUrl: callbackUrl ?? "" },
@@ -370,6 +380,10 @@ export class WebhookReceiver {
         if (this.inFlight.get(webhookId) === delivery) this.inFlight.delete(webhookId);
       }
     }
+    if (Math.abs(now - this.sweptAt) >= SWEEP_SECONDS) {
+      this.sweptAt = now;
+      for (const [id, at] of this.accepted) if (now - at > this.retention) this.accepted.delete(id);
+    }
     this.accepted.set(webhookId, now);
     if (type === "verification") {
       if (deferred) {
@@ -388,6 +402,31 @@ export class WebhookReceiver {
   /** Adds subscription ids to the routing set without resetting receiver state. */
   route(ids: readonly string[]): void {
     for (const id of arrayOrEmpty(ids)) this.routed.add(id);
+  }
+
+  /**
+   * Clears the terminated mark of the ids and routes them again. A subscription id is derived from its key (R8.4), so a
+   * subscription created again after a `terminated` envelope has the same id; only the application knows that.
+   */
+  reinstate(ids: readonly string[]): void {
+    for (const id of arrayOrEmpty(ids)) {
+      this.terminated.delete(id);
+      this.routed.add(id);
+    }
+  }
+
+  /**
+   * Replaces the accepted Server Card keys, so a key rotation reaches a running receiver (R7.4): a key that is no
+   * longer in the card stops verifying. `cardEntries` replaces the raw entries of the R7.6 cross-check.
+   */
+  setKeys(keys: readonly AcceptedWebhookKey[], cardEntries?: readonly unknown[]): void {
+    this.keys = acceptedKeys(keys, this.serverKid, this.serverPublicKey);
+    this.webhookKeyCardEntries = cardEntries;
+  }
+
+  /** Replaces the `jack.server.webhook_key` result of the R7.6 cross-check. */
+  setWebhookKeyToolResult(result: unknown): void {
+    this.webhookKeyTool = result ?? null;
   }
 
   /** Returns routing, termination, secret bindings and accepted ids. */

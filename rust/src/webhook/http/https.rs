@@ -224,7 +224,7 @@ impl WebhookTransport for HttpsTransport {
         }
         let connect_timeout = request.connect_timeout.min(remaining);
         let response_timeout = request.response_timeout.min(remaining);
-        runtime.block_on(async {
+        let attempt = async {
             match tokio::time::timeout(
                 remaining,
                 run(
@@ -243,6 +243,16 @@ impl WebhookTransport for HttpsTransport {
                 Ok(result) => result,
                 Err(_) => Err(timeout()),
             }
+        };
+        // The caller may itself run on a Tokio thread (the receiver entry point
+        // refreshing its card), where a nested `block_on` panics.
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("mcp-jack-webhook-send".to_owned())
+                .spawn_scoped(scope, || runtime.block_on(attempt))
+                .map_err(|_| refused())?
+                .join()
+                .unwrap_or_else(|_| Err(refused()))
         })
     }
 }
@@ -297,27 +307,32 @@ async fn run(
         let _ = connection.await;
     });
     // The R1.6 response phase: the request and its answer, 10 s.
-    let result = match tokio::time::timeout(
-        response_timeout,
-        read_response(&mut sender, http_request, max_body_bytes),
+    let result = read_response(
+        &mut sender,
+        http_request,
+        max_body_bytes,
+        tokio::time::Instant::now() + response_timeout,
     )
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(timeout()),
-    };
+    .await;
     driver.abort();
     let _ = driver.await;
     result
 }
 
-/// Sends the request and reads the response, never following a redirect.
-async fn read_response(
+/// Sends the request and reads the response by `deadline`, never following a
+/// redirect. Once the status arrived it decides the attempt (spec 06 R1.7): a
+/// body that breaks off or stalls is reported as an empty one, which no caller
+/// that needs a body accepts.
+pub(super) async fn read_response(
     sender: &mut http1::SendRequest<Full<Bytes>>,
     request: ::http::Request<Full<Bytes>>,
     max_body_bytes: usize,
+    deadline: tokio::time::Instant,
 ) -> Result<TransportResponse, TransportFailure> {
-    let response = sender.send_request(request).await.map_err(|_| refused())?;
+    let response = match tokio::time::timeout_at(deadline, sender.send_request(request)).await {
+        Ok(response) => response.map_err(|_| refused())?,
+        Err(_) => return Err(timeout()),
+    };
     let status = response.status().as_u16();
     let retry_after = response
         .headers()
@@ -339,8 +354,15 @@ async fn read_response(
     // R1.2, R5.9: read one byte past the cap, so an oversized body is
     // reported as overflow instead of being silently truncated to look
     // complete.
-    while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|_| refused())?;
+    loop {
+        let frame = match tokio::time::timeout_at(deadline, body.frame()).await {
+            Ok(None) => break,
+            Ok(Some(Ok(frame))) => frame,
+            Ok(Some(Err(_))) | Err(_) => {
+                bytes.clear();
+                break;
+            }
+        };
         if let Ok(data) = frame.into_data() {
             if capture_body(&mut bytes, &data, max_body_bytes) {
                 overflow = true;

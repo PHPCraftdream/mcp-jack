@@ -124,6 +124,7 @@ func (p *sseParser) put(b byte, emit func(event) error) error {
 		p.pendingCR = true
 		p.add(1)
 	case '\n':
+		p.add(1)
 		end := p.offset - p.skipped
 		p.offset++
 		return p.endLine(end, emit)

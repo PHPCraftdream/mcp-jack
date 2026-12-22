@@ -46,10 +46,21 @@ export function verificationRoute(input: {
   return { verified: false, route: null, reason: challenge?.reason ?? "no_route" };
 }
 
+/** The table size below which expired entries are left alone. */
+const MIN_SWEEP = 64;
+
+/** Drops expired entries once the table doubled, so the cost stays constant per insert; returns the next threshold. */
+function sweep<V>(entries: Map<string, V>, sweepAt: number, expired: (value: V) => boolean): number {
+  if (entries.size < Math.max(sweepAt, MIN_SWEEP)) return sweepAt;
+  for (const [key, value] of entries) if (expired(value)) entries.delete(key);
+  return 2 * entries.size;
+}
+
 /** In-memory verification results keyed by principal and canonical URL (R5.2, R5.12). */
 export class VerificationCache {
   readonly #now: () => number;
   readonly #entries = new Map<string, number>();
+  #sweepAt = 0;
 
   /** Uses a clock measured in seconds, defaulting to Unix time. */
   constructor(options?: { readonly now?: () => number }) {
@@ -59,7 +70,10 @@ export class VerificationCache {
   /** Records verification until the given absolute expiration time, in seconds. */
   set(pair: VerificationPair, expiresAt: number): void {
     const key = pairKey([pair.principal, pair.canonicalUrl]);
-    if (key !== null) this.#entries.set(key, expiresAt);
+    if (key === null) return;
+    const now = this.#now();
+    this.#sweepAt = sweep(this.#entries, this.#sweepAt, (expiry) => !(now < expiry));
+    this.#entries.set(key, expiresAt);
   }
 
   /** Returns whether the pair has an unexpired verification. */
@@ -73,6 +87,11 @@ export class VerificationCache {
     return false;
   }
 
+  /** The number of stored verifications, expired ones included. */
+  get size(): number {
+    return this.#entries.size;
+  }
+
   /** Removes a cached verification. */
   delete(pair: VerificationPair): void {
     const key = pairKey([pair.principal, pair.canonicalUrl]);
@@ -80,11 +99,15 @@ export class VerificationCache {
   }
 }
 
-/** In-memory challenge attempts, with one current nonce per principal and canonical URL (R5.3). */
+/**
+ * In-memory challenge attempts. Every attempt has its own nonce (R5.3), so concurrent deliveries to one pair do not
+ * cancel each other's challenge.
+ */
 export class ChallengeStore {
   readonly #now: () => number;
   readonly #ttlSeconds: number;
   readonly #entries = new Map<string, IssuedChallenge>();
+  #sweepAt = 0;
 
   /** Uses a clock measured in seconds and defaults to the spec's nonce lifetime. */
   constructor(options?: { readonly now?: () => number; readonly ttlSeconds?: number }) {
@@ -92,21 +115,20 @@ export class ChallengeStore {
     this.#ttlSeconds = options?.ttlSeconds ?? NONCE_MAX_AGE_SECONDS;
   }
 
-  /** Records a fresh nonce, replacing any previous attempt for this pair. */
+  /** Records the fresh nonce of one attempt. */
   issue(pair: VerificationPair, nonce: string): void {
     const attempt = [pair.principal, pair.canonicalUrl] as const;
-    const key = pairKey(attempt);
-    if (key !== null) {
-      this.#entries.set(key, { pair: attempt, nonce, issuedAt: this.#now(), consumed: false });
-    }
+    if (pairKey(attempt) === null) return;
+    const now = this.#now();
+    this.#sweepAt = sweep(this.#entries, this.#sweepAt, (entry) => !(now - entry.issuedAt <= this.#ttlSeconds));
+    this.#entries.set(nonce, { pair: attempt, nonce, issuedAt: now, consumed: false });
   }
 
   /** Validates an echo and consumes its nonce only on success. */
   accept(input: { readonly pair: VerificationPair; readonly nonce: string }): EchoAcceptance {
     const pair = [input.pair.principal, input.pair.canonicalUrl] as const;
-    const key = pairKey(pair);
-    if (key === null) return acceptEcho({ nonce: input.nonce });
-    const attempt = this.#entries.get(key);
+    if (pairKey(pair) === null) return acceptEcho({ nonce: input.nonce });
+    const attempt = this.#entries.get(input.nonce);
     if (attempt === undefined) return acceptEcho({ nonce: input.nonce });
     const result = acceptEcho({
       nonce: input.nonce,
@@ -118,7 +140,7 @@ export class ChallengeStore {
       pair,
       expectedPair: attempt.pair,
     });
-    if (result.ok) this.#entries.set(key, { ...attempt, consumed: true });
+    if (result.ok) this.#entries.set(input.nonce, { ...attempt, consumed: true });
     return result;
   }
 }
@@ -168,6 +190,7 @@ export interface VerificationTransport {
 export class DocumentCache {
   readonly #now: () => number;
   readonly #entries = new Map<string, { readonly receivers: readonly string[]; readonly expiresAt: number }>();
+  #sweepAt = 0;
 
   /** Uses a clock measured in seconds, defaulting to Unix time. */
   constructor(options?: { readonly now?: () => number }) {
@@ -185,7 +208,9 @@ export class DocumentCache {
 
   /** Stores receiver paths for the given TTL in seconds. */
   set(origin: string, receivers: readonly string[], ttlSeconds: number): void {
-    this.#entries.set(origin, { receivers: [...receivers], expiresAt: this.#now() + ttlSeconds });
+    const now = this.#now();
+    this.#sweepAt = sweep(this.#entries, this.#sweepAt, (entry) => !(now < entry.expiresAt));
+    this.#entries.set(origin, { receivers: [...receivers], expiresAt: now + ttlSeconds });
   }
 
   /** Removes the receiver document for this origin. */
@@ -211,6 +236,8 @@ export interface EndpointVerification {
   readonly verified: boolean;
   readonly route: VerificationRoute | null;
   readonly reason: string | null;
+  /** Set when the endpoint could not be asked for its challenge (unreachable, or a retryable status). */
+  readonly unavailable?: true;
 }
 
 /** Checks verification routes in R5.2 order and caches the first success. */
@@ -260,7 +287,8 @@ export class EndpointVerifier {
       this.#cache.set(bound, expiresAt);
       return { verified: true, route, reason: null };
     };
-    if (this.#cache.has(bound)) return hit("cache");
+    // A cache hit must not extend the verdict, or steady traffic would never re-check consent.
+    if (this.#cache.has(bound)) return { verified: true, route: "cache", reason: null };
     if (allowlistMatches(this.#deps.allowlist ?? [], bound.canonicalUrl).matched) return hit("allowlist");
     try {
       if (this.#deps.hook?.(bound) === true) return hit("out_of_band");
@@ -269,8 +297,10 @@ export class EndpointVerifier {
     }
     if (await this.#wellKnown(bound.canonicalUrl)) return hit("well_known");
     if (options?.challenge === undefined) return { verified: false, route: null, reason: "no_route" };
-    const reason = await this.#challenge(bound, options.challenge);
-    return reason === null ? hit("challenge") : { verified: false, route: null, reason };
+    const failure = await this.#challenge(bound, options.challenge);
+    if (failure === null) return hit("challenge");
+    if (typeof failure === "string") return { verified: false, route: null, reason: failure };
+    return { verified: false, route: null, reason: failure.unavailable, unavailable: true };
   }
 
   /** Fetches and caches the origin's well-known receiver document over hardened HTTPS (R5.9). */
@@ -308,7 +338,7 @@ export class EndpointVerifier {
     return receiverDocCovers(doc.receivers, checked.path).covered;
   }
 
-  async #challenge(pair: VerifiedPair, signer: ChallengeSigner): Promise<string | null> {
+  async #challenge(pair: VerifiedPair, signer: ChallengeSigner): Promise<string | { readonly unavailable: string } | null> {
     const checked = checkCallbackUrl(pair.canonicalUrl);
     if (!checked.ok) return checked.reason ?? checked.code;
     const destination = { url: checked.canonical, path: checked.path + (checked.query === "" ? "" : `?${checked.query}`) };
@@ -336,15 +366,20 @@ export class EndpointVerifier {
     try {
       raw = await this.#deps.transport.request(destination.url, { method: "POST", path: destination.path, headers, body });
     } catch {
-      return "connection_refused";
+      return { unavailable: "connection_refused" };
     }
     const answer = transportOutcome(raw);
     if (answer === null) return "challenge_failed";
     if (!answer.ok) {
-      return answer.code === "timeout" || answer.code === "tls_error" ? answer.code : "connection_refused";
+      if (answer.code === "timeout" || answer.code === "tls_error") return { unavailable: answer.code };
+      // The policy refusals of section 6 share the category but are final (R1.9).
+      return answer.code === "connection_refused" || answer.code === "no_answer"
+        ? { unavailable: "connection_refused" }
+        : "connection_refused";
     }
     if (answer.response.tooLarge === true) return "too_large";
     const { status, body: responseBody } = answer.response;
+    if (status === 425 || status === 429 || (status >= 500 && status <= 599)) return { unavailable: "status" };
     const echo = challengeEcho({ status, bodyText: Buffer.from(responseBody).toString("utf8"), nonce });
     if (!echo.ok) return echo.reason;
     try {

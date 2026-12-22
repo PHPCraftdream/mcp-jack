@@ -337,13 +337,20 @@ impl EndpointVerifier for ScriptedGate {
                     now: now_ms,
                 };
                 let verdict = challenge.send_challenge(&request).verdict;
-                let accepted = verdict.ok;
-                self.verdicts.lock().expect("gate verdicts").push(verdict);
-                if accepted {
+                self.verdicts
+                    .lock()
+                    .expect("gate verdicts")
+                    .push(verdict.clone());
+                if verdict.ok {
                     *self.granted.lock().expect("gate grant") = true;
                     Ok(VerificationRoute::Challenge)
                 } else {
-                    Err(challenge_refusal())
+                    Err(WebhookError::with_reason(
+                        0,
+                        codes::CHALLENGE_FAILED,
+                        verdict.reason.unwrap_or_default(),
+                        "the challenge handshake did not verify",
+                    ))
                 }
             }
         }
@@ -921,4 +928,32 @@ fn r5_2_a_verification_past_its_grant_never_carries_the_first_attempt() {
     assert!(rig.clock.sleeps().is_empty());
     assert_eq!(rig.gate.verifies(), vec![(T0_MS, Some(T0_MS - 1))]);
     assert!(!rig.gate.gate.cached(&rig.pair, T0_MS));
+}
+
+/// Resolvers rotate the order of their answers: the delivery goes to the
+/// validated address while the host still has it, and only its absence from the
+/// second lookup is a rebinding (spec 06 R6.8, R6.9).
+#[test]
+fn r6_9_a_rotated_answer_order_is_not_a_rebinding() {
+    let (first, second) = (ip(PUBLIC), ip(OTHER_PUBLIC));
+    let rotated = rig(
+        vec![vec![first, second], vec![second, first]],
+        vec![(200, None)],
+    );
+    let outcome = rotated.sender.deliver(&message(NAME_URL));
+    assert_eq!(outcome.action, SendAction::Accepted);
+    assert_eq!(
+        rotated.transport.requests()[0].connect.address,
+        PUBLIC.to_string()
+    );
+
+    let rebound = rig(vec![vec![first], vec![second]], vec![(200, None)]);
+    let outcome = rebound.sender.deliver(&message(NAME_URL));
+    assert_eq!(
+        outcome.action,
+        SendAction::Final {
+            last_error: LastError::ConnectionRefused
+        }
+    );
+    assert_eq!(rebound.transport.calls(), 0);
 }

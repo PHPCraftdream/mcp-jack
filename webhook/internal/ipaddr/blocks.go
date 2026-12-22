@@ -73,6 +73,7 @@ var v6Rows = []rowSpec{
 	{"::1/128", "loopback", false},
 	{"::/96", "ipv4_compatible_deprecated", false},
 	{"::ffff:0:0/96", "ipv4_mapped", false},
+	{"::ffff:0:0:0/96", "ipv4_translated", false},
 	{"64:ff9b::/96", "nat64_well_known", true},
 	{"64:ff9b:1::/48", "nat64_local_use", false},
 	{"100::/64", "discard_only", false},
@@ -95,6 +96,7 @@ var v6Rows = []rowSpec{
 	{"5f00::/16", "srv6_sid", false},
 	{"fc00::/7", "unique_local", false},
 	{"fe80::/10", "link_local", false},
+	{"fec0::/10", "site_local_deprecated", false},
 	{"ff00::/8", "multicast", false},
 }
 

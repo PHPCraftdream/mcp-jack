@@ -461,7 +461,9 @@ func TestStreamHeldOpenAfterTheEndIsComplete(t *testing.T) {
 		if ended {
 			b.frame(b.ts, "")
 		}
-		v := openVerifier(t, b.expectation(t, b.ts), openHeaders(value))
+		exp := b.expectation(t, b.ts)
+		exp.StreamIdle = 50 * time.Millisecond
+		v := openVerifier(t, exp, openHeaders(value))
 		reader, writer := io.Pipe()
 		s := &Stream{v: v, body: reader, idle: 50 * time.Millisecond, messages: make(chan string),
 			progress: make(chan struct{}, 1), stopped: make(chan struct{}), closed: make(chan struct{})}
