@@ -7,11 +7,11 @@
  * present; invites as records, implementation-created ids scrubbed to
  * "<b64u43>").
  */
-import { type JsonValue, type Mutable, type KeyFile, type RegistryDocument, type RequestVectors, type AdminVectors, type ResponseVectors, type KeyVectors, type LoadVectors, type StateFileVectors } from "./types.js";
+import { type JsonValue, type Mutable, type KeyFile, type RegistryDocument, type RequestVectors, type AdminVectors, type ResponseVectors, type KeyVectors, type EnrollCase, type LoadVectors, type StateFileVectors } from "./types.js";
 import { fixture, asObject, rejectUnknownKeys, requireField, optionalField, asString, asArray, optString, optObject } from "./decode-base.js";
 import { decodeKeyFile, decodeRegistryDocument, decodeRequestVectors, decodeAdminVectors } from "./decode-requests.js";
-import { decodeResponseVectors, decodeKeyVectors, decodeLoadVectors, decodeStateFileVectors } from "./decode-responses.js";
-export type { JsonValue, TestKey, KeyFile, RegistryEntry, RegistryDocument, HeaderPair, NonceCacheEntry, RequestState, FixtureRequest, AuditExpect, AfterUser, AfterInvite, AfterState, Expect, Debug, RequestCase, RequestVectors, InviteRecord, SequenceState, Step, AdminCase, AdminVectors, ResponseState, FixtureResponse, ResponseExpect, ResponseCase, ResponseVectors, KeyCase, KeyVectors, LoadCase, LoadVectors, StateFileCase, StateFileVectors } from "./types.js";
+import { decodeResponseVectors, decodeKeyVectors, decodeEnrollCases, decodeLoadVectors, decodeStateFileVectors } from "./decode-responses.js";
+export type { JsonValue, TestKey, KeyFile, RegistryEntry, RegistryDocument, HeaderPair, NonceCacheEntry, RequestState, FixtureRequest, AuditExpect, AfterUser, AfterInvite, AfterState, Expect, Debug, RequestCase, RequestVectors, InviteRecord, SequenceState, Step, AdminCase, AdminVectors, ResponseState, FixtureResponse, ResponseExpect, ResponseCase, ResponseVectors, KeyCase, KeyVectors, EnrollCase, LoadCase, LoadVectors, StateFileCase, StateFileVectors } from "./types.js";
 export { fixture } from "./decode-base.js";
 
 
@@ -43,6 +43,11 @@ export function loadResponseVectors(): ResponseVectors {
 /** key-vectors.json. */
 export function loadKeyVectors(): KeyVectors {
   return decodeKeyVectors(fixture("key-vectors.json"), "key-vectors.json");
+}
+
+/** enroll-vectors.json. */
+export function loadEnrollCases(): readonly EnrollCase[] {
+  return decodeEnrollCases(fixture("enroll-vectors.json"), "enroll-vectors.json");
 }
 
 /** load-vectors.json. */

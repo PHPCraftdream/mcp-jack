@@ -8,6 +8,12 @@ An opt-in, dependency-free `conformance` Cargo feature (off by default) exposes 
 
 The crate's current minimum supported Rust version is **1.88**. This is required by the Hickory 0.26.3 DNS lower bounds and the development-time `time` parser fix (first shipped in 0.3.47, now `=0.3.55`); the crate remains edition 2021 and version 0.1.0; `publish = false` was removed on the owner's order, and publication happens only through the owner-dispatched manual workflow. The default feature set remains empty. Hickory resolver, network, and protocol dependencies are optional and activated only by `client-http`; their caret lower bounds (`0.26.3`) protect fresh downstream resolutions from upstream `^0.26.0` dependency ranges. Linux `rustix` likewise uses the approved caret lower bound `1.1.6`; `time =0.3.55` remains pinned. See [the Rust security upgrade record](../docs/design/rust-security-upgrade.md) for advisory scope, upstream provenance, limitations, and validation status. The dependency inventory later in this README is an explicitly historical snapshot from the original HTTP transport integration, not the current graph or MSRV.
 
+## Management commands (feature `commands`)
+
+`mcp_jack::commands::run(args, program, stdout, stderr)` runs the management commands of [spec 07](../spec/07-commands.md) for a host program and returns the exit status; `mcp_jack::commands::names()` lists them. The call is synchronous, may be made from inside a Tokio runtime thread, and never exits the process or reads standard input or the environment. The feature includes `client-http`.
+
+A host that is only one side offers only that side: `run_for(&[Group::Client], args, program, stdout, stderr)` and `names_for(&[Group::Client])` take any of `Group::Client`, `Group::Admin` and `Group::Server` (spec 07 section 3.1), and an empty choice means all. A command or `keygen` role outside the choice is refused as a usage error before any file or network access and is not in the help. The choice limits the program, not the key: the server decides what a key may do.
+
 ## Server signing keys
 
 `mcp_jack::user_key::ServerSigningKey` is the SDK-owned, non-`Clone`, non-serializable Ed25519 signing key for static responses, signed streams and webhooks. Use `from_seed(&[u8])` for an explicitly supplied 32-byte Ed25519 seed or `generate()` for OS entropy; it is not a loader for `server.seed`. `public_key()` returns the raw 32-byte public key, `kid()` the key id, and `sign()` the deterministic RFC 8032 signature bytes. Debug output is redacted; secret storage follows the existing best-effort zeroization policy, not a secure-erasure guarantee.
@@ -492,9 +498,12 @@ and applies a final gate.
 `RotationRefreshResult` distinguishes declared `head` from ACKed `terminal` and
 reports complete/committed/revision. Empty or duplicate pages are no-ops and do
 not increment trust revision. A late final error can follow a confirmed durable
-ACK: an exception does not mean that trust stayed unchanged, and the SDK never
-rolls back that ACK. An uncertain CAS returns no ACK, retains the dirty/owner
-gates, and is not retried or automatically recovered.
+ACK: an error does not mean that trust stayed unchanged, and the SDK never
+rolls back that ACK. The error type, `RotationRefreshError`, tells the two apart:
+`Committed { error, result }` carries the committed revision and cursors (the
+response is still refused), `NotConfirmed(error)` means no ACK was confirmed. An
+uncertain CAS returns no ACK, retains the dirty/owner gates, and is not retried
+or automatically recovered. `?` into `JackError` drops the committed outcome.
 
 There is no automatic refresh, hidden key discovery, retry, or pagination.
 The caller explicitly requests any next page; the explicit HTTP sender is

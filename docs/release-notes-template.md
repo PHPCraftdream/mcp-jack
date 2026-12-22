@@ -41,7 +41,7 @@ These names and matrix dimensions are from current workflow source, not proof of
 
 | Workflow path | Source-defined job names / dimensions | Candidate run ID/attempt | Exact tested SHA | Observed result/evidence |
 |---|---|---|---|---|
-| `.github/workflows/ci.yml` | `go (ubuntu-latest)`, `go (windows-latest)`, `go (macos-latest)`, `go race`, `fixtures are up to date`, `rust (ubuntu-latest)`, `rust (windows-latest)`, `rust (macos-latest)`, `rust 1.88 check`, `ts (ubuntu-latest, node 20)`, `ts (ubuntu-latest, node 22)`, `ts (windows-latest, node 20)`, `ts (windows-latest, node 22)`, `ts (macos-latest, node 20)`, `ts (macos-latest, node 22)`, `interop matrix (3x3)`, `credential transfer matrix (3x3)`, `rotation interop matrix (3x3)`, `mcp compat e2e (official clients x official servers)`, `mcp rmcp embedding (ubuntu-latest)`, `mcp rmcp embedding (windows-latest)`, `compile for other operating systems`, `freebsd 14.5 (go and rust tests)`, `Go CLI binary process qualification`, `Go CLI native Darwin process qualification`, `Go CLI portable artifact qualification`, `consumer ts (node 20)`, `consumer ts (node 22)`, `consumer rust 1.88`, `consumer go 1.25` |  |  |  |
+| `.github/workflows/ci.yml` | `go (ubuntu-latest)`, `go (windows-latest)`, `go (macos-latest)`, `go race`, `fixtures are up to date`, `rust (ubuntu-latest)`, `rust (windows-latest)`, `rust (macos-latest)`, `rust 1.88 check`, `ts (ubuntu-latest, node 20)`, `ts (ubuntu-latest, node 22)`, `ts (windows-latest, node 20)`, `ts (windows-latest, node 22)`, `ts (macos-latest, node 20)`, `ts (macos-latest, node 22)`, `interop matrix (3x3)`, `credential transfer matrix (3x3)`, `rotation interop matrix (3x3)`, `mcp compat e2e (official clients x official servers)`, `mcp rmcp embedding (ubuntu-latest)`, `mcp rmcp embedding (windows-latest)`, `compile for other operating systems`, `freebsd 14.5 (go and rust tests)`, `Go CLI binary process qualification`, `Go CLI native Darwin process qualification`, `Go CLI portable artifact qualification`, `consumer ts (node 20)`, `consumer ts (node 22)`, `consumer rust 1.88`, `consumer go 1.25`, `command identity (go, rust, ts, jack)`, `command identity (go, rust, ts; windows)` |  |  |  |
 | `.github/workflows/coverage.yml` | `go coverage`, `rust coverage`, `ts coverage` |  |  |  |
 | `.github/workflows/fuzz.yml` | `go fuzz (bounded campaign)` |  |  |  |
 | `.github/workflows/license.yml` | `go licences`, `rust licences`, `ts licences`, `dual-licence manifests` |  |  |  |
@@ -92,8 +92,9 @@ Re-evaluate against the exact candidate; these are baseline limitations, not can
 - Non-loopback connections require TLS. Response signatures provide integrity/authenticity under configured key trust, not confidentiality.
 - Embedded endpoint, audience, and server-key pin values are not independent trust anchors; record independent sources and compatibility.
 - Ordinary application authorization is separate from reserved protocol admin operations.
-- Durable nonces (D-2) are implemented for the Go SDK and the CLI gateway as an optional profile; Rust and TypeScript servers keep nonces in memory. After an abnormal stop the durable stores stay unsafe until the operator provisions fresh state; no recovery command ships in 0.1.0.
+- Durable nonces (D-2) are implemented in all three SDKs and the CLI gateway as an optional profile; without it nonces are kept in memory. After an abnormal stop the durable stores stay unsafe until the operator provisions fresh state; no command clears the unsafe state (`nonce-reconcile-terminal` only turns one receipt into a tombstone).
 - Server response-key rotation (D-3) is implemented in all three SDKs and the Go CLI (fixed publication time, 48 h activation, explicit client refresh) and is distinct from user-key rotation. The suppressed-successor behavior remains a documented limitation.
+- The management commands (spec 07) are in all three SDKs; record the identity and cross test receipts for the candidate. A command works only with a store of its own SDK.
 - The Go CLI, gateway and stdio bridge are merged; accepting their delivery is part of the release decision for the exact candidate SHA.
 - A single active owner per state store is assumed; the Go durable stores and the CLI enforce it with an owner marker, and there is no cluster or HA mode.
 - Toolchains at the time of writing: Go floor 1.25 (`go.mod`), Rust MSRV 1.88 with Hickory 0.26.3, Node 20/22. Record the actual candidate toolchains.
@@ -112,6 +113,7 @@ Candidate-specific evidence/limitations: `______________________________________
 | Restart replay behavior / D-2 |  |  |  |  |
 | Server-key rotation / D-3 |  |  |  |  |
 | CLI, gateway, stdio bridge |  |  |  |  |
+| Management commands (spec 07) |  |  |  |  |
 | TLS, pin trust, application authorization |  |  |  |  |
 | Toolchains and compatibility |  |  |  |  |
 | Security findings and infrastructure failures |  |  |  |  |

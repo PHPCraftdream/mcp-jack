@@ -111,7 +111,7 @@ Fixed clock: now = 1767225600, window = 30 s, aud = `https://svc.example.test`.
 | `request-depth-128-ok` | nesting exactly 128 levels of arrays and objects is accepted | accept |
 | `request-depth-129-rejected` | nesting 129 levels of arrays and objects is invalid_request (spec 02 section 4) | 400 `invalid_request` |
 
-## User-management sequences (`fixtures/admin-vectors.json`, 107 cases)
+## User-management sequences (`fixtures/admin-vectors.json`, 124 cases)
 
 | id | description | step outcomes |
 | --- | --- | --- |
@@ -120,12 +120,23 @@ Fixed clock: now = 1767225600, window = 30 s, aud = `https://svc.example.test`.
 | `enroll-admin-invite` | the invite carries admin and the enrolled entry is an administrator | accept → accept |
 | `enroll-invite-last-second` | an invite is valid until expires_at exclusive | accept |
 | `enroll-invite-expired` | an expired invite (expires_at = now) is not live: ordinary unsigned unknown_key before the signature check, no nonce, no audit | 401 `unknown_key` |
-| `enroll-code-reuse` | an invite is single-use: once consumed the code is no longer live, so the second enrollment is unknown_key | accept → 401 `unknown_key` |
-| `enroll-unknown-code` | a code that names no invite is not live: unknown_key | 401 `unknown_key` |
+| `enroll-invite-reuse` | an invite is single-use: once consumed it is no longer live, so the second enrollment is unknown_key | accept → 401 `unknown_key` |
+| `enroll-unknown-invite` | an invite key that names no invite is unknown_key | 401 `unknown_key` |
 | `enroll-unknown-kid-unread-member` | with a live invite, an unread arguments member with an out-of-range number is never range-checked: the unknown-kid enrollment succeeds | accept |
-| `enroll-malformed-code` | a code that is not canonical base64url is not live: unknown_key | 401 `unknown_key` |
-| `enroll-code-not-string` | a code that is not a JSON string is not live: unknown_key, not invalid_params | 401 `unknown_key` |
-| `enroll-missing-code` | a missing code is not live: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-code-only` | the code itself is never accepted: an enrollment that sends it as a bearer value is unknown_key | 401 `unknown_key` |
+| `enroll-invite-key-malformed` | an invite_key that is not base64url proves no invite: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-invite-key-not-string` | an invite_key that is not a JSON string proves no invite: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-invite-key-missing` | a missing invite_key proves no invite: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-invite-proof-malformed` | an invite_proof that is not base64url proves no invite: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-invite-proof-not-string` | an invite_proof that is not a JSON string proves no invite: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-invite-proof-missing` | a missing invite_proof proves no invite: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-name-not-string` | a name that is not a JSON string proves no invite: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-name-missing` | a missing name proves no invite: unknown_key, not invalid_params | 401 `unknown_key` |
+| `enroll-captured-other-key` | the proof of a captured enrollment does not enroll another key; the invite stays live for its holder | 401 `unknown_key` → accept |
+| `enroll-proof-other-name` | the proof covers the name: any other value is unknown_key and keeps the invite | 401 `unknown_key` → accept |
+| `enroll-proof-other-aud` | the proof covers the audience: any other value is unknown_key and keeps the invite | 401 `unknown_key` → accept |
+| `enroll-proof-other-ts` | the proof covers the ts of the request: any other value is unknown_key and keeps the invite | 401 `unknown_key` → accept |
+| `enroll-proof-other-invite` | the proof must be signed by the submitted invite key: any other value is unknown_key and keeps the invite | 401 `unknown_key` → accept |
 | `enroll-invalid-name` | name must match the allowed character set | 400 `invalid_params` |
 | `enroll-name-taken` | a taken name fails and does not consume the invite | 409 `name_taken` → accept |
 | `enroll-registered-key` | a registered key calling jack.enroll gets key_exists | 409 `key_exists` |
@@ -189,13 +200,19 @@ Fixed clock: now = 1767225600, window = 30 s, aud = `https://svc.example.test`.
 | `enroll-key-whitespace` | a public key with embedded whitespace is rejected | 400 `key_rejected` |
 | `enroll-unknown-kid-no-invite` | a well-formed self-signed enrollment with no invite in the state is unknown_key | 401 `unknown_key` |
 | `enroll-unknown-kid-expired-invite` | an invite with expires_at = now is not live: unknown_key, and a byte-identical retry is unknown_key again (no nonce was recorded) | 401 `unknown_key` → 401 `unknown_key` |
-| `enroll-unknown-kid-code-padded` | a code with base64url padding is not canonical: unknown_key | 401 `unknown_key` |
-| `enroll-unknown-kid-code-trailing-bits` | a code differing only in unused trailing bits is not canonical: unknown_key | 401 `unknown_key` |
+| `enroll-unknown-kid-invite-key-padded` | an invite_key with base64url padding is not canonical: unknown_key | 401 `unknown_key` |
+| `enroll-unknown-kid-invite-key-trailing-bits` | an invite_key differing only in unused trailing bits is not canonical: unknown_key | 401 `unknown_key` |
+| `enroll-unknown-kid-invite-proof-padded` | an invite_proof with base64url padding is not canonical: unknown_key | 401 `unknown_key` |
 | `enroll-unknown-kid-live-invite` | a live invite lets the unknown kid enroll; only the matching invite is consumed | accept |
 | `enroll-unknown-kid-bad-key-no-invite` | an identity public key with no live invite is unknown_key, not key_rejected (the invite check comes first) | 401 `unknown_key` |
 | `enroll-unknown-kid-missing-public-key` | a live invite but no public_key: unknown_key, not invalid_params | 401 `unknown_key` |
 | `enroll-unknown-kid-public-key-not-string` | a live invite but a non-string public_key: unknown_key | 401 `unknown_key` |
 | `enroll-unknown-kid-live-invite-duplicate-member` | a live invite but a duplicate member in the body: the body is not acceptable, so unknown_key (no nonce, no audit) | 401 `unknown_key` |
+| `invite-used-listed` | an administrator sees which key used an invite; the used invite cannot be revoked | accept → accept → 404 `unknown_target` |
+| `invite-used-retention` | a used invite is listed for 604800 seconds after its use, whatever its expires_at | accept → accept |
+| `invite-used-not-live` | a used invite never enrolls again, even before its expires_at | 401 `unknown_key` |
+| `invite-used-follows-rotation` | used_by and created_by follow a rotated key | accept → accept → accept |
+| `invite-used-survives-creator` | revoking or demoting an administrator deletes its open invites and keeps the used ones | accept → accept → accept |
 | `rotate-key-padded-encoding` | a padded rotation public_key is rejected | 400 `key_rejected` |
 | `rotate-key-standard-alphabet` | a rotation public_key using + and / is rejected | 400 `key_rejected` |
 | `rotate-key-trailing-bits` | a rotation public_key with non-zero unused trailing bits is rejected | 400 `key_rejected` |
@@ -272,6 +289,15 @@ Fixed clock: now = 1767225600, window = 30 s, aud = `https://svc.example.test`.
 | `reject-31-bytes` | rejected |
 | `reject-33-bytes` | rejected |
 
+## Enrollment proofs (`fixtures/enroll-vectors.json`, 4 cases)
+
+Each case pins the invite key derived from a code, the invite id, the signed text and the proof.
+
+- `enrollment-newbie`
+- `enrollment-other-aud`
+- `enrollment-zero-code`
+- `enrollment-ones-code`
+
 ## Registry documents (`fixtures/load-vectors.json`, 20 cases)
 
 | id | expected |
@@ -297,7 +323,7 @@ Fixed clock: now = 1767225600, window = 30 s, aud = `https://svc.example.test`.
 | `invalid-negative-not-before` | invalid (validity) |
 | `invalid-not-before-int64-overflow` | invalid (validity) |
 
-## State files (`fixtures/state-file-vectors.json`, 20 cases)
+## State files (`fixtures/state-file-vectors.json`, 27 cases)
 
 | id | expected |
 | --- | --- |
@@ -306,6 +332,13 @@ Fixed clock: now = 1767225600, window = 30 s, aud = `https://svc.example.test`.
 | `statefile-valid-default-invite` | valid |
 | `statefile-valid-invite-ttl-min` | valid |
 | `statefile-valid-invite-ttl-max` | valid |
+| `statefile-valid-used-invite` | valid |
+| `statefile-invalid-used-by-alone` | invalid (used_by and used_at) |
+| `statefile-invalid-used-at-alone` | invalid (used_by and used_at) |
+| `statefile-invalid-used-by-empty` | invalid (used_by) |
+| `statefile-invalid-used-by-null` | invalid (used_by) |
+| `statefile-invalid-used-at-null` | invalid (used_at) |
+| `statefile-invalid-used-at-negative` | invalid (used_at) |
 | `statefile-invalid-legacy-kind-entry` | invalid (legacy field kind) |
 | `statefile-invalid-legacy-scopes-entry` | invalid (legacy field scopes) |
 | `statefile-invalid-legacy-kind-invite` | invalid (legacy field kind) |

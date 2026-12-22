@@ -24,6 +24,7 @@ import (
 	"github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
 	rotationclient "github.com/PHPCraftdream/mcp-jack/client/rotation"
+	"github.com/PHPCraftdream/mcp-jack/commands"
 	"github.com/PHPCraftdream/mcp-jack/conformance"
 	"github.com/PHPCraftdream/mcp-jack/server"
 	rotationserver "github.com/PHPCraftdream/mcp-jack/server/rotation"
@@ -91,6 +92,7 @@ func (t tamperRT) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func main() {
+	smokeCommands()
 	if _, err := rotationserver.New(nil, nil); err == nil {
 		fail("rotation server accepted missing durable owner", nil)
 	}
@@ -357,4 +359,22 @@ func main() {
 		fail("durable staged artifact lifecycle", err)
 	}
 	fmt.Println("PASS: go consumer smoke (key lifecycle, credential flow, signed loopback round trip, verified identity, application denial, wrong pin, tamper, durable ownership lifecycle)")
+}
+
+// The embeddable management commands answer under the host's own label.
+func smokeCommands() {
+	var out, diagnostics bytes.Buffer
+	options := commands.Options{Program: "consumer keys", Stdout: &out, Stderr: &diagnostics}
+	expect(len(commands.Names()) == 20, "command names")
+	expect(commands.Run(context.Background(), []string{"help"}, options) == 0 && bytes.HasPrefix(out.Bytes(), []byte("consumer keys keygen ")), "command help")
+	out.Reset()
+	expect(commands.Run(context.Background(), []string{"unknown"}, options) == 1 && out.Len() == 0 &&
+		diagnostics.String() == "consumer keys: invalid command or options; see help\n", "command refusal")
+	options.Groups = []commands.Group{commands.Client}
+	diagnostics.Reset()
+	expect(len(commands.Names(commands.Client)) == 4, "client command names")
+	expect(commands.Run(context.Background(), []string{"help"}, options) == 0 && bytes.HasPrefix(out.Bytes(), []byte("consumer keys keygen user ")), "client command help")
+	out.Reset()
+	expect(commands.Run(context.Background(), []string{"user-list"}, options) == 1 && out.Len() == 0 &&
+		diagnostics.String() == "consumer keys: invalid command or options; see help\n", "command outside the groups")
 }

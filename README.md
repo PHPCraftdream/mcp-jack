@@ -11,12 +11,12 @@ Toolchain floors: Go 1.25.0 (`go.mod`), Rust 1.88 (MSRV, `rust/Cargo.toml`), Nod
 | Component | Location | Notes |
 |---|---|---|
 | Protocol | repository root | Ed25519-signed requests and responses, replay protection with an optional durable nonce store, user management, strict-boolean admin flag, verified caller identity hand-off, audit hooks |
-| Go SDK | root, `client/`, `server/`, `userkey/`, `spec/`, `durable/`, `rotation/` | reference implementation, client and server SDKs |
-| Go CLI | `cmd/jack`, `internal/cli/` | single binary `jack`: keygen, bootstrap, enroll, gateway, bridge, user/invite, nonce and server-key commands |
-| Rust SDK | `rust/` | `mcp-jack` crate; client and server SDKs, client HTTP transport, rotation trust store and single-page refresh HTTP client |
-| TypeScript SDK | `ts/` | client, Fetch and Node server adapters, rotation trust store, bounded rotation HTTP client |
+| Go SDK | root, `client/`, `server/`, `userkey/`, `spec/`, `durable/`, `rotation/`, `commands/` | reference implementation, client and server SDKs, embeddable management commands |
+| Go CLI | `cmd/jack`, `internal/cli/` | single binary `jack`: the management commands plus gateway, bridge and events receiver |
+| Rust SDK | `rust/` | `mcp-jack` crate; client and server SDKs, client HTTP transport, rotation trust store, single-page refresh HTTP client, management commands (feature `commands`) |
+| TypeScript SDK | `ts/` | client, Fetch and Node server adapters, rotation trust store, bounded rotation HTTP client, management commands (`mcp-jack/commands`) |
 | Spec and fixtures | `spec/` | contract documents and conformance fixtures |
-| Interop harnesses | `interop/` | 3x3 request/response matrix, 3x3 rotation matrix, credential-transfer matrix |
+| Interop harnesses | `interop/` | 3x3 request/response matrix, 3x3 rotation matrix, credential-transfer matrix, management-command identity and cross tests |
 | MCP end-to-end | `tools/mcp-e2e/` | CI job against official MCP SDK clients and servers |
 
 The repository-root Go package `jack` contains shared protocol primitives only; it is not the client or server SDK. `client/` owns signing/verification transport, connection profiles, and typed native-tool calls. `server/` owns verification, middleware, identity hand-off, nonce/state stores, native tools, and audit sinks. `userkey/` provides role-specific key and transfer utilities independently of the client package. `spec/` supplies fixture loaders and conformance data. `durable/` holds the bbolt-backed durable nonce and ring stores (private-file backend: strict profile on Linux, operator-protected directory on Windows and on the portable profile for macOS and every other platform). `rotation/` holds the rotation record/chain/page codec and the client rotation controller. This separation is intentional.
@@ -26,6 +26,12 @@ The repository-root Go package `jack` contains shared protocol primitives only; 
 Authenticated ordinary MCP requests pass through unchanged. The application authorizes them using the immutable verified caller identity `{kid, name, admin}` supplied by the server SDK; request headers and bodies cannot supply that identity. The strict-boolean `admin` flag (false by default) gates reserved `jack.admin.*` tools only. Protocol operations are audited by the SDKs through an optional sink; the CLI gateway writes best-effort JSON-lines audit events for audited native calls that reach the tool to process stderr (`Record`/write errors are ignored; capture stderr for retention; see [operations](docs/operations.md)). User `kind`, scopes, and the policy engine are removed; legacy registry/state records containing `kind` or `scopes` are rejected without migration or rewrite.
 
 User-key rotation, server response-key rotation (`spec/candidate/server-key-rotation.md`), and the optional durable nonce profile are implemented. An authenticated session channel is future v0.2 direction.
+
+### Authorization boundaries
+
+1. `admin` protects only the built-in `jack.admin.*` operations. It does not protect application tools: every other method and tool, `tools/list` included, is forwarded for every authenticated key. A tool that is not for everyone must check the verified identity itself and refuse. Behind `jack gateway` the upstream reads that identity from `X-Jack-Kid`, `X-Jack-Name` and `X-Jack-Admin`.
+2. `Mcp-Param-*` headers (modern profile) prove nothing about rights or ownership of data. Request headers are not signed, and Jack forwards these without comparing them with the arguments. Decide access from the verified identity and the signed body.
+3. The server profile `both` still accepts legacy-era requests, and no mirror-header rule runs on them. Choose `modern` when every request must pass those rules ([spec 04](spec/04-modern-profile.md#3-profile-selection-and-the-era-decision)).
 
 ## Why
 
@@ -48,30 +54,43 @@ Nothing below is published yet. The Rust and TypeScript package manifests are at
 - **TypeScript package** `mcp-jack` — manifest at `0.1.0`; the `private: true` guard was removed on the owner's order. Not yet on npm; publication happens only via the owner-dispatched manual workflow.
 - **CLI** `jack` — not distributed. Build from source with `go build ./cmd/jack`.
 
+## Management commands
+
+The three SDKs contain the same 20 commands (keys, bootstrap, enroll, `whoami`, `key-rotate`, users, invites, nonce store, server key) behind one embeddable call: Go `commands.Run`, Rust `mcp_jack::commands::run`, TypeScript `runCommand` from `mcp-jack/commands`. `jack` runs the same Go package. A host chooses the groups it offers: `client` for a program that uses a key, `admin` for one that administers a server, `server` for one that runs a server; no choice means all, as in `jack`. They work on Linux, macOS and Windows. Contract: [spec/07-commands.md](spec/07-commands.md). Operator guide: [docs/operations.md](docs/operations.md#management-commands).
+
 ## Quickstart: Go CLI
 
-Full flow requires Linux: state stores use Linux-only private files and fail closed on Windows. Files must be owner-owned with mode 0600 inside mode 0700 directories. The upstream application must listen only on the configured Unix socket.
+The full flow needs a gateway and bridge, which do not run on Windows; the management commands do. On Linux and macOS, files must be owner-owned with mode 0600 inside mode 0700 directories; on Windows the operator restricts the directory. The upstream application must listen only on the configured Unix socket.
+
+The first user enrolled with the bootstrap invite is an administrator. Keep that key for administration and give the MCP client a separate ordinary user: whoever can start the bridge can use every tool its key can reach.
 
 ```sh
 # Provision the directories first; the CLI never creates them.
-# 1. Generate the server response-signing key and the admin user key.
+# 1. Generate the server response-signing key and the administrator key.
 jack keygen server --secret /etc/jack/server.seed --public /etc/jack/server.public.json
-jack keygen user   --secret /etc/jack/admin-user.seed --public /etc/jack/admin-user.public.json
+jack keygen user --secret /etc/jack/admin.seed --public /etc/jack/admin.public.json
 
-# 2. Bootstrap: create the state file and the first admin invite.
+# 2. Bootstrap: create the state file and the first administrator invite (valid 900 seconds).
 jack bootstrap --state /var/lib/jack/state.json --invite-file /etc/jack/invite.first
 
-# 3. Run the gateway in front of the upstream app's Unix socket.
+# 3. Run the gateway in front of the upstream app's Unix socket. It stays in the foreground.
 jack gateway --config /etc/jack/gateway.json
 
-# 4. Enroll the admin user against the running gateway (talks to the endpoint in client.json).
-jack enroll --config /etc/jack/client.json --invite-file /etc/jack/invite.first --name root
+# 4. In another terminal, enroll the administrator against the running gateway.
+jack enroll --config /etc/jack/admin.json --invite-file /etc/jack/invite.first --name root
 
-# 5. Bridge: the local stdio entry an MCP client spawns.
+# 5. Create the everyday key and register it as an ordinary (non-admin) user.
+jack keygen user --secret /etc/jack/agent.seed --public /etc/jack/agent.public.json
+jack user-create --config /etc/jack/admin.json --public /etc/jack/agent.public.json --name agent --admin false
+
+# 6. Check that the new key is known and is not an administrator.
+jack whoami --config /etc/jack/bridge.json
+
+# 7. Bridge: the local stdio entry an MCP client spawns.
 jack bridge --config /etc/jack/bridge.json
 ```
 
-Client config used by `jack enroll` and `jack bridge` (`bridge.json` points at the gateway instead of the upstream). `server_public_key` and `server_kid` are provisioned out of band from the keygen public file (`/etc/jack/server.public.json`):
+Client config of the ordinary user (`/etc/jack/bridge.json`). `server_public_key` and `server_kid` are provisioned out of band from the keygen public file (`/etc/jack/server.public.json`):
 
 ```json
 {
@@ -80,13 +99,15 @@ Client config used by `jack enroll` and `jack bridge` (`bridge.json` points at t
   "aud": "jack-gateway",
   "server_public_key": "<base64url server public key>",
   "server_kid": "<server key id>",
-  "key_file": "/etc/jack/admin-user.seed",
+  "key_file": "/etc/jack/agent.seed",
   "key_format": "raw-seed",
   "call_timeout_ms": 10000
 }
 ```
 
-Gateway config (`/etc/jack/gateway.json`; the optional `durable_nonces` profile selects the durable nonce store — omit it for the volatile in-memory store):
+The administrator's config (`/etc/jack/admin.json`) is the same except `"key_file": "/etc/jack/admin.seed"`. Outside a trial, keep `admin.seed` where the account that runs the MCP client cannot read it (another OS account or another machine), and generate `agent.seed` where the bridge runs: `user-create` needs only its public file.
+
+Gateway config (`/etc/jack/gateway.json`). `native_admin` lets an administrator run `user-create` through the gateway. This example uses the volatile in-memory nonce store; the optional `durable_nonces` profile needs a store created first with `jack nonce-init-unused` ([operations](docs/operations.md#nonce-store-configuration)):
 
 ```json
 {
@@ -99,11 +120,7 @@ Gateway config (`/etc/jack/gateway.json`; the optional `durable_nonces` profile 
   "upstream_url": "http://upstream/mcp",
   "call_timeout_ms": 10000,
   "max_concurrent": 8,
-  "durable_nonces": {
-    "path": "/var/lib/jack/nonces.bolt",
-    "deployment_id": "<deployment id>",
-    "window": 30
-  }
+  "native_admin": true
 }
 ```
 
@@ -136,16 +153,16 @@ The server can rotate its response-signing key without re-pinning clients. One `
 
 | # | Limitation |
 |---|---|
-| 1 | Recovery after an abnormal stop (kill, OOM, power loss) is a manual operator procedure: nonce and ring stores stay dirty/unknown and every entry point refuses to serve (fail closed) until it completes. The Go CLI ships `nonce-inspect` and `nonce-reconcile-terminal`; Rust and TypeScript expose library recovery functions only ([docs/operations.md](docs/operations.md)). |
+| 1 | Recovery after a process crash or kill (OOM included) is a manual operator procedure: nonce and ring stores stay dirty/unknown and every entry point refuses to serve (fail closed) until it completes. After a power loss or OS crash an older state can come back and open normally where the file system does not keep the latest writes; startup cannot detect it. All three SDKs ship `nonce-inspect` and `nonce-reconcile-terminal`; each works only with a store of its own SDK ([docs/operations.md](docs/operations.md)). |
 | 2 | One owner of the nonce/ring state per deployment; no cluster or HA mode. |
 | 3 | Legacy gateway profile refuses upstream event-stream answers with signed 501; modern-capable profiles support signed streams only with `Jack-Accept: s1` (see [operations](docs/operations.md)). |
 | 4 | Legacy CLI profile: bounded Streamable HTTP 2025-11-25 entered through stdio, one JSON-RPC object per POST, no sessions, no GET stream. |
 | 5 | Signatures do not cover arbitrary headers and provide no confidentiality; TLS is the transport's job. |
-| 6 | On Windows the CLI stores fail closed by design; the SDKs are tested on Windows and macOS in CI, and their durable nonce and rotation stores run on Linux (strict profile), on Windows (Windows profile) and on every other platform (portable profile), with no privacy checks outside Linux (the operator protects the store directory). |
+| 6 | The gateway, bridge and events receiver do not run on Windows; the management commands do. The SDKs are tested on Windows and macOS in CI, and their durable nonce and rotation stores run on Linux (strict profile), on Windows (Windows profile) and on every other platform (portable profile), with no privacy checks outside Linux (the operator protects the store directory). |
 | 7 | Audit delivery is best effort. |
 | 8 | Rust and TypeScript are covered by deterministic property/mutation tests and a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign). |
 | 9 | The release has had no human or third-party audit. It has had an internal pre-review ([docs/security-review-package.md](docs/security-review-package.md)) and AI reviews and an AI security audit that read the source without running it ([docs/independent-review.md](docs/independent-review.md)). |
-| 10 | All three SDKs ship the durable nonce store (file-backed stores on Linux, Windows and, via the portable profile, macOS and every other platform; explicit opt-in; no privacy checks outside Linux). The operator recovery CLI commands exist only in the Go `jack` CLI; Rust and TypeScript expose library recovery functions only. |
+| 10 | All three SDKs ship the durable nonce store (file-backed stores on Linux, Windows and, via the portable profile, macOS and every other platform; explicit opt-in; no privacy checks outside Linux). Operator recovery commands exist in all three SDKs; a store is readable only by the SDK that created it. |
 | 11 | A forward clock jump latches the durable stores unsafe for good and no command in any SDK clears the latch, and unauthenticated load is limited only by the gateway's global admission limits; see "Operational limits to plan for" in [docs/operations.md](docs/operations.md). |
 
 See also [docs/operations.md](docs/operations.md) and [docs/threat-model.md](docs/threat-model.md).
@@ -177,7 +194,7 @@ The MCP 2026-07-28 modern profile adds validated metadata mirrors, optional sign
 
 ## Checks
 
-Standing CI lanes: go (ubuntu+windows), go race, Go CLI binary process qualification, Go CLI native Darwin process qualification, Go CLI portable artifact qualification, fixture freshness, rust (ubuntu+windows), rust 1.88 check, ts (ubuntu+windows at node 20/22), 3x3 interop matrix, 3x3 rotation interop matrix, 3x3 credential-transfer matrix, official MCP SDK end-to-end job, consumer ts/rust/go, coverage (go/rust/ts), bounded Go fuzz campaign, licences, six vulnerability scans, and spec fixtures. These are configured checks, not claimed results.
+Standing CI lanes: go (ubuntu+windows), go race, Go CLI binary process qualification, Go CLI native Darwin process qualification, Go CLI portable artifact qualification, fixture freshness, rust (ubuntu+windows), rust 1.88 check, ts (ubuntu+windows at node 20/22), 3x3 interop matrix, 3x3 rotation interop matrix, 3x3 credential-transfer matrix, management-command identity tests (Linux and Windows) and cross test, official MCP SDK end-to-end job, consumer ts/rust/go, coverage (go/rust/ts), bounded Go fuzz campaign, licences, six vulnerability scans, and spec fixtures. These are configured checks, not claimed results.
 
 ## Licence
 

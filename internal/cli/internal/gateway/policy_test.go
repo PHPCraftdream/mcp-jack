@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -13,9 +14,9 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
 
@@ -100,11 +101,42 @@ func TestGatewayNativeAdminPolicyKeepsFixedAllowlist(t *testing.T) {
 				t.Fatal("server response identity admitted as native client")
 			}
 		}
-		for _, tool := range []string{server.ToolWhoAmI, server.ToolRotateKey, "jack.server.key", "jack.admin.unknown", "external.tool"} {
+		for _, tool := range []string{server.ToolWhoAmI, server.ToolRotateKey} {
+			_, refusal := policy.Call(&server.NativeCall{Tool: tool, Kid: "caller"})
+			if refusal == nil || refusal.Code != jack.CodeUnknownKey {
+				t.Fatalf("%s did not reach native authorization: %v", tool, refusal)
+			}
+			_, refusal = policy.Call(&server.NativeCall{Tool: tool, Kid: "server"})
+			if refusal == nil || refusal.Code != jack.CodeOperationDenied {
+				t.Fatal("server response identity admitted as native client")
+			}
+		}
+		for _, tool := range []string{"jack.server.key", "jack.admin.unknown", "external.tool"} {
 			_, refusal := policy.Call(&server.NativeCall{Tool: tool, Kid: "caller"})
 			if refusal == nil || refusal.Code != jack.CodeOperationDenied {
 				t.Fatal("opt-in expanded beyond fixed admin allowlist")
 			}
+		}
+	}
+}
+
+func TestGatewayRefusesRotationToServerKeys(t *testing.T) {
+	encoded := func(seed byte) (string, string) {
+		public := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+		return jack.EncodeBase64URL(public), jack.KeyID(public)
+	}
+	anchorKey, anchor := encoded(1)
+	nextKey, next := encoded(2)
+	otherKey, _ := encoded(3)
+	policy := gatewayNative{native: server.NewNativeTools(server.NativeOptions{}), serverKID: anchor, serverKIDs: map[string]bool{next: true}}
+	for key, code := range map[string]string{anchorKey: jack.CodeOperationDenied, nextKey: jack.CodeOperationDenied, otherKey: jack.CodeUnknownKey} {
+		arguments, err := json.Marshal(map[string]string{"public_key": key, "proof": "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, refusal := policy.Call(&server.NativeCall{Tool: server.ToolRotateKey, Kid: "caller", Arguments: arguments})
+		if refusal == nil || refusal.Code != code {
+			t.Fatalf("rotation target: %v, want %s", refusal, code)
 		}
 	}
 }
@@ -364,5 +396,33 @@ func TestBoundedGatewayStateKeepsTheLiveInviteCheck(t *testing.T) {
 	}
 	if !(boundedState{memory}).HasLiveInvite(100) || (boundedState{memory}).HasLiveInvite(101) {
 		t.Fatal("the wrapper does not follow the expiry of the stored invite")
+	}
+}
+
+// TestBoundedGatewayStateDropsOldestUsedInvites: records of used invites are
+// history and must not stop an administrator from creating new ones.
+func TestBoundedGatewayStateDropsOldestUsedInvites(t *testing.T) {
+	state := server.NewMemoryState()
+	bounded := boundedState{state}
+	if err := bounded.Update(func(edit *server.StateEdit) error {
+		for index := range maxInvites {
+			usedAt := int64(5000 - index)
+			edit.PutInvite(server.InviteRecord{InviteID: strconv.Itoa(index), UsedBy: "someone", UsedAt: &usedAt})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bounded.Update(func(edit *server.StateEdit) error {
+		edit.PutInvite(server.InviteRecord{InviteID: "open"})
+		return nil
+	}); err != nil {
+		t.Fatalf("used invites block a new one: %v", err)
+	}
+	if _, ok := state.LookupInvite("open"); !ok || len(state.View().Invites) != maxInvites {
+		t.Fatalf("stored invites = %d, open one found = %v", len(state.View().Invites), ok)
+	}
+	if _, ok := state.LookupInvite(strconv.Itoa(maxInvites - 1)); ok {
+		t.Fatal("a newer used invite was dropped instead of the oldest")
 	}
 }

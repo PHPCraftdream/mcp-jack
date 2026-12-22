@@ -28,7 +28,8 @@ import type { NonceStore } from "./registry/nonce.js";
 import type { DurableAdmission } from "./durable/admission.js";
 import { rememberResultFinish } from "./durable/finish.js";
 import type { RegistryEntry, StateStore } from "./registry/state.js";
-import { inviteIdOf } from "./registry/state.js";
+import { inviteLive } from "./registry/state.js";
+import { parseInviteProof } from "./internal/invite-proof.js";
 import { parseJsonRaw } from "../core/json-raw.js";
 import type { JsonValue, RawJsonNode } from "../core/json-raw.js";
 export { parseJsonRaw } from "../core/json-raw.js";
@@ -392,7 +393,10 @@ export class Verifier {
     return this.serverKeys !== undefined;
   }
 
-  /** Runs the pipeline of spec 01 section 4 / spec 02 section 4; stops at the first failing step. */
+  /**
+   * Runs the pipeline of spec 01 section 4 / spec 02 section 4; stops at the first failing step.
+   * With `durable` set, call finishAdmission(result) once the answer is produced.
+   */
   verify(req: VerifyRequest): VerifyResult {
     const now = this.now();
     // Fail closed on a broken injected clock: NaN/undefined makes every
@@ -439,7 +443,7 @@ export class Verifier {
       }
       caller = entry;
     } else {
-      const enrolled = this.enrollmentKey(req, auth.kid, effective);
+      const enrolled = this.enrollmentKey(req, auth, effective);
       if ("rejection" in enrolled) {
         return enrolled.rejection;
       }
@@ -506,7 +510,18 @@ export class Verifier {
         forwardHeaders: [],
         rpcRefusal: undefined,
       };
-      const done = this.authorize(req, auth, outcome.finalNow, caller, b);
+      let done: ResultBuilder;
+      try {
+        done = this.authorize(req, auth, outcome.finalNow, caller, b);
+      } catch (error) {
+        // No result will carry the lease: release it here. The nonce stays committed.
+        try {
+          outcome.finish();
+        } catch {
+          /* the original error wins */
+        }
+        throw error;
+      }
       const res: VerifyResult = {
         accepted: done.accepted,
         kid: auth.kid,
@@ -777,11 +792,11 @@ export class Verifier {
    * The one exception to "unknown key is rejected" (spec 01 section 4, spec
    * 03 section 3.2): an unregistered kid is accepted only for a POST
    * tools/call of jack.enroll whose submitted public key is valid and hashes
-   * to kid and whose `code` names a live invite (read-only check, before any
-   * signature or nonce work). Returns the SUBMITTED key to verify against, or
+   * to kid and whose arguments prove a live invite (read-only check, before the
+   * request signature or nonce work). Returns the SUBMITTED key to verify against, or
    * a rejection Result (never throws JackError).
    */
-  private enrollmentKey(req: VerifyRequest, kid: string, now: number): { key: Uint8Array } | { rejection: VerifyResult } {
+  private enrollmentKey(req: VerifyRequest, auth: RequestAuth, now: number): { key: Uint8Array } | { rejection: VerifyResult } {
     const unknown = { rejection: rejected(401, Code.UNKNOWN_KEY, "unknown key") };
     if (req.method !== "POST") return unknown;
     // Without a live invite the answer is known before the body is parsed, so
@@ -802,7 +817,11 @@ export class Verifier {
     }
     if (!isPlainObject(argsNode.value) || argsNode.members === undefined) return unknown;
     // Gate before any key handling: an unknown kid must not probe key validity without an invite.
-    if (!liveInvite(this.state, argsNode.members.get("code")?.value, now)) return unknown;
+    // The lookup comes first, so a request that names no live invite costs no signature check.
+    const proof = parseInviteProof(argsNode.members);
+    const invite = proof === undefined ? undefined : this.state.lookupInvite(proof.inviteId);
+    if (proof === undefined || invite === undefined || !inviteLive(invite, now)) return unknown;
+    if (!proof.verifies(this.aud, auth.kid, auth.ts)) return unknown;
     const pkNode = argsNode.members.get("public_key");
     if (pkNode === undefined || typeof pkNode.value !== "string") return unknown;
     const submitted = pkNode.value;
@@ -819,23 +838,9 @@ export class Verifier {
     if (validatePublicKey(key) !== null) {
       return { rejection: rejected(400, Code.KEY_REJECTED, "public key is not acceptable") };
     }
-    if (keyId(key) !== kid) return unknown;
+    if (keyId(key) !== auth.kid) return unknown;
     return { key };
   }
-}
-
-/** Whether `code` is a canonical invite code naming a stored invite that is still valid at now (read-only). */
-function liveInvite(state: StateStore, code: unknown, now: number): boolean {
-  if (typeof code !== "string") return false;
-  let raw: Uint8Array;
-  try {
-    raw = decodeBase64URLFixed(code, 32);
-  } catch (err) {
-    if (err instanceof BadBase64UrlError) return false;
-    throw err;
-  }
-  const invite = state.lookupInvite(inviteIdOf(raw));
-  return invite !== undefined && now < invite.expiresAt;
 }
 
 /** Builds a rejection result (kid "" because authentication never completed). */

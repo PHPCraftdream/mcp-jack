@@ -116,7 +116,7 @@ const allowed = /^(?:package\.json|README\.md|LICENSE-MIT|LICENSE-APACHE|dist\/(
 for (const member of members) {
   if (!allowed.test(member)) fail(`npm pack included a forbidden member: ${member}`);
 }
-for (const required of ["package.json", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "dist/index.js", "dist/index.d.ts"]) {
+for (const required of ["package.json", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "dist/index.js", "dist/index.d.ts", "dist/commands/index.js", "dist/commands/index.d.ts"]) {
   if (!members.includes(required)) fail(`npm pack omitted required member: ${required}`);
 }
 if (packedInfo.filename !== path.basename(archivePath)) fail("npm pack returned an unexpected archive filename");

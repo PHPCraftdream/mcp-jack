@@ -179,6 +179,8 @@ type InviteSummary struct {
 	CreatedAt     int64  `json:"created_at"`
 	ExpiresAt     int64  `json:"expires_at"`
 	KeyTTLSeconds *int64 `json:"key_ttl_seconds,omitempty"`
+	UsedBy        string `json:"used_by,omitempty"`
+	UsedAt        *int64 `json:"used_at,omitempty"`
 }
 
 // AfterState summarizes the durable sequence state after a step ran: the full
@@ -246,6 +248,8 @@ type InviteRecord struct {
 	CreatedAt     int64  `json:"created_at"`
 	ExpiresAt     int64  `json:"expires_at"`
 	KeyTTLSeconds *int64 `json:"key_ttl_seconds,omitempty"`
+	UsedBy        string `json:"used_by,omitempty"`
+	UsedAt        *int64 `json:"used_at,omitempty"`
 }
 
 // SequenceState is the initial state of an admin sequence case.
@@ -328,6 +332,27 @@ type KeyVectors struct {
 	Cases []KeyCase `json:"cases"`
 }
 
+// EnrollCase is one enrollment proof vector: the invite key derived from a
+// code, the invite id, the signed text and the proof.
+type EnrollCase struct {
+	ID                 string   `json:"id"`
+	Code               string   `json:"code"`
+	SeedHex            string   `json:"seed_hex"`
+	InviteKey          string   `json:"invite_key"`
+	InviteID           string   `json:"invite_id"`
+	Aud                string   `json:"aud"`
+	Kid                string   `json:"kid"`
+	Name               string   `json:"name"`
+	TS                 int64    `json:"ts"`
+	SigningStringLines []string `json:"signing_string_lines"`
+	InviteProof        string   `json:"invite_proof"`
+}
+
+// EnrollVectors is enroll-vectors.json.
+type EnrollVectors struct {
+	Cases []EnrollCase `json:"cases"`
+}
+
 // LoadCase is one load-time validation vector. Document stays raw JSON: the
 // invalid cases intentionally contain fields the typed registry form rejects,
 // so typed strict decoding of the fixture itself would fail.
@@ -397,6 +422,13 @@ func LoadResponseVectors() (ResponseVectors, error) {
 func LoadKeyVectors() (KeyVectors, error) {
 	var v KeyVectors
 	err := decodeFixture("key-vectors.json", &v)
+	return v, err
+}
+
+// LoadEnrollVectors loads enroll-vectors.json.
+func LoadEnrollVectors() (EnrollVectors, error) {
+	var v EnrollVectors
+	err := decodeFixture("enroll-vectors.json", &v)
 	return v, err
 }
 

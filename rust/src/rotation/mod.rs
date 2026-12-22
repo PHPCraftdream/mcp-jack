@@ -6,7 +6,7 @@ mod trust_client;
 mod trust_store;
 mod wire;
 
-use server_side::{server_provider, server_store, server_store_format};
+use server_side::{server_inspect, server_provider, server_store, server_store_format};
 use snapshot::trust_json_wire;
 use snapshot::{server_key, server_state, server_state_json, trust, trust_json};
 use trust_client::controller;
@@ -17,7 +17,10 @@ use trust_store::store_tests;
 use trust_store::{private_file, store, store_format};
 use wire::{chain, json_object, page, record, result, sign};
 
-pub use controller::{RotationController, RotationRefreshResult, RotationResponse};
+pub use controller::{
+    RotationController, RotationRefreshError, RotationRefreshResult, RotationResponse,
+};
+pub use server_inspect::{inspect_server, ServerInspection};
 pub use server_provider::{
     PinnedRotationSigner, RotationPublication, RotationServerKey, RotationServerProvider,
 };

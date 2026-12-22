@@ -93,7 +93,7 @@ jobs:
             freebsd-version
             pw useradd -n tester -m -s /bin/sh
             chown -R tester "$GITHUB_WORKSPACE"
-            su tester -c 'test "$(id -u)" != 0 && cd "$GITHUB_WORKSPACE" && go version && go test -count=1 . ./durable/... ./client/... ./server/... ./rotation/... ./webhook/... && cd rust && rustc --version && cargo test --locked --all-features'
+            su tester -c 'test "$(id -u)" != 0 && cd "$GITHUB_WORKSPACE" && go version && go test -count=1 . ./durable/... ./client/... ./server/... ./rotation/... ./webhook/... ./commands/... ./internal/cmdkit/... ./internal/strictjson/... && cd rust && rustc --version && cargo test --locked --all-features'
 
   go-race:
     name: go race
@@ -329,6 +329,77 @@ jobs:
       - run: node interop/run.mjs --self-test
       - name: Run the matrix
         run: node interop/run.mjs
+
+  command-identity:
+    name: command identity (go, rust, ts, jack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [go, rust, ts, fixtures]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            rust
+            interop/rust
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Build Go executables
+        run: |
+          go build -o interop/bin/go-command-host ./interop/go/commandhost
+          go build -o interop/bin/jack ./cmd/jack
+          go build -o interop/bin/go-server ./interop/go/server
+      - name: Build Rust executables
+        working-directory: interop/rust
+        run: cargo build --locked --release --bin command-host --bin interop-server
+      - name: Build TypeScript executables
+        working-directory: ts
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - run: node interop/commands/identity.mjs --self-test
+      - name: Run the identity test
+        run: node interop/commands/identity.mjs
+      - name: Run the cross test
+        run: node interop/commands/matrix.mjs
+
+  command-identity-windows:
+    name: command identity (go, rust, ts; windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    needs: [go, rust, ts, fixtures]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            rust
+            interop/rust
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Build Go executables
+        shell: bash
+        run: go build -o "interop/bin/go-command-host$(go env GOEXE)" ./interop/go/commandhost
+      - name: Build Rust executables
+        working-directory: interop/rust
+        run: cargo build --locked --release --bin command-host
+      - name: Build TypeScript executables
+        working-directory: ts
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Run the identity test
+        run: node interop/commands/identity.mjs --subjects go,rust,ts
 
   rotation-interop:
     name: rotation interop matrix (3x3)

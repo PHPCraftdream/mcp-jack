@@ -1,0 +1,2855 @@
+{
+  "version": 1,
+  "default_program": "jack",
+  "commands": [
+    {
+      "name": "keygen",
+      "scope": "local",
+      "role": [
+        "server",
+        "user"
+      ],
+      "options": [
+        {
+          "name": "secret",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "public",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": null,
+      "role_groups": {
+        "server": "server",
+        "user": "client"
+      }
+    },
+    {
+      "name": "bootstrap",
+      "scope": "local",
+      "options": [
+        {
+          "name": "state",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "invite-file",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": null,
+      "group": "server"
+    },
+    {
+      "name": "enroll",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "invite-file",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "name",
+          "kind": "name",
+          "required": true
+        }
+      ],
+      "output": null,
+      "group": "client"
+    },
+    {
+      "name": "whoami",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "kid",
+          "name",
+          "admin",
+          "not_before",
+          "not_after"
+        ]
+      },
+      "group": "client"
+    },
+    {
+      "name": "key-rotate",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "new-key-file",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "kid"
+        ]
+      },
+      "group": "client"
+    },
+    {
+      "name": "user-list",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "array",
+        "members": [
+          "kid",
+          "public_key",
+          "name",
+          "admin",
+          "not_before",
+          "not_after"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "user-get",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "kid",
+          "kind": "id",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "kid",
+          "public_key",
+          "name",
+          "admin",
+          "not_before",
+          "not_after"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "user-create",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "public",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "name",
+          "kind": "name",
+          "required": true
+        },
+        {
+          "name": "admin",
+          "kind": "boolean",
+          "required": true
+        },
+        {
+          "name": "not-before",
+          "kind": "integer",
+          "required": false,
+          "min": 0,
+          "max": 999999999999
+        },
+        {
+          "name": "not-after",
+          "kind": "integer",
+          "required": false,
+          "min": 0,
+          "max": 999999999999
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "kid"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "user-set-admin",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "kid",
+          "kind": "id",
+          "required": true
+        },
+        {
+          "name": "admin",
+          "kind": "boolean",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "kid",
+          "admin"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "user-revoke",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "kid",
+          "kind": "id",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "kid"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "invite-create",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "invite-file",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "admin",
+          "kind": "boolean",
+          "required": true
+        },
+        {
+          "name": "ttl-seconds",
+          "kind": "integer",
+          "required": false,
+          "min": 1,
+          "max": 604800
+        },
+        {
+          "name": "key-ttl-seconds",
+          "kind": "integer",
+          "required": false,
+          "min": 1,
+          "max": 31536000
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "invite_id",
+          "expires_at"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "invite-list",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "array",
+        "members": [
+          "invite_id",
+          "admin",
+          "created_by",
+          "created_at",
+          "expires_at"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "invite-list-used",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "array",
+        "members": [
+          "invite_id",
+          "admin",
+          "created_by",
+          "created_at",
+          "expires_at",
+          "used_by",
+          "used_at"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "invite-revoke",
+      "scope": "remote",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "invite-id",
+          "kind": "id",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "invite_id"
+        ]
+      },
+      "group": "admin"
+    },
+    {
+      "name": "nonce-init-unused",
+      "scope": "local",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "confirm-unused-deployment",
+          "kind": "text",
+          "required": true
+        }
+      ],
+      "output": null,
+      "group": "server"
+    },
+    {
+      "name": "nonce-inspect",
+      "scope": "local",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "version",
+          "deployment_id",
+          "store_id",
+          "store_generation",
+          "owner_generation",
+          "window",
+          "high_water",
+          "dirty",
+          "unsafe",
+          "hash",
+          "live",
+          "intents",
+          "tombstones"
+        ]
+      },
+      "group": "server"
+    },
+    {
+      "name": "nonce-reconcile-terminal",
+      "scope": "local",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "expected-hash",
+          "kind": "id",
+          "required": true
+        },
+        {
+          "name": "receipt-file",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "confirm-no-redelivery",
+          "kind": "text",
+          "required": true
+        }
+      ],
+      "output": null,
+      "group": "server"
+    },
+    {
+      "name": "server-key-init-unused",
+      "scope": "local",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "confirm-unused-endpoint",
+          "kind": "text",
+          "required": true
+        },
+        {
+          "name": "confirm-unused-aud",
+          "kind": "text",
+          "required": true
+        }
+      ],
+      "output": null,
+      "group": "server"
+    },
+    {
+      "name": "server-key-status",
+      "scope": "local",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "store_id",
+          "owner_generation",
+          "window",
+          "high_water",
+          "clock_revision",
+          "unsafe",
+          "dirty",
+          "fenced",
+          "state_revision",
+          "head_ordinal",
+          "head_hash",
+          "retained_keys",
+          "publication_present"
+        ]
+      },
+      "group": "server"
+    },
+    {
+      "name": "server-key-announce",
+      "scope": "local",
+      "options": [
+        {
+          "name": "config",
+          "kind": "path",
+          "required": true
+        },
+        {
+          "name": "reference",
+          "kind": "text",
+          "required": true
+        },
+        {
+          "name": "kid",
+          "kind": "id",
+          "required": true
+        }
+      ],
+      "output": {
+        "shape": "object",
+        "members": [
+          "ordinal",
+          "hash",
+          "published_at",
+          "activates_at",
+          "state_revision",
+          "record"
+        ]
+      },
+      "group": "server"
+    }
+  ],
+  "help": [
+    "{program} keygen server|user --secret FILE --public FILE",
+    "{program} bootstrap --state FILE --invite-file FILE",
+    "{program} enroll --config FILE --invite-file FILE --name NAME",
+    "{program} whoami --config FILE",
+    "{program} key-rotate --config FILE --new-key-file FILE",
+    "{program} user-list --config FILE",
+    "{program} user-get --config FILE --kid KID",
+    "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+    "{program} user-set-admin --config FILE --kid KID --admin true|false",
+    "{program} user-revoke --config FILE --kid KID",
+    "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+    "{program} invite-list --config FILE",
+    "{program} invite-list-used --config FILE",
+    "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+    "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+    "{program} nonce-inspect --config FILE",
+    "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+    "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+    "{program} server-key-status --config FILE",
+    "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+    "{program} help",
+    "",
+    "Every FILE is an absolute path. TIME is in Unix seconds.",
+    "Commands with --config that reach a server send one signed request and never repeat it.",
+    "After a failed remote command the result is unknown: look at the server's state before you try again.",
+    "invite-create writes the code only to the new private file; after an error the file is kept.",
+    "key-rotate writes the new key before the request and does not change the config.",
+    "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+    "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+    "The server that uses a store must be stopped before a nonce or server-key command."
+  ],
+  "messages": {
+    "usage": "invalid command or options; see help",
+    "config": "invalid configuration or private storage",
+    "protocol": "unsupported or invalid protocol message",
+    "remote": "remote call failed; no retry performed",
+    "status": "authenticated HTTP {status}; no retry performed",
+    "enroll-401": "enroll rejected with HTTP 401; the invite may be invalid, expired or already used, or the key unknown",
+    "cancelled": "operation cancelled or deadline exceeded"
+  },
+  "argument_cases": [
+    {
+      "id": "keygen-server",
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "keygen-user-any-order",
+      "args": [
+        "keygen",
+        "user",
+        "--public",
+        "{P}",
+        "--secret",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "keygen-no-role",
+      "args": [
+        "keygen",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "keygen-unknown-role",
+      "args": [
+        "keygen",
+        "admin",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "keygen-role-last",
+      "args": [
+        "keygen",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}",
+        "user"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "keygen-two-roles",
+      "args": [
+        "keygen",
+        "user",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "role-on-other-command",
+      "args": [
+        "bootstrap",
+        "server",
+        "--state",
+        "{P}",
+        "--invite-file",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "no-arguments",
+      "args": [],
+      "accepted": false
+    },
+    {
+      "id": "empty-command",
+      "args": [
+        ""
+      ],
+      "accepted": false
+    },
+    {
+      "id": "unknown-command",
+      "args": [
+        "user-delete",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "abbreviated-command",
+      "args": [
+        "user",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "command-case",
+      "args": [
+        "User-List",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "service-is-not-a-command",
+      "args": [
+        "gateway",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "help-with-argument",
+      "args": [
+        "help",
+        "keygen"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "command-help",
+      "args": [
+        "keygen",
+        "--help"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "short-help",
+      "args": [
+        "-h"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "option-before-command",
+      "args": [
+        "--config",
+        "{P}",
+        "user-list"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "user-list",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "missing-required",
+      "args": [
+        "user-list"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "missing-value",
+      "args": [
+        "user-list",
+        "--config"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "empty-value",
+      "args": [
+        "user-list",
+        "--config",
+        ""
+      ],
+      "accepted": false
+    },
+    {
+      "id": "equals-form",
+      "args": [
+        "user-list",
+        "--config={P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "single-dash",
+      "args": [
+        "user-list",
+        "-config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "option-case",
+      "args": [
+        "user-list",
+        "--Config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "abbreviated-option",
+      "args": [
+        "user-list",
+        "--conf",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "double-dash",
+      "args": [
+        "user-list",
+        "--",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "repeated-option",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "unknown-option",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "extra-argument",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}",
+        "extra"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "trailing-empty",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}",
+        ""
+      ],
+      "accepted": false
+    },
+    {
+      "id": "path-relative",
+      "args": [
+        "user-list",
+        "--config",
+        "client.json"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "path-dot-segment",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}{S}.{S}x"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "path-dotdot",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}{S}..{S}x"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "path-double-separator",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}{S}{S}x"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "path-trailing-separator",
+      "args": [
+        "user-list",
+        "--config",
+        "{P}{S}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "kid",
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "kid-short",
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "kid-padded",
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      ],
+      "accepted": false
+    },
+    {
+      "id": "kid-not-canonical",
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "kid-standard-alphabet",
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "kid-space",
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        " AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-false",
+      "args": [
+        "user-set-admin",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "--admin",
+        "false"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "boolean-TRUE",
+      "args": [
+        "user-set-admin",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "--admin",
+        "TRUE"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "boolean-1",
+      "args": [
+        "user-set-admin",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "--admin",
+        "1"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "boolean-yes",
+      "args": [
+        "user-set-admin",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "--admin",
+        "yes"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "boolean-true-space",
+      "args": [
+        "user-set-admin",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "--admin",
+        " true"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "name-64",
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "name-65",
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "name-space",
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "a b"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "name-newline",
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "a\n"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "name-not-ascii",
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "é"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "value-looks-like-option",
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "--name"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "user-create",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "times",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-before",
+        "0",
+        "--not-after",
+        "999999999999"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "times-equal",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-before",
+        "5",
+        "--not-after",
+        "5"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "times-reversed",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "4",
+        "--not-before",
+        "5"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "time-too-large",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "1000000000000"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-negative",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "-1"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-plus",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "+1"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-leading-zero",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "01"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-fraction",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "1.0"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-exponent",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "1e3"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-hex",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "0x10"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-space",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        " 1"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-underscore",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "1_000"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-huge",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "9999999999999999999999999999999999999999"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "integer-other-digits",
+      "args": [
+        "user-create",
+        "--config",
+        "{P}",
+        "--public",
+        "{P}",
+        "--name",
+        "dave",
+        "--admin",
+        "true",
+        "--not-after",
+        "١"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "invite-create",
+      "args": [
+        "invite-create",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--admin",
+        "false"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "ttl-limits",
+      "args": [
+        "invite-create",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--admin",
+        "false",
+        "--ttl-seconds",
+        "604800",
+        "--key-ttl-seconds",
+        "31536000"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "ttl-lowest",
+      "args": [
+        "invite-create",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--admin",
+        "false",
+        "--ttl-seconds",
+        "1",
+        "--key-ttl-seconds",
+        "1"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "ttl-zero",
+      "args": [
+        "invite-create",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--admin",
+        "false",
+        "--ttl-seconds",
+        "0"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "ttl-too-large",
+      "args": [
+        "invite-create",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--admin",
+        "false",
+        "--ttl-seconds",
+        "604801"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "key-ttl-zero",
+      "args": [
+        "invite-create",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--admin",
+        "false",
+        "--key-ttl-seconds",
+        "0"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "key-ttl-too-large",
+      "args": [
+        "invite-create",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--admin",
+        "false",
+        "--key-ttl-seconds",
+        "31536001"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "invite-create-no-admin",
+      "args": [
+        "invite-create",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "text-not-ascii",
+      "args": [
+        "nonce-init-unused",
+        "--config",
+        "{P}",
+        "--confirm-unused-deployment",
+        "развёртывание"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "reconcile",
+      "args": [
+        "nonce-reconcile-terminal",
+        "--config",
+        "{P}",
+        "--expected-hash",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "--receipt-file",
+        "{P}",
+        "--confirm-no-redelivery",
+        "x"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "announce",
+      "args": [
+        "server-key-announce",
+        "--config",
+        "{P}",
+        "--reference",
+        "next",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": true
+    }
+  ],
+  "config_cases": [
+    {
+      "id": "client-valid",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-whitespace",
+      "type": "client",
+      "accepted": true,
+      "document": " \n{\"version\" : 1,\"endpoint\" : \"https://mcp.test/mcp\",\"aud\" : \"https://mcp.test/mcp\",\"server_public_key\" : \"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\" : \"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\" : \"{P}\",\"key_format\" : \"raw-seed\",\"call_timeout_ms\" : 5000}\n"
+    },
+    {
+      "id": "client-escaped-name",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"\\u0076ersion\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-version-2",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":2,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-version-string",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":\"1\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-version-fraction",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1.0,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-version-exponent",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1e0,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-version-missing",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-version-null",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":null,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-duplicate",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-duplicate-escaped",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"\\u0076ersion\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-name-case",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"Version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-unknown",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"extra\":true,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-trailing",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}{}"
+    },
+    {
+      "id": "client-array",
+      "type": "client",
+      "accepted": false,
+      "document": "[{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}]"
+    },
+    {
+      "id": "client-null",
+      "type": "client",
+      "accepted": false,
+      "document": "null"
+    },
+    {
+      "id": "client-empty",
+      "type": "client",
+      "accepted": false,
+      "document": ""
+    },
+    {
+      "id": "client-bom",
+      "type": "client",
+      "accepted": false,
+      "document": "﻿{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-comma",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,}"
+    },
+    {
+      "id": "client-relative-path",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"file\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-path-dotdot",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}{S}..{S}x\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "nonce-valid",
+      "type": "nonce",
+      "accepted": true,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-whitespace",
+      "type": "nonce",
+      "accepted": true,
+      "document": " \n{\"version\" : 1,\"path\" : \"{P}\",\"deployment_id\" : \"prod\",\"window\" : 30}\n"
+    },
+    {
+      "id": "nonce-escaped-name",
+      "type": "nonce",
+      "accepted": true,
+      "document": "{\"\\u0076ersion\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-version-2",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":2,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-version-string",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":\"1\",\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-version-fraction",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1.0,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-version-exponent",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1e0,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-version-missing",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-version-null",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":null,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-duplicate",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-duplicate-escaped",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"\\u0076ersion\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-name-case",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"Version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-unknown",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"extra\":true,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-trailing",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}{}"
+    },
+    {
+      "id": "nonce-array",
+      "type": "nonce",
+      "accepted": false,
+      "document": "[{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}]"
+    },
+    {
+      "id": "nonce-null",
+      "type": "nonce",
+      "accepted": false,
+      "document": "null"
+    },
+    {
+      "id": "nonce-empty",
+      "type": "nonce",
+      "accepted": false,
+      "document": ""
+    },
+    {
+      "id": "nonce-bom",
+      "type": "nonce",
+      "accepted": false,
+      "document": "﻿{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-comma",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":30,}"
+    },
+    {
+      "id": "nonce-relative-path",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"file\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "nonce-path-dotdot",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}{S}..{S}x\",\"deployment_id\":\"prod\",\"window\":30}"
+    },
+    {
+      "id": "server-key-valid",
+      "type": "server-key",
+      "accepted": true,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-whitespace",
+      "type": "server-key",
+      "accepted": true,
+      "document": " \n{\"version\" : 1,\"store_file\" : \"{P}\",\"endpoint\" : \"https://mcp.test/mcp\",\"aud\" : \"https://mcp.test/mcp\",\"window\" : 30,\"anchor_kid\" : \"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\" : \"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\" : \"first\"}\n"
+    },
+    {
+      "id": "server-key-escaped-name",
+      "type": "server-key",
+      "accepted": true,
+      "document": "{\"\\u0076ersion\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-version-2",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":2,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-version-string",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":\"1\",\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-version-fraction",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1.0,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-version-exponent",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1e0,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-version-missing",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-version-null",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":null,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-duplicate",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-duplicate-escaped",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"\\u0076ersion\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-name-case",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"Version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-unknown",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"extra\":true,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-trailing",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}{}"
+    },
+    {
+      "id": "server-key-array",
+      "type": "server-key",
+      "accepted": false,
+      "document": "[{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}]"
+    },
+    {
+      "id": "server-key-null",
+      "type": "server-key",
+      "accepted": false,
+      "document": "null"
+    },
+    {
+      "id": "server-key-empty",
+      "type": "server-key",
+      "accepted": false,
+      "document": ""
+    },
+    {
+      "id": "server-key-bom",
+      "type": "server-key",
+      "accepted": false,
+      "document": "﻿{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-comma",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\",}"
+    },
+    {
+      "id": "server-key-relative-path",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"file\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-path-dotdot",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}{S}..{S}x\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "client-era-modern",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"era\":\"modern\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-era-auto",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"era\":\"auto\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-era-null",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"era\":null,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-era-unknown",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"era\":\"new\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-era-empty",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"era\":\"\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-http-loopback",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"endpoint\":\"http://127.0.0.1:8080/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-http-remote",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"http://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-aud-empty",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-aud-surrogate",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"\\ud800\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-kid-mismatch",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-key-padded",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw=\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-format-unknown",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-timeout-low",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":99}"
+    },
+    {
+      "id": "client-timeout-lowest",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":100}"
+    },
+    {
+      "id": "client-timeout-highest",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":30000}"
+    },
+    {
+      "id": "client-timeout-high",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":30001}"
+    },
+    {
+      "id": "client-timeout-fraction",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000.0}"
+    },
+    {
+      "id": "nonce-window-120",
+      "type": "nonce",
+      "accepted": true,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":120}"
+    },
+    {
+      "id": "nonce-window-121",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":121}"
+    },
+    {
+      "id": "nonce-window-0",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"prod\",\"window\":0}"
+    },
+    {
+      "id": "nonce-deployment-empty",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"\",\"window\":30}"
+    },
+    {
+      "id": "nonce-deployment-1024",
+      "type": "nonce",
+      "accepted": true,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"window\":30}"
+    },
+    {
+      "id": "nonce-deployment-1025",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"window\":30}"
+    },
+    {
+      "id": "nonce-deployment-1026-bytes",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"window\":30}"
+    },
+    {
+      "id": "nonce-deployment-surrogate",
+      "type": "nonce",
+      "accepted": false,
+      "document": "{\"version\":1,\"path\":\"{P}\",\"deployment_id\":\"\\udc00\",\"window\":30}"
+    },
+    {
+      "id": "server-key-window-120",
+      "type": "server-key",
+      "accepted": true,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":120,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-window-121",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":121,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-reference-empty",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"\"}"
+    },
+    {
+      "id": "server-key-reference-1025",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"
+    },
+    {
+      "id": "server-key-anchor-mismatch",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-endpoint-user",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://user:secret@mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-endpoint-fragment",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp#x\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-endpoint-relative",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\"}"
+    },
+    {
+      "id": "server-key-signers",
+      "type": "server-key",
+      "accepted": true,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\",\"signers\":[{\"reference\":\"a\",\"kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"seed_file\":\"{P}\"},{\"reference\":\"b\",\"kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"seed_file\":\"{P}\"}]}"
+    },
+    {
+      "id": "server-key-signers-empty",
+      "type": "server-key",
+      "accepted": true,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\",\"signers\":[]}"
+    },
+    {
+      "id": "server-key-signers-repeated",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\",\"signers\":[{\"reference\":\"a\",\"kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"seed_file\":\"{P}\"},{\"reference\":\"a\",\"kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"seed_file\":\"{P}\"}]}"
+    },
+    {
+      "id": "server-key-signers-null",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\",\"signers\":null}"
+    },
+    {
+      "id": "server-key-signers-unknown-member",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\",\"signers\":[{\"reference\":\"a\",\"kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"seed_file\":\"{P}\",\"x\":1}]}"
+    },
+    {
+      "id": "server-key-signers-relative",
+      "type": "server-key",
+      "accepted": false,
+      "document": "{\"version\":1,\"store_file\":\"{P}\",\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"window\":30,\"anchor_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"anchor_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"anchor_reference\":\"first\",\"signers\":[{\"reference\":\"a\",\"kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"seed_file\":\"seed\"}]}"
+    }
+  ],
+  "selections": [
+    {
+      "groups": [
+        "client"
+      ],
+      "names": [
+        "keygen",
+        "enroll",
+        "whoami",
+        "key-rotate"
+      ],
+      "help": [
+        "{program} keygen user --secret FILE --public FILE",
+        "{program} enroll --config FILE --invite-file FILE --name NAME",
+        "{program} whoami --config FILE",
+        "{program} key-rotate --config FILE --new-key-file FILE",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "key-rotate writes the new key before the request and does not change the config."
+      ]
+    },
+    {
+      "groups": [
+        "admin"
+      ],
+      "names": [
+        "user-list",
+        "user-get",
+        "user-create",
+        "user-set-admin",
+        "user-revoke",
+        "invite-create",
+        "invite-list",
+        "invite-list-used",
+        "invite-revoke"
+      ],
+      "help": [
+        "{program} user-list --config FILE",
+        "{program} user-get --config FILE --kid KID",
+        "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+        "{program} user-set-admin --config FILE --kid KID --admin true|false",
+        "{program} user-revoke --config FILE --kid KID",
+        "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+        "{program} invite-list --config FILE",
+        "{program} invite-list-used --config FILE",
+        "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "invite-create writes the code only to the new private file; after an error the file is kept."
+      ]
+    },
+    {
+      "groups": [
+        "server"
+      ],
+      "names": [
+        "keygen",
+        "bootstrap",
+        "nonce-init-unused",
+        "nonce-inspect",
+        "nonce-reconcile-terminal",
+        "server-key-init-unused",
+        "server-key-status",
+        "server-key-announce"
+      ],
+      "help": [
+        "{program} keygen server --secret FILE --public FILE",
+        "{program} bootstrap --state FILE --invite-file FILE",
+        "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+        "{program} nonce-inspect --config FILE",
+        "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+        "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+        "{program} server-key-status --config FILE",
+        "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        "The server that uses a store must be stopped before a nonce or server-key command."
+      ]
+    },
+    {
+      "groups": [
+        "client",
+        "admin"
+      ],
+      "names": [
+        "keygen",
+        "enroll",
+        "whoami",
+        "key-rotate",
+        "user-list",
+        "user-get",
+        "user-create",
+        "user-set-admin",
+        "user-revoke",
+        "invite-create",
+        "invite-list",
+        "invite-list-used",
+        "invite-revoke"
+      ],
+      "help": [
+        "{program} keygen user --secret FILE --public FILE",
+        "{program} enroll --config FILE --invite-file FILE --name NAME",
+        "{program} whoami --config FILE",
+        "{program} key-rotate --config FILE --new-key-file FILE",
+        "{program} user-list --config FILE",
+        "{program} user-get --config FILE --kid KID",
+        "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+        "{program} user-set-admin --config FILE --kid KID --admin true|false",
+        "{program} user-revoke --config FILE --kid KID",
+        "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+        "{program} invite-list --config FILE",
+        "{program} invite-list-used --config FILE",
+        "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "invite-create writes the code only to the new private file; after an error the file is kept.",
+        "key-rotate writes the new key before the request and does not change the config."
+      ]
+    },
+    {
+      "groups": [
+        "client",
+        "server"
+      ],
+      "names": [
+        "keygen",
+        "bootstrap",
+        "enroll",
+        "whoami",
+        "key-rotate",
+        "nonce-init-unused",
+        "nonce-inspect",
+        "nonce-reconcile-terminal",
+        "server-key-init-unused",
+        "server-key-status",
+        "server-key-announce"
+      ],
+      "help": [
+        "{program} keygen server|user --secret FILE --public FILE",
+        "{program} bootstrap --state FILE --invite-file FILE",
+        "{program} enroll --config FILE --invite-file FILE --name NAME",
+        "{program} whoami --config FILE",
+        "{program} key-rotate --config FILE --new-key-file FILE",
+        "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+        "{program} nonce-inspect --config FILE",
+        "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+        "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+        "{program} server-key-status --config FILE",
+        "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "key-rotate writes the new key before the request and does not change the config.",
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        "The server that uses a store must be stopped before a nonce or server-key command."
+      ]
+    },
+    {
+      "groups": [
+        "admin",
+        "server"
+      ],
+      "names": [
+        "keygen",
+        "bootstrap",
+        "user-list",
+        "user-get",
+        "user-create",
+        "user-set-admin",
+        "user-revoke",
+        "invite-create",
+        "invite-list",
+        "invite-list-used",
+        "invite-revoke",
+        "nonce-init-unused",
+        "nonce-inspect",
+        "nonce-reconcile-terminal",
+        "server-key-init-unused",
+        "server-key-status",
+        "server-key-announce"
+      ],
+      "help": [
+        "{program} keygen server --secret FILE --public FILE",
+        "{program} bootstrap --state FILE --invite-file FILE",
+        "{program} user-list --config FILE",
+        "{program} user-get --config FILE --kid KID",
+        "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+        "{program} user-set-admin --config FILE --kid KID --admin true|false",
+        "{program} user-revoke --config FILE --kid KID",
+        "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+        "{program} invite-list --config FILE",
+        "{program} invite-list-used --config FILE",
+        "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+        "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+        "{program} nonce-inspect --config FILE",
+        "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+        "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+        "{program} server-key-status --config FILE",
+        "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "invite-create writes the code only to the new private file; after an error the file is kept.",
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        "The server that uses a store must be stopped before a nonce or server-key command."
+      ]
+    },
+    {
+      "groups": [
+        "client",
+        "admin",
+        "server"
+      ],
+      "names": [
+        "keygen",
+        "bootstrap",
+        "enroll",
+        "whoami",
+        "key-rotate",
+        "user-list",
+        "user-get",
+        "user-create",
+        "user-set-admin",
+        "user-revoke",
+        "invite-create",
+        "invite-list",
+        "invite-list-used",
+        "invite-revoke",
+        "nonce-init-unused",
+        "nonce-inspect",
+        "nonce-reconcile-terminal",
+        "server-key-init-unused",
+        "server-key-status",
+        "server-key-announce"
+      ],
+      "help": [
+        "{program} keygen server|user --secret FILE --public FILE",
+        "{program} bootstrap --state FILE --invite-file FILE",
+        "{program} enroll --config FILE --invite-file FILE --name NAME",
+        "{program} whoami --config FILE",
+        "{program} key-rotate --config FILE --new-key-file FILE",
+        "{program} user-list --config FILE",
+        "{program} user-get --config FILE --kid KID",
+        "{program} user-create --config FILE --public FILE --name NAME --admin true|false [--not-before TIME] [--not-after TIME]",
+        "{program} user-set-admin --config FILE --kid KID --admin true|false",
+        "{program} user-revoke --config FILE --kid KID",
+        "{program} invite-create --config FILE --invite-file FILE --admin true|false [--ttl-seconds N] [--key-ttl-seconds N]",
+        "{program} invite-list --config FILE",
+        "{program} invite-list-used --config FILE",
+        "{program} invite-revoke --config FILE --invite-id INVITE_ID",
+        "{program} nonce-init-unused --config FILE --confirm-unused-deployment DEPLOYMENT_ID",
+        "{program} nonce-inspect --config FILE",
+        "{program} nonce-reconcile-terminal --config FILE --expected-hash HASH --receipt-file FILE --confirm-no-redelivery INTENT_ID",
+        "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
+        "{program} server-key-status --config FILE",
+        "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
+        "{program} help",
+        "",
+        "Every FILE is an absolute path. TIME is in Unix seconds.",
+        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "After a failed remote command the result is unknown: look at the server's state before you try again.",
+        "invite-create writes the code only to the new private file; after an error the file is kept.",
+        "key-rotate writes the new key before the request and does not change the config.",
+        "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+        "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+        "The server that uses a store must be stopped before a nonce or server-key command."
+      ]
+    }
+  ],
+  "group_cases": [
+    {
+      "id": "client-keygen-user",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-keygen-server",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-whoami",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "whoami",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-enroll",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "a"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-bootstrap",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "bootstrap",
+        "--state",
+        "{P}",
+        "--invite-file",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-user-list",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "user-list",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-nonce-inspect",
+      "groups": [
+        "client"
+      ],
+      "args": [
+        "nonce-inspect",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-user-list",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "user-list",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "admin-invite-revoke",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "invite-revoke",
+        "--config",
+        "{P}",
+        "--invite-id",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "admin-whoami",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "whoami",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-keygen-user",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-keygen-server",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-server-key-status",
+      "groups": [
+        "admin"
+      ],
+      "args": [
+        "server-key-status",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "server-keygen-server",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "server-keygen-user",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "server-bootstrap",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "bootstrap",
+        "--state",
+        "{P}",
+        "--invite-file",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "server-nonce-inspect",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "nonce-inspect",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "server-enroll",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "enroll",
+        "--config",
+        "{P}",
+        "--invite-file",
+        "{P}",
+        "--name",
+        "a"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "server-user-get",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-admin-key-rotate",
+      "groups": [
+        "client",
+        "admin"
+      ],
+      "args": [
+        "key-rotate",
+        "--config",
+        "{P}",
+        "--new-key-file",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-admin-bootstrap",
+      "groups": [
+        "client",
+        "admin"
+      ],
+      "args": [
+        "bootstrap",
+        "--state",
+        "{P}",
+        "--invite-file",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "admin-server-user-get",
+      "groups": [
+        "admin",
+        "server"
+      ],
+      "args": [
+        "user-get",
+        "--config",
+        "{P}",
+        "--kid",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "admin-server-keygen-user",
+      "groups": [
+        "admin",
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "client-server-keygen-user",
+      "groups": [
+        "client",
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "user",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-server-keygen-server",
+      "groups": [
+        "client",
+        "server"
+      ],
+      "args": [
+        "keygen",
+        "server",
+        "--secret",
+        "{P}",
+        "--public",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "client-server-user-list",
+      "groups": [
+        "client",
+        "server"
+      ],
+      "args": [
+        "user-list",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "repeated-group",
+      "groups": [
+        "client",
+        "client"
+      ],
+      "args": [
+        "whoami",
+        "--config",
+        "{P}"
+      ],
+      "accepted": true
+    },
+    {
+      "id": "unknown-group",
+      "groups": [
+        "client",
+        "operator"
+      ],
+      "args": [
+        "whoami",
+        "--config",
+        "{P}"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "unknown-group-help",
+      "groups": [
+        "operator"
+      ],
+      "args": [
+        "help"
+      ],
+      "accepted": false
+    },
+    {
+      "id": "server-help",
+      "groups": [
+        "server"
+      ],
+      "args": [
+        "--help"
+      ],
+      "accepted": true
+    }
+  ]
+}

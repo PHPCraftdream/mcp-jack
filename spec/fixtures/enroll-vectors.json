@@ -1,0 +1,80 @@
+{
+  "cases": [
+    {
+      "id": "enrollment-newbie",
+      "code": "NTpoPAFYwVkAdj8kps_x_Q_pgjkaWP-pvdbaV0eQau4",
+      "seed_hex": "0125b2e0507965dd7dc92b27201943bbb3642eea70588ad2121a283a9220c6d3",
+      "invite_key": "BUYTW7JR6wnORA_FSDrtFg6YmQuukqSDc-7rctDVFQU",
+      "invite_id": "OmogKuZprEHhlXo0xNosbM75n-Q9u_5XpQN8OJBtddc",
+      "aud": "https://svc.example.test",
+      "kid": "imZX4AkHSrS_UT1wZ5oEPklelGqIooKk4TfK3ht5LYg",
+      "name": "newbie",
+      "ts": 1767225600,
+      "signing_string_lines": [
+        "mcp-jack/v1/enroll",
+        "https://svc.example.test",
+        "imZX4AkHSrS_UT1wZ5oEPklelGqIooKk4TfK3ht5LYg",
+        "newbie",
+        "1767225600"
+      ],
+      "invite_proof": "L7ynlAN4o9gN_eW7rBw_mXOwZ7zWbZcreD3JJrhkgU_RDuM2sUBuKQJvTl_PGd_31WizkS52hQH7VxVtTawwCA"
+    },
+    {
+      "id": "enrollment-other-aud",
+      "code": "NTpoPAFYwVkAdj8kps_x_Q_pgjkaWP-pvdbaV0eQau4",
+      "seed_hex": "0125b2e0507965dd7dc92b27201943bbb3642eea70588ad2121a283a9220c6d3",
+      "invite_key": "BUYTW7JR6wnORA_FSDrtFg6YmQuukqSDc-7rctDVFQU",
+      "invite_id": "OmogKuZprEHhlXo0xNosbM75n-Q9u_5XpQN8OJBtddc",
+      "aud": "https://other.example.test",
+      "kid": "imZX4AkHSrS_UT1wZ5oEPklelGqIooKk4TfK3ht5LYg",
+      "name": "newbie",
+      "ts": 1767225600,
+      "signing_string_lines": [
+        "mcp-jack/v1/enroll",
+        "https://other.example.test",
+        "imZX4AkHSrS_UT1wZ5oEPklelGqIooKk4TfK3ht5LYg",
+        "newbie",
+        "1767225600"
+      ],
+      "invite_proof": "F3oP9hwM65RnAE-gYRIaeuGzCXFH_ZWmA4GQkobJdhb9EmhysQgKSC6cEy1BSHKWpqGY3QnDc_I4MCRmG-bZCQ"
+    },
+    {
+      "id": "enrollment-zero-code",
+      "code": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "seed_hex": "778378dea233fab4d24c42bcc8829dda109cfd658036b9a57c341bddf6f6bd49",
+      "invite_key": "joCjDRZcVlZjL09-RQFTSfvmybauu1MdTLlovZArIFQ",
+      "invite_id": "VOHKlSPSbJdbsUd3NVL46u-WV4sZp0POgJuGq9BXtlQ",
+      "aud": "https://svc.example.test",
+      "kid": "5WagpSYUiSUNAUEb2yn1foTj_zpE75JB3D7DOCjz6uM",
+      "name": "A.b_c-9",
+      "ts": 0,
+      "signing_string_lines": [
+        "mcp-jack/v1/enroll",
+        "https://svc.example.test",
+        "5WagpSYUiSUNAUEb2yn1foTj_zpE75JB3D7DOCjz6uM",
+        "A.b_c-9",
+        "0"
+      ],
+      "invite_proof": "WhVdU3VfdsFSw2O5CDL1twhDvVo65ykSNZRpZpCq53ly6PH_uF57w3Z3N4JXjlwMdl5JMmmbwGVCSDeNkfErAw"
+    },
+    {
+      "id": "enrollment-ones-code",
+      "code": "__________________________________________8",
+      "seed_hex": "a4463507fb4f5b5be14802608c86a567b6e88ec3044e3d4073de680163c9ee09",
+      "invite_key": "2DVspqWAx6-2qaz771ZSFAmQxzLxWoYqlTBZDVOSvqw",
+      "invite_id": "qRnNIjvL8ls0B3-TA-wnaRrdyP6iTht_LTrJgUxtn8E",
+      "aud": "https://svc.example.test",
+      "kid": "nhm6mvruffGPDQX7NHE8mbh7yD4Z_AndUTr_AOgYiLQ",
+      "name": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "ts": 999999999999,
+      "signing_string_lines": [
+        "mcp-jack/v1/enroll",
+        "https://svc.example.test",
+        "nhm6mvruffGPDQX7NHE8mbh7yD4Z_AndUTr_AOgYiLQ",
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "999999999999"
+      ],
+      "invite_proof": "RL1SZ-UqIM5kehRss8bmVkgZIwtJu0c23LPZNZVUEtLq5ZvRRHWNnSQhuM3NLTXMpUmAiu-rvoRUoq4Fgg6wDw"
+    }
+  ]
+}

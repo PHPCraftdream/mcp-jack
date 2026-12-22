@@ -126,6 +126,14 @@ type InviteListEntry struct {
 	ExpiresAt int64  `json:"expires_at"`
 }
 
+// UsedInviteEntry is one used invite and the key it enrolled (spec 03 section
+// 3.3). The server keeps the record for 604800 seconds.
+type UsedInviteEntry struct {
+	InviteListEntry
+	UsedBy string `json:"used_by"`
+	UsedAt int64  `json:"used_at"`
+}
+
 // InviteRevokeResult confirms a revoked invite.
 type InviteRevokeResult struct {
 	InviteID string `json:"invite_id"`
@@ -147,11 +155,12 @@ type InviteCreateParams struct {
 	KeyTTLSeconds *int64 `json:"key_ttl_seconds,omitempty"`
 }
 
-// enrollArguments is ordered code,name,public_key (spec 03 section 3.2).
+// enrollArguments is ordered invite_key,invite_proof,name,public_key (spec 03 section 3.2).
 type enrollArguments struct {
-	Code      string `json:"code"`
-	Name      string `json:"name"`
-	PublicKey string `json:"public_key"`
+	InviteKey   string `json:"invite_key"`
+	InviteProof string `json:"invite_proof"`
+	Name        string `json:"name"`
+	PublicKey   string `json:"public_key"`
 }
 
 // rotateArguments is ordered public_key,proof (spec 03 section 3.1).
@@ -161,17 +170,26 @@ type rotateArguments struct {
 }
 
 // Enroll enrolls a NEW key with an invite code; the WHOLE request is signed
-// by the new key (spec 03 section 3.2).
+// by the new key (spec 03 section 3.2). The code itself is never sent: the
+// request carries a proof made with the key derived from it, whose ts must equal
+// the header ts, so the signing clock is pinned.
 func (c *Client) Enroll(ctx context.Context, code, name string, newSigner Signer) (EnrollResult, error) {
 	if newSigner == nil {
 		return EnrollResult{}, fmt.Errorf("jack client: nil new signer for enroll")
 	}
+	now := c.now()
+	inviteKey, inviteProof, err := jack.EnrollProof(code, c.aud, newSigner.KID(), name, now.Unix())
+	if err != nil {
+		return EnrollResult{}, err
+	}
 	args := enrollArguments{
-		Code:      code,
-		Name:      name,
-		PublicKey: jack.EncodeBase64URL(newSigner.PublicKey()),
+		InviteKey:   inviteKey,
+		InviteProof: inviteProof,
+		Name:        name,
+		PublicKey:   jack.EncodeBase64URL(newSigner.PublicKey()),
 	}
 	var out EnrollResult
+	ctx = WithSigningTime(ctx, now)
 	if err := c.call(ctx, newSigner, ToolEnroll, args, &out); err != nil {
 		return EnrollResult{}, err
 	}
@@ -205,7 +223,7 @@ func (c *Client) RotateKey(ctx context.Context, newSigner Signer) (KidResult, er
 		Proof:     jack.EncodeBase64URL(proof),
 	}
 	var out KidResult
-	ctx = withFixedNow(WithRequestSigner(ctx, c.signer), now)
+	ctx = WithSigningTime(WithRequestSigner(ctx, c.signer), now)
 	if err := c.call(ctx, c.signer, ToolRotateKey, args, &out); err != nil {
 		return KidResult{}, err
 	}
@@ -217,9 +235,10 @@ type userListWrapper struct {
 	Users []Entry `json:"users"`
 }
 
-// inviteListWrapper decodes the {"invites":[...]} envelope.
+// inviteListWrapper decodes the {"invites":[...],"used_invites":[...]} envelope.
 type inviteListWrapper struct {
-	Invites []InviteListEntry `json:"invites"`
+	Invites     []InviteListEntry `json:"invites"`
+	UsedInvites []UsedInviteEntry `json:"used_invites"`
 }
 
 // AdminUserList lists all registry entries.
@@ -283,13 +302,23 @@ func (c *Client) AdminInviteCreate(ctx context.Context, p InviteCreateParams) (I
 	return out, nil
 }
 
-// AdminInviteList lists all invites.
+// AdminInviteList lists the live invites.
 func (c *Client) AdminInviteList(ctx context.Context) ([]InviteListEntry, error) {
 	var w inviteListWrapper
 	if err := c.call(ctx, nil, ToolAdminInviteList, nil, &w); err != nil {
 		return nil, err
 	}
 	return w.Invites, nil
+}
+
+// AdminUsedInviteList lists the used invites the server still keeps, each with
+// the kid it enrolled.
+func (c *Client) AdminUsedInviteList(ctx context.Context) ([]UsedInviteEntry, error) {
+	var w inviteListWrapper
+	if err := c.call(ctx, nil, ToolAdminInviteList, nil, &w); err != nil {
+		return nil, err
+	}
+	return w.UsedInvites, nil
 }
 
 // AdminInviteRevoke revokes one invite.

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
-	"github.com/PHPCraftdream/mcp-jack/server/internal/invite"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/state"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/testfixture"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/verify"
@@ -51,8 +50,9 @@ func TestBootstrapAdminThenEnroll(t *testing.T) {
 
 	n := NewNativeTools(NativeOptions{})
 	enrollAs := func(keyName, name string) (verify.NativeResult, *jack.Error) {
-		pub := testPrivateKey(t, keyName).Public().(ed25519.PublicKey)
-		args := json.RawMessage(fmt.Sprintf(`{"code":%q,"name":%q,"public_key":%q}`, code, name, jack.EncodeBase64URL(pub)))
+		key := testPrivateKey(t, keyName)
+		pub := key.Public().(ed25519.PublicKey)
+		args := testfixture.EnrollArguments(t, code, "aud", name, key, now)
 		return n.Call(&verify.NativeCall{Tool: verify.ToolEnroll, Arguments: args, Kid: jack.KeyID(pub), TS: now, Now: now, Aud: "aud", State: st})
 	}
 
@@ -64,8 +64,8 @@ func TestBootstrapAdminThenEnroll(t *testing.T) {
 	if !ok || !entry.Admin {
 		t.Fatalf("enrolled entry = %+v (found %v), want an admin entry", entry, ok)
 	}
-	if len(st.View().Invites) != 0 {
-		t.Fatal("the bootstrap invite must be consumed")
+	if invites := st.View().Invites; len(invites) != 1 || invites[0].UsedBy != kid || invites[0].UsedAt == nil || *invites[0].UsedAt != now {
+		t.Fatalf("the bootstrap invite must be used by %s: %+v", kid, invites)
 	}
 
 	if _, jerr := enrollAs("newbie2", "second"); jerr == nil || jerr.Code != jack.CodeInvalidInvite {
@@ -286,7 +286,7 @@ func TestFailedInviteEditsKeepExpiredInvites(t *testing.T) {
 		raw[i] = byte(i)
 	}
 	code := jack.EncodeBase64URL(raw)
-	expiredID := invite.InviteIDOf(raw)
+	expiredID := testfixture.InviteID(t, code)
 	if err := st.Update(func(e *state.StateEdit) error {
 		e.PutKey(admin)
 		e.PutInvite(state.InviteRecord{InviteID: expiredID, CreatedBy: admin.Kid, CreatedAt: testNow - 200, ExpiresAt: testNow - 1})
@@ -297,10 +297,10 @@ func TestFailedInviteEditsKeepExpiredInvites(t *testing.T) {
 
 	n := NewNativeTools(NativeOptions{})
 	// An expired invite still answers invalid_invite on enroll ...
-	fresh := stateTestKey("fresh", "fresh")
-	args := json.RawMessage(fmt.Sprintf(`{"code":%q,"name":"fresh","public_key":%q}`, code, fresh.PublicKey))
+	fresh := testPrivateKey(t, "newbie")
+	args := testfixture.EnrollArguments(t, code, "aud", "fresh", fresh, testNow)
 	if _, jerr := n.Call(&verify.NativeCall{
-		Tool: verify.ToolEnroll, Arguments: args, Kid: fresh.Kid, TS: testNow, Now: testNow, Aud: "aud", State: st,
+		Tool: verify.ToolEnroll, Arguments: args, Kid: jack.KeyID(fresh.Public().(ed25519.PublicKey)), TS: testNow, Now: testNow, Aud: "aud", State: st,
 	}); jerr == nil || jerr.Code != jack.CodeInvalidInvite {
 		t.Fatalf("enroll with an expired invite: %v, want invalid_invite", jerr)
 	}
@@ -384,13 +384,45 @@ func TestRemovedAdministratorCannotReturnThroughItsInvite(t *testing.T) {
 				if len(invites) != 1 || invites[0].InviteID != kept {
 					t.Fatalf("invites after the removal = %+v, want only %s", invites, kept)
 				}
-				pub := testPrivateKey(t, "newbie").Public().(ed25519.PublicKey)
-				enroll := json.RawMessage(fmt.Sprintf(`{"code":%q,"name":"back","public_key":%q}`, code, jack.EncodeBase64URL(pub)))
+				key := testPrivateKey(t, "newbie")
+				pub := key.Public().(ed25519.PublicKey)
+				enroll := testfixture.EnrollArguments(t, code, "aud", "back", key, testNow)
 				_, jerr := n.Call(&verify.NativeCall{Tool: verify.ToolEnroll, Arguments: enroll, Kid: jack.KeyID(pub), TS: testNow, Now: testNow, Aud: "aud", State: st})
 				if jerr == nil || jerr.Code != jack.CodeInvalidInvite {
 					t.Fatalf("enroll with the invite of a removed administrator: %v", jerr)
 				}
 			})
 		}
+	}
+}
+
+// TestEnrollToolChecksTheProofItself calls the tool without the verifier: the
+// tool must not trust that step 4 already checked the proof.
+func TestEnrollToolChecksTheProofItself(t *testing.T) {
+	st := state.NewMemoryState()
+	code, err := BootstrapAdmin(st, testNow, 600, NativeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, thief := testPrivateKey(t, "newbie"), testPrivateKey(t, "mallory")
+	kidOf := func(key ed25519.PrivateKey) string { return jack.KeyID(key.Public().(ed25519.PublicKey)) }
+	n := NewNativeTools(NativeOptions{})
+	captured := testfixture.EnrollArguments(t, code, "aud", "first", holder, testNow)
+	for name, c := range map[string]verify.NativeCall{
+		"another key":      {Kid: kidOf(thief), TS: testNow, Aud: "aud"},
+		"another audience": {Kid: kidOf(holder), TS: testNow, Aud: "other"},
+		"another ts":       {Kid: kidOf(holder), TS: testNow + 1, Aud: "aud"},
+	} {
+		c.Tool, c.Arguments, c.Now, c.State = verify.ToolEnroll, captured, testNow, st
+		if _, jerr := n.Call(&c); jerr == nil || jerr.Code != jack.CodeInvalidInvite {
+			t.Errorf("%s: %v, want invalid_invite", name, jerr)
+		}
+	}
+	bearer := json.RawMessage(fmt.Sprintf(`{"code":%q,"name":"first","public_key":%q}`, code, jack.EncodeBase64URL(holder.Public().(ed25519.PublicKey))))
+	if _, jerr := n.Call(&verify.NativeCall{Tool: verify.ToolEnroll, Arguments: bearer, Kid: kidOf(holder), TS: testNow, Now: testNow, Aud: "aud", State: st}); jerr == nil || jerr.Code != jack.CodeInvalidParams {
+		t.Errorf("a bearer code: %v, want invalid_params", jerr)
+	}
+	if len(st.View().Keys) != 0 || !st.HasLiveInvite(testNow) {
+		t.Fatal("a refused enrollment changed the state")
 	}
 }

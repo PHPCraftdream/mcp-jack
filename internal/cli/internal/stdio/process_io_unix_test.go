@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 )
 
 func blockingInheritedCopy(t *testing.T, source *os.File) *os.File {

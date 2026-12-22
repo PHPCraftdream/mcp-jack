@@ -50,7 +50,7 @@ No Critical or High finding.
 | L-7 | Low | Rust writes the requested enrollment name into the audit target before validating it; Go and TypeScript do it after. | Fixed in Rust, with a unit test. |
 | L-8 | Low | The Go state loader accepts case-variant member names (`ADMIN` loads as an administrator, inferred from encoding/json); Rust and TypeScript are exact. Answers F-17. | Fixed: the Go loader matches member names exactly; the Rust and TypeScript loaders were already exact. |
 | I-1 | Info | The release candidate mixes versions: `mcp-jack-0.0.0.tgz` and `mcp-jack-0.1.0.crate`. | Known; resolved by this release version bump, which sets the Rust crate artifact to `mcp-jack-0.1.0.crate` and the TypeScript artifact to `mcp-jack-0.1.0.tgz`. |
-| I-2 | Info | The gateway denies `jack.whoami` and `jack.key.rotate` and the CLI has no key-rotate command, so users behind the gateway cannot rotate their own key in-band (spec 03 section 3.1). | Documented in the operations guide. |
+| I-2 | Info | The gateway denies `jack.whoami` and `jack.key.rotate` and the CLI has no key-rotate command, so users behind the gateway cannot rotate their own key in-band (spec 03 section 3.1). | Documented in the operations guide. Resolved later: the gateway serves both tools to every registered caller, refuses a rotation to one of the server's own keys, and all three SDKs have `whoami` and `key-rotate` commands ([spec 07](../spec/07-commands.md)). |
 | I-3 | Info | The TypeScript fetch adapter sends 204/205/304 answers with a null body while the signature covers the upstream bytes; fails closed at the client. | Fixed: `writeSigned` normalizes those statuses to empty bytes before static signing or rotation authorization; output length is zero. |
 | I-4 | Info | TypeScript `acceptRefresh` throws on a late final-gate failure and loses `committed: true`; Go returns the result with the error. | Fixed: the error carries the committed outcome (`RotationRefreshCommittedError`). |
 | I-5 | Info | If the only administrator key expires there is no in-band path and `jack bootstrap` needs a state file that does not exist yet. | Documented in the operations guide. |
@@ -297,3 +297,37 @@ Every fix below has a regression test. SDKs in parentheses.
 | WH-14 | Low | Failed verifications are neither cached nor rate-limited (all) | Not changed: the per-host limit of `R5.12` is the application's; spec 06 section 9 no longer claims one POST per pair |
 
 **Differences between the SDKs that remain.** An undefined `jack.*` tool in the modern era with missing mirror headers is `403 operation_denied` in Go and the mirror refusal in Rust and TypeScript. The stream concurrency slot is taken before the handler runs in Rust and after it in Go and TypeScript, so there a 429 can follow a side effect; TypeScript counts streams per key id, Go and Rust per name. A handler event that cannot be signed (invalid UTF-8) still ends its stream with an end frame in all three, and TypeScript also refuses an unknown `event:` name. The Rust sender reports every failed challenge as `challenge_failed`, Go keeps the connection category; Rust does not cache the well-known document. A non-string `type` in a key document is `wrong_field_type` in Go and `unknown_type` in Rust and TypeScript. A body in which any member value holds an object whose first member is named `$serde_json::private::RawValue` is `400 invalid_request` in Rust (`serde_json` 1.0.157 reserves the name) and is accepted in Go and TypeScript. All of these fail closed or are visible to the operator.
+
+## AI audit at `9a5d889` (2026-12-22)
+
+**Method.** Five static AI source reviews, one per area: authorization, Events and webhooks, signed streams, durable nonces and rotation, CLI and operator data. Each finding was checked against the code before a change. Every behaviour fix has a regression test; priorities are the reviewers'. This is not a human audit.
+
+**Outcome.** No reviewer confirmed a bypass of the administrative restrictions. SDKs or components in parentheses.
+
+| Id | Priority | Finding | Disposition |
+|---|---|---|---|
+| E1 | P1 | `jack events receive` wrote verification receipts that it refused on restart | Fixed |
+| O1 | P1 | A crash between the receipt and the output could lose an event for a stdout consumer | Fixed: output before receipt, at least once, duplicates documented |
+| D1 | P1 | A direct `Verifier` user could not release the durable lease, and a throwing callback leaked it (TypeScript) | Fixed: `finishAdmission`, release on a throw |
+| E2 | P2 | Receivers accepted limits weaker than the profile (all) | Fixed: refused; retention counts from the successful enqueue |
+| E3 | P2 | Signature keys and the card cross-check could be two generations (TypeScript) | Fixed: one snapshot required. Go and Rust take one snapshot per delivery |
+| S1 | P2 | Cancellation left reads, handlers and listeners behind (TypeScript) | Fixed |
+| S2 | P2 | The final response of a timed close differed from spec 05 section 6.3 (Go, TypeScript) | Fixed; Rust was correct. The same cases are tested in all three |
+| D2 | P2 | A late failure hid a committed trust update (Rust) | Fixed: `RotationRefreshError` carries the committed result |
+| O2 | P2 | The quickstart ran the bridge with the administrator key | Fixed: a separate non-admin user; the example also no longer needs an uninitialised nonce store |
+| O3 | P2 | The receiver stopped accepting at 16 MiB with no way to continue | Fixed: compaction keeps deduplication and terminated subscriptions |
+| O4 | P3 | Statements about secrets and fixed output were wider than the code; dynamic server errors on stderr | Fixed: statements made exact, one fixed line |
+| S3 | P3 | A silent body after the end frame stayed open (TypeScript) | Fixed |
+| S4 | P3 | The Go consumer must call `Close` when it stops reading | Documented |
+| E4 | P3 | No per-host limit on endpoint verification; publishers do not check the Server Card subset | Not built: the application's responsibility, stated in the package documents (R5.12 is a SHOULD) |
+| A1 | Info | `admin` protects only built-in operations; `Mcp-Param-*` proves nothing; `both` accepts legacy | Stated in the README and operations |
+| A2 | Info | HTTP stacks do not keep header instances and order alike (all) | Documented per adapter (spec 04 section 5.0); bare Fetch and the Go and Rust maps cannot meet `S9` order or casing |
+| D3 | Info | Documents read as if a power loss were covered like a crash | Fixed |
+
+Found while fixing: a pending webhook secret never passed the Jack signature check of `jack events receive` (fixed, with a test). Left as they are: a half-written last journal record still stops the receiver from starting; a learned subscription ID of a pending secret is not restored after a restart; after a power loss a store may open with older state.
+
+## Enrollment disclosed the invite code (2026-12-22)
+
+Found by source review of a downstream project, not reproduced against a running server. The specification, and therefore all three SDKs and the CLI, sent the invite `code` as a plain argument of `jack.enroll` before the client could verify who was listening. A process holding the server's loopback address while the server was down could take the code and enroll its own key with it, as an administrator for an admin invite. TLS with a verified certificate prevented it; plain HTTP on loopback, which the profile allows, did not.
+
+Fixed before the first release by a protocol change the repository owner accepted ([spec 03 section 3.2](../spec/03-user-management.md)): the request proves the code with a key derived from it and the code is never sent. The proof covers the audience, the new key, the name and the time. It does not name the server key: an invite exists in the state of one server only, so a request captured elsewhere proves nothing there. The nonce is covered by the request signature of the new key. Regression tests: the shared sequences `enroll-code-only`, `enroll-captured-other-key`, `enroll-proof-*` and `invite-used-*`, `enroll-vectors.json`, and per-SDK tests that a request never contains the code and that the tool checks the proof itself.

@@ -578,3 +578,56 @@ fn cutoff_without_a_legal_ts_writes_no_end_frame() {
     assert_eq!(pipe.stopped(), Some(PipeStop::Cutoff));
     assert_eq!(out.len(), written, "nothing may be signed any more");
 }
+
+/// Spec 05 6.3: a timed close appends the events/stream result unless the last
+/// message already answers the request. The Go and TypeScript tests use the
+/// same table.
+#[test]
+fn duration_close_final_response_decision() {
+    const RESULT: &str = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+    let cases: [(&str, &[&str], bool); 7] = [
+        ("final", &[RESULT], false),
+        ("final then notification", &[RESULT, NOTIFY], true),
+        (
+            "null result",
+            &[r#"{"jsonrpc":"2.0","id":1,"result":null}"#],
+            false,
+        ),
+        (
+            "null method",
+            &[r#"{"jsonrpc":"2.0","id":1,"result":{},"method":null}"#],
+            true,
+        ),
+        (
+            "foreign id",
+            &[r#"{"jsonrpc":"2.0","id":2,"result":{}}"#],
+            true,
+        ),
+        (
+            "result and error",
+            &[r#"{"jsonrpc":"2.0","id":1,"result":{},"error":null}"#],
+            true,
+        ),
+        ("neither", &[r#"{"jsonrpc":"2.0","id":1}"#], true),
+    ];
+    for (name, messages, appends) in cases {
+        let signer = signer();
+        let limits = StreamLimits {
+            max_stream_duration_ms: 1_000,
+            ..limits()
+        };
+        let (mut pipe, open) = pipe(&signer, limits, "events/stream", Some("1"), None);
+        let mut out = Vec::new();
+        for message in messages {
+            assert!(pipe.push(format!("data: {message}\n\n").as_bytes(), ms(0), &mut out));
+        }
+        assert!(!pipe.tick(ms(1), &mut out), "{name}");
+        let mut expected: Vec<String> = messages.iter().map(|m| (*m).to_string()).collect();
+        if appends {
+            expected.push(events_stream_result("1"));
+        }
+        let (delivered, terminal, _) = verified(&open, &out, None);
+        assert_eq!(delivered, expected, "{name}");
+        assert_eq!(terminal, None, "{name}");
+    }
+}

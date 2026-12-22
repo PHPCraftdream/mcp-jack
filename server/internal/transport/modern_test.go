@@ -16,6 +16,7 @@ import (
 	auditimpl "github.com/PHPCraftdream/mcp-jack/server/internal/audit"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/modern"
 	nonceimpl "github.com/PHPCraftdream/mcp-jack/server/internal/nonce"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/stream"
 	verify "github.com/PHPCraftdream/mcp-jack/server/internal/verify"
 	"github.com/PHPCraftdream/mcp-jack/spec"
 )
@@ -376,6 +377,26 @@ func TestModernMiddlewareEraDispatch(t *testing.T) {
 		}
 	})
 
+	// Spec 04 section 5.0: net/http keeps every value of a name in received
+	// order under its canonical name; cross-name order does not survive a map.
+	t.Run("repeated params keep their values and order", func(t *testing.T) {
+		var seen http.Header
+		h := newProfileHarnessWith(t, modern.ProfileModern, func(w http.ResponseWriter, r *http.Request) {
+			seen = r.Header.Clone()
+			okHandler(w, r)
+		})
+		req, _ := signedRequest(t, testPrivateKey(t, "alice"), "POST", "/mcp", modernCallBody("svc.status"))
+		addModernMirrors(req, "2026-07-28", "tools/call", "svc.status")
+		req.Header.Add("mcp-param-region", "eu")
+		req.Header.Add("MCP-PARAM-REGION", "us")
+		req.Header.Add("Mcp-Param-Region", "eu")
+		h.handler.ServeHTTP(httptest.NewRecorder(), req)
+
+		if got, want := seen["Mcp-Param-Region"], []string{"eu", "us", "eu"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("Mcp-Param-Region = %q, want %q", got, want)
+		}
+	})
+
 	t.Run("both profile legacy GET is forwarded", func(t *testing.T) {
 		h := newProfileHarness(t, modern.ProfileBoth)
 		req, sig := signedRequest(t, testPrivateKey(t, "alice"), "GET", "/mcp", nil)
@@ -591,4 +612,69 @@ func TestModernMiddlewareEraDispatch(t *testing.T) {
 			t.Fatal("NewHandler returned a handler together with an error")
 		}
 	})
+}
+
+// Spec 05 6.3: a timed close appends the events/stream result unless the last
+// message already answers the request. The Rust and TypeScript tests use the
+// same table.
+func TestTimedCloseFinalResponseDecision(t *testing.T) {
+	const final = `{"jsonrpc":"2.0","id":1,"result":{}}`
+	const note = `{"jsonrpc":"2.0","method":"notifications/events/active"}`
+	const appended = `{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":1}}}`
+	cases := []struct {
+		name     string
+		messages []string
+		appends  bool
+	}{
+		{"final", []string{final}, false},
+		{"final then notification", []string{final, note}, true},
+		{"null result", []string{`{"jsonrpc":"2.0","id":1,"result":null}`}, false},
+		{"null method", []string{`{"jsonrpc":"2.0","id":1,"result":{},"method":null}`}, true},
+		{"foreign id", []string{`{"jsonrpc":"2.0","id":2,"result":{}}`}, true},
+		{"result and error", []string{`{"jsonrpc":"2.0","id":1,"result":{},"error":null}`}, true},
+		{"neither", []string{`{"jsonrpc":"2.0","id":1}`}, true},
+	}
+	private := responseFixtureKey("server")
+	public := private.Public().(ed25519.PublicKey)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sid, err := stream.NewSID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body bytes.Buffer
+			session, err := stream.OpenSession(&body, stream.SessionConfig{
+				Key: stream.Key{Kid: jack.KeyID(public), PublicKey: public, Sign: func(message []byte) ([]byte, error) {
+					return ed25519.Sign(private, message), nil
+				}},
+				RequestSig: jack.EncodeBase64URL(bytes.Repeat([]byte{1}, 64)),
+				SID:        sid,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, message := range tc.messages {
+				if _, err := session.Write([]byte("data: " + message + "\n\n")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hook := &streamHook{
+				result: verify.Result{RPCID: json.RawMessage("1")},
+				body:   []byte(`{"jsonrpc":"2.0","id":1,"method":"events/stream"}`),
+			}
+			if err := session.Timeout(hook.finalResponse); err != nil {
+				t.Fatal(err)
+			}
+			want := len(tc.messages) + 1 // the end frame
+			if tc.appends {
+				want++
+			}
+			if got := session.Frames(); got != want {
+				t.Fatalf("frames = %d, want %d", got, want)
+			}
+			if got := bytes.Contains(body.Bytes(), []byte("data: "+appended+"\n")); got != tc.appends {
+				t.Fatalf("appended final response = %v, want %v", got, tc.appends)
+			}
+		})
+	}
 }

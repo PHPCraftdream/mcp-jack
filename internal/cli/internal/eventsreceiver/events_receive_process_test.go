@@ -29,7 +29,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
 )
 
 const processHelperEnv = "MCP_JACK_EVENTS_RECEIVER_PROCESS_HELPER"
@@ -386,11 +386,28 @@ func TestEventsReceiveSubprocessUsesTLSByDefault(t *testing.T) {
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("TLS unknown route status=%d, want 404", response.StatusCode)
 	}
+	// Not TLS at all. The server logs before it closes, so EOF means logged.
+	raw, err := net.Dial("tcp", listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Write([]byte("not tls\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, raw)
 	if err := stdin.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("TLS receiver subprocess failed: %v; stderr: %s", err, stderr.String())
+	}
+	// net/http's own text, peer address included, is replaced (docs/operations.md).
+	if !strings.Contains(stderr.String(), "jack: events receive: HTTP server error") || strings.Contains(stderr.String(), "127.0.0.1") {
+		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
 
@@ -444,7 +461,7 @@ func TestEventsReceiveSubprocessHelper(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		cancel()
 	}()
-	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG"), "--loopback-http-test"}, os.Stdout); err != nil {
+	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG"), "--loopback-http-test"}, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "eventsreceiver.Run: %v\n", err)
 		os.Exit(1)
 	}
@@ -462,7 +479,7 @@ func TestEventsReceiveTLSSubprocessHelper(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		cancel()
 	}()
-	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG")}, os.Stdout); err != nil {
+	if err := Run(ctx, []string{"--config", os.Getenv("MCP_JACK_EVENTS_RECEIVER_CONFIG")}, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "TLS eventsreceiver.Run: %v\n", err)
 		os.Exit(1)
 	}

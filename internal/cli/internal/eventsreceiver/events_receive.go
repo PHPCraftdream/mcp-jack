@@ -1,7 +1,6 @@
 package eventsreceiver
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -9,31 +8,23 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
 	"github.com/PHPCraftdream/mcp-jack/webhook"
 )
 
-const (
-	configLimit = 16384
-	stateLimit  = 1 << 24
-)
+const configLimit = 16384
 
-type receipt struct {
-	SubscriptionID string          `json:"subscription_id"`
-	WebhookID      string          `json:"webhook_id"`
-	Kind           string          `json:"kind"`
-	Message        json.RawMessage `json:"message"`
-}
+// listening is told the bound address; tests replace it.
+var listening = func(net.Addr) {}
 
 type subscription struct {
 	ID          string `json:"id"`
@@ -67,11 +58,12 @@ func (values *stringList) Set(value string) error {
 	return nil
 }
 
-func Run(ctx context.Context, args []string, out io.Writer) error {
-	return eventsReceive(ctx, args, out)
+// Run receives until ctx ends. Events go to out; diag gets fixed lines only.
+func Run(ctx context.Context, args []string, out, diag io.Writer) error {
+	return eventsReceive(ctx, args, out, &diagnostics{out: diag})
 }
 
-func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
+func eventsReceive(ctx context.Context, args []string, out io.Writer, diag *diagnostics) error {
 	fs := flag.NewFlagSet("events receive", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	cfgPath := fs.String("config", "", "")
@@ -180,6 +172,8 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 		return e
 	}
 	defer unlock()
+	// A compaction cut off by a crash leaves its unused copy behind.
+	_ = os.Remove(c.StateFile + storage.ReplaceSuffix)
 	stateInfo, stateErr := os.Lstat(c.StateFile)
 	if os.IsNotExist(stateErr) {
 		if e = storage.Exclusive(c.StateFile, nil); e != nil {
@@ -197,11 +191,17 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 		return command.ErrConfig
 	}
 	previouslyAccepted, previouslyTerminated := restoreReceiverState(stateData)
+	// Records without a time are no younger than the last write.
+	written, e := os.Stat(c.StateFile)
+	if e != nil {
+		return command.ErrConfig
+	}
 	f, e := openReceiptLog(c.StateFile)
 	if e != nil {
 		return command.ErrConfig
 	}
-	defer f.Close()
+	sink := newReceiptSink(c.StateFile, f, out, diag, receipts, written.ModTime())
+	defer sink.close()
 	secrets := make([]webhook.Secret, 0, len(c.Subscriptions))
 	routed := make([]string, 0, len(c.Subscriptions))
 	callbacks := make(map[string]string)
@@ -214,8 +214,7 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 			if er != nil {
 				return command.ErrConfig
 			}
-			secrets = append(secrets, webhook.Secret{SubscriptionID: "", Key: raw})
-			callbacks[""] = s.CallbackURL
+			secrets = append(secrets, webhook.Secret{SubscriptionID: "", Key: raw, CallbackURL: s.CallbackURL})
 			continue
 		}
 		raw, er := webhook.SecretKey(s.Secret)
@@ -246,7 +245,6 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 		cardSource = src
 		keys = src
 	}
-	sink := &receiptSink{log: f, out: out, receipts: receipts, failed: make(chan struct{})}
 	jackCfg := (*webhook.JackConfig)(nil)
 	if c.JackAudience != "" {
 		jackCfg = &webhook.JackConfig{Aud: c.JackAudience, CallbackURLs: callbacks}
@@ -291,7 +289,8 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 	if listenErr != nil {
 		return command.ErrConfig
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	listening(listener.Addr())
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, ErrorLog: log.New(serverErrors{diag}, "", 0)}
 	serveErr := make(chan error, 1)
 	go func() {
 		if *httpTest {
@@ -315,164 +314,6 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return command.ErrConfig
 	}
-}
-
-// errOutput ends the command: an event could not be handed over, or the
-// receipt log could not be restored after a failed write.
-var errOutput = errors.New("event output or receipt log failed")
-
-// openReceiptLog opens the existing log. It is written at explicit offsets
-// under the exclusive state lock: with O_APPEND a file cannot be truncated on
-// Windows, and a failed record could not be rolled back.
-func openReceiptLog(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_WRONLY, 0600)
-}
-
-// receiptLog is the log file; records are only added at its end.
-type receiptLog interface {
-	io.WriterAt
-	Stat() (os.FileInfo, error)
-	Truncate(size int64) error
-	Sync() error
-}
-
-// receiptSink stores one accepted delivery and prints it. A delivery that was
-// not stored and printed leaves no record, so the sender's retry is processed.
-type receiptSink struct {
-	mu       sync.Mutex
-	log      receiptLog
-	out      io.Writer
-	receipts map[string]bool
-	broken   bool
-	failed   chan struct{}
-}
-
-func (s *receiptSink) record(m webhook.ReceivedMessage) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	refused := errors.New("enqueue failed")
-	key := receiptKey(m.SubscriptionID, m.WebhookID)
-	if s.broken {
-		return refused
-	}
-	if s.receipts[key] {
-		return nil
-	}
-	line, err := json.Marshal(receipt{SubscriptionID: m.SubscriptionID, WebhookID: m.WebhookID, Kind: m.Kind, Message: m.Raw})
-	if err != nil {
-		return refused
-	}
-	var output []byte
-	if m.Kind == "event" {
-		output, err = json.Marshal(struct {
-			SubscriptionID string          `json:"subscription_id"`
-			Event          json.RawMessage `json:"event"`
-		}{m.SubscriptionID, m.Raw})
-		if err != nil {
-			return refused
-		}
-		output = append(output, '\n')
-	}
-	info, err := s.log.Stat()
-	if err != nil || info.Size()+int64(len(line))+1 > stateLimit {
-		return refused
-	}
-	line = append(line, '\n')
-	if n, err := s.log.WriteAt(line, info.Size()); err != nil || n != len(line) || s.log.Sync() != nil {
-		if !s.rollback(info.Size()) {
-			s.fail()
-		}
-		return refused
-	}
-	if len(output) != 0 {
-		if n, err := s.out.Write(output); err != nil || n != len(output) {
-			s.rollback(info.Size())
-			s.fail()
-			return refused
-		}
-		if f, ok := s.out.(interface{ Flush() }); ok {
-			f.Flush()
-		}
-	}
-	s.receipts[key] = true
-	return nil
-}
-
-// rollback removes a record that was not completed.
-func (s *receiptSink) rollback(size int64) bool {
-	return s.log.Truncate(size) == nil && s.log.Sync() == nil
-}
-
-// fail stops the command; the caller holds the lock.
-func (s *receiptSink) fail() {
-	if !s.broken {
-		s.broken = true
-		close(s.failed)
-	}
-}
-
-func loadReceipts(data []byte) (map[string]bool, error) {
-	loaded := make(map[string]bool)
-	if len(data) > stateLimit {
-		return nil, command.ErrConfig
-	}
-	if len(data) == 0 {
-		return loaded, nil
-	}
-	if data[len(data)-1] != '\n' {
-		return nil, command.ErrConfig
-	}
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
-	scanner.Buffer(make([]byte, 4096), stateLimit)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if _, err := wire.Object(line); err != nil {
-			return nil, command.ErrConfig
-		}
-		var r receipt
-		decoder := json.NewDecoder(strings.NewReader(string(line)))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&r) != nil || decoder.Decode(new(any)) != io.EOF || r.WebhookID == "" || (r.Kind != "event" && r.Kind != "gap" && r.Kind != "terminated") || len(r.Message) == 0 || !json.Valid(r.Message) {
-			return nil, command.ErrConfig
-		}
-		key := receiptKey(r.SubscriptionID, r.WebhookID)
-		if loaded[key] {
-			return nil, command.ErrConfig
-		}
-		loaded[key] = true
-	}
-	if scanner.Err() != nil {
-		return nil, command.ErrConfig
-	}
-	return loaded, nil
-}
-
-func restoreReceiverState(data []byte) (accepted, terminated []string) {
-	var records []receipt
-	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-		if line == "" {
-			continue
-		}
-		var item receipt
-		_ = json.Unmarshal([]byte(line), &item) // loadReceipts has already validated every record.
-		records = append(records, item)
-	}
-	seenIDs, seenTerminated := make(map[string]bool), make(map[string]bool)
-	for _, item := range records {
-		if !seenIDs[item.WebhookID] {
-			accepted = append(accepted, item.WebhookID)
-			seenIDs[item.WebhookID] = true
-		}
-		if item.Kind == "terminated" && !seenTerminated[item.SubscriptionID] {
-			terminated = append(terminated, item.SubscriptionID)
-			seenTerminated[item.SubscriptionID] = true
-		}
-	}
-	return accepted, terminated
-}
-
-func receiptKey(_, webhookID string) string {
-	return webhookID
 }
 
 func refreshServerCard(ctx context.Context, source *webhook.CardSource, done chan<- struct{}) {

@@ -561,3 +561,21 @@ func assertSafeError(t *testing.T, body []byte, code string, key []byte, encoded
 		t.Fatal("expected a string error message")
 	}
 }
+
+func TestNewReceiverRefusesLimitsWeakerThanTheProfile(t *testing.T) {
+	for name, cfg := range map[string]webhook.ReceiverConfig{
+		"window 301":     {Window: 301},
+		"retention 1199": {DedupRetention: 1199},
+		"body above cap": {MaxBody: webhook.MaxBodyBytes + 1},
+		"negative body":  {MaxBody: -1},
+	} {
+		cfg.Enqueue = discardMessage
+		if _, err := webhook.NewReceiver(cfg); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	cfg := webhook.ReceiverConfig{Window: 300, DedupRetention: 1200, MaxBody: webhook.MaxBodyBytes, Enqueue: discardMessage}
+	if _, err := webhook.NewReceiver(cfg); err != nil {
+		t.Fatal(err)
+	}
+}

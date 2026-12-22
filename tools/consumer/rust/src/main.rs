@@ -418,7 +418,33 @@ fn run() -> Result<(), String> {
     client_http::section_f()?;
     #[cfg(feature = "server-http")]
     server_layer::section_e(Arc::clone(&signer_arc), &wrong_pin)?;
+    #[cfg(feature = "commands")]
+    section_commands()?;
     Ok(())
+}
+
+/// The management commands of the packaged crate answer through the one call.
+#[cfg(feature = "commands")]
+fn section_commands() -> Result<(), String> {
+    check(mcp_jack::commands::names().len() == 20, "command names")?;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = mcp_jack::commands::run(&["help".to_string()], "smoke", &mut out, &mut err);
+    check(
+        status == 0 && err.is_empty() && out.starts_with(b"smoke keygen"),
+        "command help",
+    )?;
+    let groups = [mcp_jack::commands::Group::Admin];
+    check(
+        mcp_jack::commands::names_for(&groups).len() == 9,
+        "command group names",
+    )?;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let help = ["help".to_string()];
+    let status = mcp_jack::commands::run_for(&groups, &help, "smoke", &mut out, &mut err);
+    check(
+        status == 0 && err.is_empty() && out.starts_with(b"smoke user-list"),
+        "command group help",
+    )
 }
 
 fn main() {

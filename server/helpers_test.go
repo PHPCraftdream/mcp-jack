@@ -188,6 +188,7 @@ func summarize(st StateStore, now int64) spec.AfterState {
 		summaries = append(summaries, spec.InviteSummary{
 			InviteID: inv.InviteID, Admin: inv.Admin, CreatedBy: inv.CreatedBy,
 			CreatedAt: inv.CreatedAt, ExpiresAt: inv.ExpiresAt, KeyTTLSeconds: inv.KeyTTLSeconds,
+			UsedBy: inv.UsedBy, UsedAt: inv.UsedAt,
 		})
 	}
 	return spec.AfterState{Users: users, Invites: summaries}
@@ -308,6 +309,7 @@ func inviteFromFixture(i spec.InviteRecord) InviteRecord {
 	return InviteRecord{
 		InviteID: i.InviteID, Admin: i.Admin != nil && *i.Admin, CreatedBy: i.CreatedBy,
 		CreatedAt: i.CreatedAt, ExpiresAt: i.ExpiresAt, KeyTTLSeconds: i.KeyTTLSeconds,
+		UsedBy: i.UsedBy, UsedAt: i.UsedAt,
 	}
 }
 
@@ -324,19 +326,18 @@ func signedVerifierRequest(t *testing.T, key ed25519.PrivateKey, aud, method, ta
 const gateAud = "gate-aud"
 
 // gateEnrollRequest builds a signed jack.enroll request for an unregistered
-// key; code is the raw JSON text of the code argument.
-func gateEnrollRequest(t *testing.T, codeJSON string) Request {
+// key that proves code at ts.
+func gateEnrollRequest(t *testing.T, code string, ts int64) Request {
 	t.Helper()
 	key := testPrivateKey(t, "newbie")
-	pub := key.Public().(ed25519.PublicKey)
-	kid := jack.KeyID(pub)
-	body := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.enroll","arguments":{"code":%s,"name":"fresh","public_key":%q}}}`,
-		codeJSON, jack.EncodeBase64URL(pub)))
-	nonce := jack.EncodeBase64URL(make([]byte, 16))
-	signing := jack.RequestSigningString("POST", "/mcp", gateAud, kid, testNow, nonce, body)
-	sig := jack.EncodeBase64URL(ed25519.Sign(key, []byte(signing)))
-	header := jack.FormatRequestAuth(jack.RequestAuth{Kid: kid, TS: testNow, Nonce: nonce, Sig: sig})
-	return Request{Method: "POST", Target: "/mcp", AuthValues: []string{header}, Body: body}
+	return gateEnrollWith(t, key, ts, testfixture.EnrollArguments(t, code, gateAud, "fresh", key, ts))
+}
+
+// gateEnrollWith signs a jack.enroll request with the given arguments.
+func gateEnrollWith(t *testing.T, key ed25519.PrivateKey, ts int64, arguments []byte) Request {
+	t.Helper()
+	body := fmt.Appendf(nil, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.enroll","arguments":%s}}`, arguments)
+	return signedVerifierRequest(t, key, gateAud, "POST", "/mcp", ts, 0, body)
 }
 
 func gateVerifier(t *testing.T, st StateStore, nonces *NonceStore, now int64) *Verifier {
@@ -351,17 +352,17 @@ func gateVerifier(t *testing.T, st StateStore, nonces *NonceStore, now int64) *V
 	return v
 }
 
-func gateInvite(t *testing.T, st *MemoryState, rawCode []byte, expiresAt int64) {
+func gateInvite(t *testing.T, st *MemoryState, code string, expiresAt int64) {
 	t.Helper()
-	invite := InviteRecord{InviteID: inviteIDOf(rawCode), CreatedBy: "admin", CreatedAt: testNow - 10, ExpiresAt: expiresAt}
+	invite := InviteRecord{InviteID: testfixture.InviteID(t, code), CreatedBy: "admin", CreatedAt: testNow - 10, ExpiresAt: expiresAt}
 	if err := st.Update(func(e *StateEdit) error { e.PutInvite(invite); return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func gateCode() ([]byte, string) {
+func gateCode() string {
 	raw := sha256.Sum256([]byte("gate invite"))
-	return raw[:], `"` + jack.EncodeBase64URL(raw[:]) + `"`
+	return jack.EncodeBase64URL(raw[:])
 }
 
 func assertUnknownKey(t *testing.T, res Result, nonces *NonceStore) {

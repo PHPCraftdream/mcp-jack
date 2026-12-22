@@ -53,9 +53,11 @@ type Receiver struct {
 }
 
 // NewReceiver constructs a receiver and rejects a nil Enqueue.
-// MaxBody may lower, but not raise, the profile cap.
+// MaxBody may lower, but not raise, the profile cap. A Window above 300 s, a
+// DedupRetention under 1200 s or a MaxBody outside 1 to MaxBodyBytes is
+// refused; zero means the default.
 func NewReceiver(cfg ReceiverConfig) (*Receiver, error) {
-	if cfg.MaxBody == 0 || cfg.MaxBody > MaxBodyBytes {
+	if cfg.MaxBody == 0 {
 		cfg.MaxBody = MaxBodyBytes
 	}
 	inner, err := receiver.New(cfg)

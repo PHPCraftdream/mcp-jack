@@ -101,7 +101,7 @@ pub fn issue_first_admin_invite(dir: &Path, now: i64) -> Result<String, BoxError
     if !view.keys.is_empty() {
         return Err("users are already enrolled; the first administrator exists".into());
     }
-    if view.invites.iter().any(|invite| invite.expires_at > now) {
+    if view.invites.iter().any(|invite| invite.is_live(now)) {
         return Err("an unexpired invite already exists; use it or wait until it expires".into());
     }
     Ok(bootstrap_admin(

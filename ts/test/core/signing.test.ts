@@ -6,8 +6,8 @@ import { test } from "node:test";
 import { parseRequestAuth, parseResponseAuth } from "../../src/core/auth-header.js";
 import { bodyHash, decodeBase64URL, decodeBase64URLFixed, encodeBase64URL } from "../../src/core/encoding.js";
 import { verify } from "../../src/core/ed25519.js";
-import { requestSigningString, responseSigningString, rotateProofString } from "../../src/core/signing.js";
-import { loadKeys, loadRequestVectors, loadResponseVectors } from "../support/fixtures/index.js";
+import { enrollProof, enrollProofString, inviteIdOf, requestSigningString, responseSigningString, rotateProofString } from "../../src/core/signing.js";
+import { loadEnrollCases, loadKeys, loadRequestVectors, loadResponseVectors } from "../support/fixtures/index.js";
 import type { HeaderPair, TestKey } from "../support/fixtures/index.js";
 
 const encoder = new TextEncoder();
@@ -131,4 +131,27 @@ test("every accept response case recomputes a message that verifies", () => {
     const sig = decodeBase64URLFixed(parsed.sig, 64);
     assert.equal(verify(pin, encoder.encode(msg), sig), true, `case ${c.id}: signature`);
   }
+});
+
+test("enroll-vectors.json: invite id, signed text and proof", () => {
+  const cases = loadEnrollCases();
+  assert.ok(cases.length > 0, "enroll-vectors.json has no cases");
+  for (const c of cases) {
+    assert.equal(inviteIdOf(c.code), c.inviteId, `${c.id}: invite id`);
+    assert.equal(enrollProofString(c.aud, c.kid, c.name, c.ts), c.signingStringLines.join("\n"), `${c.id}: signed text`);
+    const proof = enrollProof(c.code, c.aud, c.kid, c.name, c.ts);
+    assert.deepStrictEqual(proof, { inviteKey: c.inviteKey, inviteProof: c.inviteProof }, `${c.id}: proof`);
+    // The seed is pinned through the public key it gives.
+    const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(c.seedHex, "hex")]);
+    const spki = createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ format: "der", type: "spki" });
+    assert.equal(encodeBase64URL(new Uint8Array(spki.subarray(-32))), c.inviteKey, `${c.id}: seed`);
+  }
+});
+
+test("a non-canonical invite code is refused without repeating it", () => {
+  const code = "NTpoPAFYwVkAdj8kps_x_Q_pgjkaWP-pvdbaV0eQau4";
+  for (const bad of [`${code}=`, code.slice(0, 42), `${code.slice(0, 42)}5`]) {
+    assert.throws(() => inviteIdOf(bad), (err: Error) => !err.message.includes(bad));
+  }
+  assert.throws(() => inviteIdOf(""));
 });

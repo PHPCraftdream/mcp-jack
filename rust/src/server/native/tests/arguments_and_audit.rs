@@ -237,7 +237,9 @@ fn enroll_audit_target_follows_name_validation() {
     let native = deterministic_native();
     let mut call = make_call(
         TOOL_ENROLL,
-        raw_args(r#"{"code":"AAA","name":"bad name!","public_key":"x"}"#),
+        raw_args(
+            r#"{"invite_key":"AAA","invite_proof":"AAA","name":"bad name!","public_key":"x"}"#,
+        ),
         None,
         &entry.kid,
         Arc::clone(&state) as Arc<dyn StateStore>,
@@ -260,10 +262,7 @@ fn enroll_audit_target_follows_name_validation() {
     .unwrap();
     let mut call = make_call(
         TOOL_ENROLL,
-        raw_args(&format!(
-            r#"{{"code":"{code}","name":"first","public_key":"{}"}}"#,
-            entry.public_key
-        )),
+        enroll_args(&code, "first", &entry),
         None,
         &entry.kid,
         Arc::clone(&state) as Arc<dyn StateStore>,
@@ -275,14 +274,14 @@ fn enroll_audit_target_follows_name_validation() {
 #[test]
 fn failed_tool_calls_mutate_nothing() {
     // Tool-specific checks still precede each tool's OWN mutation (enroll:
-    // put_key/remove_invite after the invite+name+kid checks; rotate:
+    // put_key/put_invite after the invite+name+kid checks; rotate:
     // remove/put after key_exists; user.create: put after
     // current_admin+name+kid; set_admin: put after
     // current_admin+target+last_admin; revoke: remove after current_admin
     // +target+last_admin; invite.create: put after current_admin;
     // invite.revoke: remove after found+expiry; bootstrap: put after the
     // ttl check). The one shared mutation that runs BEFORE those checks is
-    // purge_expired_invites in the invite-editing tools; any later failure
+    // purge_dead_invites in the invite-editing tools; any later failure
     // rolls it back with the whole edit. This pins the tool-level half; the
     // store-level commit-only-on-Ok property (a closure that DOES mutate
     // then fail rolls back) is pinned by state.rs::rollback_on_error.
@@ -314,7 +313,7 @@ fn failed_tool_calls_mutate_nothing() {
     };
 
     // 1. enroll: valid seeded invite, name taken -> 409 name_taken AFTER
-    //    the invite check but BEFORE put_key/remove_invite; the failure
+    //    the invite check but BEFORE put_key/put_invite; the failure
     //    does not consume the invite (spec 03 section 3.2 step 7).
     let code = bootstrap_admin(
         state.as_ref(),
@@ -327,10 +326,7 @@ fn failed_tool_calls_mutate_nothing() {
     let fresh = test_key("fresh", "root");
     let err = call(
         TOOL_ENROLL,
-        format!(
-            r#"{{"code":"{code}","name":"root","public_key":"{}"}}"#,
-            fresh.public_key
-        ),
+        enroll_args(&code, "root", &fresh).unwrap().get().to_owned(),
         None,
         &fresh.kid,
     )
@@ -467,7 +463,7 @@ fn failed_tool_calls_mutate_nothing() {
 fn enroll_key_ttl_overflow_fails_closed() {
     let state = Arc::new(MemoryState::new());
     let invite = InviteRecord {
-        invite_id: invite_id_of(&[0xA5; 32]),
+        invite_id: invite_id_of(&encode_b64url(&[0xA5; 32])).unwrap(),
         created_by: "root".to_owned(),
         created_at: NOW,
         expires_at: NOW + 600,
@@ -482,11 +478,7 @@ fn enroll_key_ttl_overflow_fails_closed() {
     let native = deterministic_native();
     let mut call = make_call(
         TOOL_ENROLL,
-        raw_args(&format!(
-            r#"{{"code":"{}","name":"newcomer","public_key":"{}"}}"#,
-            encode_b64url(&[0xA5; 32]),
-            fresh.public_key
-        )),
+        enroll_args(&encode_b64url(&[0xA5; 32]), "newcomer", &fresh),
         None,
         &fresh.kid,
         Arc::clone(&state) as Arc<dyn StateStore>,
@@ -553,7 +545,7 @@ fn failed_invite_edits_keep_expired_invites() {
     let raw = [0x42u8; 32];
     let code = encode_b64url(&raw);
     let expired = InviteRecord {
-        invite_id: invite_id_of(&raw),
+        invite_id: invite_id_of(&code).unwrap(),
         created_by: caller.kid.clone(),
         created_at: NOW - 200,
         expires_at: NOW - 1,
@@ -565,10 +557,7 @@ fn failed_invite_edits_keep_expired_invites() {
     let fresh = test_key("fresh", "fresh");
     let mut call = make_call(
         TOOL_ENROLL,
-        raw_args(&format!(
-            r#"{{"code":"{code}","name":"fresh","public_key":"{}"}}"#,
-            fresh.public_key
-        )),
+        enroll_args(&code, "fresh", &fresh),
         None,
         &fresh.kid,
         Arc::clone(&state) as Arc<dyn StateStore>,
@@ -580,7 +569,10 @@ fn failed_invite_edits_keep_expired_invites() {
     // atomic edit (purge included) rolled back: the record stays stored.
     let mut call = make_call(
         TOOL_ADMIN_INVITE_REVOKE,
-        raw_args(&format!(r#"{{"invite_id":"{}"}}"#, invite_id_of(&raw))),
+        raw_args(&format!(
+            r#"{{"invite_id":"{}"}}"#,
+            invite_id_of(&code).unwrap()
+        )),
         Some(&caller),
         &caller.kid,
         Arc::clone(&state) as Arc<dyn StateStore>,
@@ -590,7 +582,7 @@ fn failed_invite_edits_keep_expired_invites() {
     assert_eq!(err.code, codes::UNKNOWN_TARGET);
     let invites = state.view().invites;
     assert_eq!(invites.len(), 1);
-    assert_eq!(invites[0].invite_id, invite_id_of(&raw));
+    assert_eq!(invites[0].invite_id, invite_id_of(&code).unwrap());
 }
 
 #[test]

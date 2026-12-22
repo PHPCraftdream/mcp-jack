@@ -15,8 +15,8 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
 

@@ -15,9 +15,9 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/durable"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/serverkey"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/serverkey"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
 )
 
@@ -42,8 +42,8 @@ func TestGatewayRotationBootstrapEnrollmentAndNativePage(t *testing.T) {
 		if err := serverkey.ServerKeyInitializeUnused(profilePath, profile.Endpoint, profile.Aud); err != nil {
 			t.Fatal(err)
 		}
-		var output bytes.Buffer
-		if err := serverkey.ServerKeyAnnounce(profilePath, profile.Signers[1].Reference, profile.Signers[1].KID, &output); err != nil || json.Unmarshal(output.Bytes(), &publication) != nil {
+		publication, err = serverkey.ServerKeyAnnounce(profilePath, profile.Signers[1].Reference, profile.Signers[1].KID)
+		if err != nil {
 			t.Fatal("offline publication fixture failed", err)
 		}
 		noncePath := filepath.Join(directory, "nonces.db")

@@ -391,7 +391,7 @@ fn hidden_nesting_is_refused_before_and_after_authentication() {
         format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":{hostile}}}}}"#
         ),
-        call_body(TOOL_ENROLL, Some(&format!(r#"{{"code":{hostile}}}"#))),
+        call_body(TOOL_ENROLL, Some(&format!(r#"{{"invite_key":{hostile}}}"#))),
     ];
     for (n, body) in (0u64..).zip(&bodies) {
         let req = signed(
@@ -487,15 +487,19 @@ fn debug_output_never_carries_an_invite_code() {
     assert!(!format!("{res:?}").contains(&code));
     assert!(!format!("{:?}", NativeResult::new(structured.clone())).contains(&code));
 
-    let (enroll, _) = enroll_request(&enroll_args("key"), 121);
-    let code = invite_code();
-    assert!(String::from_utf8_lossy(&enroll.body).contains(&code));
+    // The code never reaches the server; the proof does and is not printed.
+    let (_, carol) = test_key("carol");
+    let (enroll, _) = enroll_request(&enroll_args(&carol), 121);
+    let proof = enroll_proof(&invite_code(), AUD, &carol.kid, "fresh", NOW).unwrap();
+    let body = String::from_utf8_lossy(&enroll.body);
+    assert!(!body.contains(&invite_code()));
+    assert!(body.contains(&proof.invite_proof));
     let request = format!("{enroll:?}");
-    assert!(!request.contains(&code));
+    assert!(!request.contains(&proof.invite_proof));
     assert!(!request.contains(&enroll.auth_values[0]));
     let action = PendingAction::Native {
         tool: TOOL_ENROLL.to_owned(),
-        arguments: serde_json::value::RawValue::from_string(enroll_args("key")).ok(),
+        arguments: serde_json::value::RawValue::from_string(enroll_args(&carol)).ok(),
     };
-    assert!(!format!("{action:?}").contains(&code));
+    assert!(!format!("{action:?}").contains(&proof.invite_proof));
 }

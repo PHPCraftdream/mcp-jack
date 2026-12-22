@@ -16,8 +16,8 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/internal/cli"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/bridge"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/stdio"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 )
 
 type pendingEOFReader struct {

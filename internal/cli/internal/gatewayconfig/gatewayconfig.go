@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"unicode/utf8"
 
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 )
 
 // The durable window is bounded so rate*(2*window+1) does not fill nonce

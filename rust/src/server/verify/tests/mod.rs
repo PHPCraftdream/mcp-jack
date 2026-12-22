@@ -4,6 +4,7 @@ use crate::server::audit::MemoryAuditSink;
 use crate::server::native::{Native, NativeOptions};
 use crate::server::nonce::{NonceAdmission, NonceStore};
 use crate::server::state::{InviteRecord, MemoryState, StateEdit};
+use crate::signing::{enroll_proof, invite_id};
 use crate::user_key::ServerSigningKey;
 use sha2::{Digest, Sha256};
 
@@ -62,24 +63,31 @@ fn add_invite(state: &Arc<dyn StateStore>, expires_at: i64) {
     state
         .update(&mut |edit: &mut StateEdit| {
             edit.put_invite(InviteRecord {
-                invite_id: invite_id_of(&INVITE_CODE_RAW),
+                invite_id: invite_id(&invite_code()).unwrap(),
                 admin: false,
                 created_by: "root".to_owned(),
                 created_at: NOW - 10,
                 expires_at,
                 key_ttl_seconds: None,
+                ..InviteRecord::default()
             });
             Ok(())
         })
         .expect("seeding must succeed");
 }
 
-/// Arguments of an enrollment carrying the test invite code.
-fn enroll_args(public_key: &str) -> String {
+/// Arguments of an enrollment that proves the test invite code for `kid`.
+fn enroll_args_at(public_key: &str, kid: &str, ts: i64) -> String {
+    let proof = enroll_proof(&invite_code(), AUD, kid, "fresh", ts).unwrap();
     format!(
-        r#"{{"code":"{}","public_key":"{public_key}"}}"#,
-        invite_code()
+        r#"{{"invite_key":"{}","invite_proof":"{}","name":"fresh","public_key":"{public_key}"}}"#,
+        proof.invite_key, proof.invite_proof
     )
+}
+
+/// The same for the submitted key itself at `NOW`.
+fn enroll_args(entry: &RegistryEntry) -> String {
+    enroll_args_at(&entry.public_key, &entry.kid, NOW)
 }
 
 fn config(now: i64, state: Arc<dyn StateStore>, native: Option<Arc<dyn NativeTools>>) -> Config {

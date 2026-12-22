@@ -51,7 +51,7 @@ impl fmt::Debug for VerifyResult {
     }
 }
 
-// Manual impl: the arguments of an enrollment hold the invite code.
+// Manual impl: the arguments of an enrollment hold the invite proof.
 impl fmt::Debug for PendingAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

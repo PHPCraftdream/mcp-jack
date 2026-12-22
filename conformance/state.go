@@ -220,7 +220,7 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		t.Cleanup(func() { _ = closeHandle(sc.Close) })
 		if err := sc.Store.Update(func(edit *server.StateEdit) error {
 			edit.PutKey(server.RegistryEntry{Kid: "ss7-kid", Name: "original", NotBefore: ptrInt64(11), NotAfter: ptrInt64(22)})
-			edit.PutInvite(server.InviteRecord{InviteID: "ss7-invite", KeyTTLSeconds: ptrInt64(33)})
+			edit.PutInvite(server.InviteRecord{InviteID: "ss7-invite", KeyTTLSeconds: ptrInt64(33), UsedBy: "ss7-user", UsedAt: ptrInt64(44)})
 			return nil
 		}); err != nil {
 			r.fail("SS-7", "seed update failed: %v", err)
@@ -242,12 +242,15 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		if view.Invites[0].KeyTTLSeconds != nil {
 			*view.Invites[0].KeyTTLSeconds = 999
 		}
+		if view.Invites[0].UsedAt != nil {
+			*view.Invites[0].UsedAt = 999
+		}
 		again := sc.Store.View()
 		if again.Keys[0].Name != "original" || *again.Keys[0].NotBefore != 11 || *again.Keys[0].NotAfter != 22 {
 			r.fail("SS-7", "View leaked live references: %+v", again.Keys[0])
 			return
 		}
-		if again.Invites[0].CreatedBy != "" || *again.Invites[0].KeyTTLSeconds != 33 {
+		if again.Invites[0].CreatedBy != "" || *again.Invites[0].KeyTTLSeconds != 33 || again.Invites[0].UsedAt == nil || *again.Invites[0].UsedAt != 44 {
 			r.fail("SS-7", "View leaked live invite references: %+v", again.Invites[0])
 			return
 		}
@@ -331,7 +334,7 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		if err := sc.Store.Update(func(edit *server.StateEdit) error {
 			edit.PutKey(seededKey)
 			edit.PutInvite(seededInvite)
-			edit.PutInvite(server.InviteRecord{InviteID: "ss9-inv-2", Admin: false, CreatedBy: "kit", CreatedAt: 5, ExpiresAt: 50, KeyTTLSeconds: ptrInt64(60)})
+			edit.PutInvite(server.InviteRecord{InviteID: "ss9-inv-2", Admin: false, CreatedBy: "kit", CreatedAt: 5, ExpiresAt: 50, KeyTTLSeconds: ptrInt64(60), UsedBy: "ss9-user", UsedAt: ptrInt64(6)})
 			return nil
 		}); err != nil {
 			r.fail("SS-9", "seed update failed: %v", err)
@@ -406,6 +409,7 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		if err := first.Store.Update(func(edit *server.StateEdit) error {
 			edit.PutKey(server.RegistryEntry{Kid: kid, PublicKey: jack.EncodeBase64URL(pub), Name: "ss10-key"})
 			edit.PutInvite(server.InviteRecord{InviteID: "ss10-invite", Admin: true, CreatedBy: "ss10-kit", CreatedAt: 1, ExpiresAt: 2})
+			edit.PutInvite(server.InviteRecord{InviteID: "ss10-used", CreatedBy: "ss10-kit", CreatedAt: 1, ExpiresAt: 3, UsedBy: kid, UsedAt: ptrInt64(2)})
 			return nil
 		}); err != nil {
 			r.fail("SS-10", "commit before close failed: %v", err)
@@ -422,6 +426,10 @@ func RunStateStore(t testing.TB, f Factory, onSkip SkipReport) {
 		}
 		if invite, ok := next.Store.LookupInvite("ss10-invite"); !ok || !invite.Admin || invite.CreatedBy != "ss10-kit" || invite.CreatedAt != 1 || invite.ExpiresAt != 2 {
 			r.fail("SS-10", "committed invite lost or corrupted after reopen (found=%v)", ok)
+			return
+		}
+		if invite, ok := next.Store.LookupInvite("ss10-used"); !ok || invite.UsedBy != kid || invite.UsedAt == nil || *invite.UsedAt != 2 {
+			r.fail("SS-10", "the use of an invite was lost after reopen (found=%v)", ok)
 			return
 		}
 		r.pass("SS-10")
@@ -505,7 +513,7 @@ func kidsOf(keys []server.RegistryEntry) map[string]bool {
 
 // sameView compares the full logical state of two views. Structs are NOT
 // compared wholesale: RegistryEntry and InviteRecord contain pointer fields
-// (NotBefore/NotAfter/KeyTTLSeconds), so a naive x != y would report two
+// (NotBefore/NotAfter/KeyTTLSeconds/UsedAt), so a naive x != y would report two
 // logically equal deep copies as different. Scalars are compared field by
 // field and pointers by pointee (nil shape included).
 func sameView(a, b server.StateView) bool {
@@ -518,7 +526,8 @@ func sameView(a, b server.StateView) bool {
 	}
 	sameInvite := func(x, y server.InviteRecord) bool {
 		return x.InviteID == y.InviteID && x.Admin == y.Admin && x.CreatedBy == y.CreatedBy &&
-			x.CreatedAt == y.CreatedAt && x.ExpiresAt == y.ExpiresAt && sameTime(x.KeyTTLSeconds, y.KeyTTLSeconds)
+			x.CreatedAt == y.CreatedAt && x.ExpiresAt == y.ExpiresAt && sameTime(x.KeyTTLSeconds, y.KeyTTLSeconds) &&
+			x.UsedBy == y.UsedBy && sameTime(x.UsedAt, y.UsedAt)
 	}
 	if len(a.Keys) != len(b.Keys) || len(a.Invites) != len(b.Invites) {
 		return false

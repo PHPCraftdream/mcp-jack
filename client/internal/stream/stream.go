@@ -84,6 +84,10 @@ type VerifiedResponse struct {
 }
 
 // Stream is one open, verified s1 stream.
+//
+// The caller MUST call Close once it stops calling Next before Next returned an
+// error. Delivery is unbuffered: an untaken message blocks the reader for good,
+// and neither the idle deadline nor cancelling the request context releases it.
 type Stream struct {
 	v    *Verifier
 	body io.ReadCloser
@@ -264,7 +268,9 @@ func (s *Stream) Next() (string, error) {
 	return "", io.EOF
 }
 
-// Close stops the stream; it is idempotent.
+// Close stops the stream and closes the connection, releasing a delivery that
+// is blocked on an absent consumer; it is idempotent. Calling it after the
+// stream ended is safe.
 func (s *Stream) Close() error {
 	s.closeOnce.Do(func() {
 		close(s.closed)

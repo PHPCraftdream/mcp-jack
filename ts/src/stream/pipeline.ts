@@ -481,9 +481,8 @@ export class StreamPump {
       if (!emit(() => signer.frame(parsed.data, ts))) {
         return false;
       }
-      if (requestId !== undefined && streamFinalResponseFor(parsed.data, requestId)) {
-        finalDelivered = true;
-      }
+      // 6.3: only the last message before the end frame counts.
+      finalDelivered = requestId !== undefined && streamFinalResponseFor(parsed.data, requestId);
       return true;
     }
 

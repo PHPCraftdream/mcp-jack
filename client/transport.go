@@ -92,10 +92,10 @@ func signerFrom(ctx context.Context) Signer {
 	return s
 }
 
-// withFixedNow pins ONLY the signing clock for one request: the rotate proof
-// ts must equal the header ts (spec 03 section 3.1). Response verification
+// WithSigningTime pins ONLY the signing clock for one request: the ts of a rotate
+// or enrollment proof must equal the header ts (spec 03 sections 3.1 and 3.2). Response verification
 // never uses it and always samples the transport clock afresh.
-func withFixedNow(ctx context.Context, now time.Time) context.Context {
+func WithSigningTime(ctx context.Context, now time.Time) context.Context {
 	return context.WithValue(ctx, fixedNowKeyType{}, now)
 }
 
@@ -276,6 +276,8 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 // header and verifies the answer. A text/event-stream answer becomes a Stream
 // whose Next method yields the verified message data values in order and whose
 // Close closes the connection, which cancels the request on the server (3.7).
+// Call Close whenever you stop calling Next before it returned an error;
+// cancelling the request context alone does not release the Stream.
 //
 // Every other answer is verified as a v1 response by the same rules RoundTrip
 // applies (spec 05 sections 1.4 and 4.1) and returned as a *VerifiedResponse;

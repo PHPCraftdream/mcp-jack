@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdrun"
 	"io"
 	"net"
 	"net/http"
@@ -22,9 +23,8 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gateway"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/keys"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 	"github.com/PHPCraftdream/mcp-jack/server"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
@@ -126,7 +126,7 @@ func TestBridgeEraProbeSelectsEraThroughStrictGateway(t *testing.T) {
 				t.Fatal(err)
 			}
 			state, invite := filepath.Join(dir, "state.json"), filepath.Join(dir, "invite")
-			if err := keys.Bootstrap(state, invite); err != nil {
+			if err := cmdrun.Bootstrap(state, invite); err != nil {
 				t.Fatal(err)
 			}
 			issued, retained, err := userkey.IssueLocalPair()

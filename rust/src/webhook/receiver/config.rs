@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -32,6 +33,9 @@ const DEFAULT_DEDUP_RETENTION: i64 = 1200;
 /// The Jack window used when the configuration names none, in seconds
 /// (spec 06 R4.4).
 const DEFAULT_JACK_WINDOW: i64 = 30;
+
+/// A monotonic clock reading, used to measure how long an enqueue ran.
+pub(crate) type MonotonicClock = Arc<dyn Fn() -> Duration + Send + Sync>;
 
 /// The Jack `w1` settings of a receiver (spec 06 R4.2-R4.6).
 ///
@@ -135,6 +139,8 @@ pub struct ReceiverConfig {
     pub(crate) jack: Option<JackConfig>,
     pub(crate) secrets: Vec<ReceiverSecret>,
     pub(crate) routed: Vec<String>,
+    /// `None` means [`std::time::Instant`].
+    pub(crate) monotonic_clock: Option<MonotonicClock>,
 }
 
 impl Default for ReceiverConfig {
@@ -153,6 +159,7 @@ impl Default for ReceiverConfig {
             jack: None,
             secrets: Vec::new(),
             routed: Vec::new(),
+            monotonic_clock: None,
         }
     }
 }
@@ -168,6 +175,8 @@ impl ReceiverBuilder {
             config: ReceiverConfig::default(),
         }
     }
+    /// The freshness window in seconds, 1 to 300 (spec 06 R3.9);
+    /// [`Self::try_build`] refuses any other value.
     pub fn window(mut self, value: i64) -> Self {
         self.config.window = value;
         self
@@ -176,6 +185,8 @@ impl ReceiverBuilder {
         self.config.max_body = value;
         self
     }
+    /// How long an accepted id is remembered, at least 1200 s (spec 06 R3.16),
+    /// counted from the successful enqueue.
     pub fn dedup_retention(mut self, value: i64) -> Self {
         self.config.dedup_retention = value;
         self
@@ -218,6 +229,11 @@ impl ReceiverBuilder {
     }
     pub fn routed(mut self, value: Vec<String>) -> Self {
         self.config.routed = value;
+        self
+    }
+    /// Replaces the monotonic clock that measures how long an enqueue ran.
+    pub fn monotonic_clock(mut self, value: Arc<dyn Fn() -> Duration + Send + Sync>) -> Self {
+        self.config.monotonic_clock = Some(value);
         self
     }
     pub fn try_build(self) -> Result<super::state::Receiver, crate::webhook::WebhookError> {

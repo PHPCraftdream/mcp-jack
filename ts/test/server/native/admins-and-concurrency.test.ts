@@ -5,7 +5,7 @@ import { activeAdmins, bootstrapAdmin } from "../../../src/server/native.js";
 import { TOOL_ADMIN_USER_SET_ADMIN, TOOL_ENROLL } from "../../../src/server/verify.js";
 import type { NativeCall } from "../../../src/server/verify.js";
 import { MemoryState, type StateStore } from "../../../src/server/registry/state.js";
-import { NOW, native, key, entry, call, jackErrorOf, createInvite, outcome, InterleavingStore, revoke } from "./support.js";
+import { NOW, native, key, entry, call, enrollArgs, jackErrorOf, createInvite, outcome, InterleavingStore, revoke } from "./support.js";
 
 test("activeAdmins counts admin===true entries within validity bounds; an expired admin does not block last_admin", () => {
   const st = new MemoryState();
@@ -104,11 +104,11 @@ test("enrolls racing one name: one accept beside the seeded root; losers keep th
   st.update((e) => e.putKey(admin));
   // One invite PER racer, so the only contended resource is the name.
   const racers = [key("newbie"), key("newbie2"), key("newbie3"), key("mallory")];
-  const codes = racers.map(() => createInvite(st, admin, "{}").code);
-  const calls = racers.map((k, i) => {
+  const calls = racers.map((k) => {
+    const { code } = createInvite(st, admin, "{}");
     const c = call({
       tool: TOOL_ENROLL,
-      arguments: JSON.stringify({ code: codes[i], name: "same-name", public_key: k.publicKey }),
+      arguments: enrollArgs(code, "same-name", k),
       caller: undefined,
       kid: k.kid,
       state: st,
@@ -128,8 +128,10 @@ test("enrolls racing one name: one accept beside the seeded root; losers keep th
   assert.ok(winner, "the winning enroll is registered");
   assert.equal(winner.kid, racers[0]?.kid);
   // A name_taken failure does not consume the loser's invite (03 section 3.2
-  // step 7): 4 created, 1 consumed by the winner, 3 intact.
-  assert.equal(st.view().invites.length, 3);
+  // step 7): 4 created, 1 used by the winner, 3 intact.
+  const invites = st.view().invites;
+  assert.equal(invites.length, 4);
+  assert.deepEqual(invites.flatMap((i) => i.usedBy ?? []), [winner.kid]);
 });
 
 test("enrolls reusing one invite code: the first accepts as an admin, the rest fail invalid_invite", async () => {
@@ -139,7 +141,7 @@ test("enrolls reusing one invite code: the first accepts as an admin, the rest f
   const calls = racers.map((k) =>
     call({
       tool: TOOL_ENROLL,
-      arguments: JSON.stringify({ code, name: `name-${k.name}`, public_key: k.publicKey }),
+      arguments: enrollArgs(code, `name-${k.name}`, k),
       caller: undefined,
       kid: k.kid,
       state: st,
@@ -153,7 +155,7 @@ test("enrolls reusing one invite code: the first accepts as an admin, the rest f
   );
   // The single-use invite is consumed exactly once; the enrolled entry is an
   // admin (the bootstrap invite is an admin invite).
-  assert.equal(st.view().invites.length, 0);
+  assert.deepEqual(st.view().invites.map((i) => [i.usedBy, i.usedAt]), [[racers[0]?.kid, NOW]]);
   assert.equal(st.view().keys.length, 1);
   assert.equal(st.lookup(racers[0]?.kid ?? "")?.admin, true);
 });

@@ -19,6 +19,7 @@ import {
   type StateView,
   cloneInvites,
   cloneKeys,
+  inviteLive,
   lookupInviteRecord,
   lookupKey,
   serializeInviteRecord,
@@ -164,7 +165,7 @@ const MAX_KEY_TTL_SECONDS = 31536000;
 /** Strict per-invite decode into an InviteRecord. */
 function decodeInvite(node: RawJsonNode, what: string): InviteRecord {
   const obj = asObject(node.value, what);
-  checkKnownFields(obj, ["invite_id", "admin", "created_by", "created_at", "expires_at", "key_ttl_seconds"], what);
+  checkKnownFields(obj, ["invite_id", "admin", "created_by", "created_at", "expires_at", "key_ttl_seconds", "used_by", "used_at"], what);
   const decoded: Mutable<InviteRecord> = {
     inviteId: stringField(obj, "invite_id", what),
     createdBy: stringField(obj, "created_by", what),
@@ -199,6 +200,16 @@ function decodeInvite(node: RawJsonNode, what: string): InviteRecord {
       corrupt(`${what}.key_ttl_seconds: must be an integer in 1..${MAX_KEY_TTL_SECONDS}`);
     }
     decoded.keyTtlSeconds = value;
+  }
+  if (node.members?.has("used_by") !== node.members?.has("used_at")) {
+    corrupt(`${what}: used_by and used_at must be present together`);
+  }
+  if (node.members?.has("used_by")) {
+    decoded.usedBy = stringField(obj, "used_by", what);
+    decoded.usedAt = requiredNonnegativeIntField(node, "used_at", what);
+    if (decoded.usedBy === "") {
+      corrupt(`${what}.used_by: must be a non-empty string`);
+    }
   }
   return decoded;
 }
@@ -343,7 +354,7 @@ export class FileState implements StateStore {
 
   /** Whether any invite is still valid at now. */
   hasLiveInvite(now: number): boolean {
-    return this.invites.some((invite) => now < invite.expiresAt);
+    return this.invites.some((invite) => inviteLive(invite, now));
   }
 
   /**

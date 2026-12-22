@@ -19,7 +19,15 @@ const PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 
 /** Shared internal seed handling: builds the Ed25519 private KeyObject and derives the 32-byte public key from one 32-byte seed (same construction as client/signer.ts). */
 function importSeed(seed: Uint8Array): { priv: KeyObject; pub: Uint8Array } {
-  const priv = createPrivateKey({ key: Buffer.concat([PKCS8_PREFIX, Buffer.from(seed)]), format: "der", type: "pkcs8" });
+  const pkcs8 = Buffer.alloc(PKCS8_PREFIX.length + seed.length);
+  PKCS8_PREFIX.copy(pkcs8);
+  pkcs8.set(seed, PKCS8_PREFIX.length);
+  let priv: KeyObject;
+  try {
+    priv = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
+  } finally {
+    pkcs8.fill(0);
+  }
   // SPKI DER is 44 bytes total for Ed25519: a fixed 12-byte header followed by the 32-byte raw key.
   const der = createPublicKey(priv).export({ type: "spki", format: "der" });
   return { priv, pub: new Uint8Array(der.subarray(der.length - 32)) };
@@ -40,7 +48,7 @@ export class ClientUserKey {
     if (seed.length !== 32) {
       throw new Error(`jack user-key: seed must be exactly 32 bytes, got ${seed.length}`);
     }
-    const derived = importSeed(new Uint8Array(seed));
+    const derived = importSeed(seed);
     this.#priv = derived.priv;
     this.#pub = derived.pub;
     this.#kid = keyId(this.#pub);
@@ -142,6 +150,8 @@ export interface IssuedUserKey {
 /** Server-LOCAL issuance of a fresh user key pair; the SDK performs no network issuance and the transport for handing the issued key to the client is the deployer's responsibility. The returned server object is public-only. */
 export function issueUserKey(): IssuedUserKey {
   const handoff = new UserKeyHandoff(randomBytes(32));
-  const { pub } = importSeed(handoff.exportSeed());
+  const seed = handoff.exportSeed();
+  const { pub } = importSeed(seed);
+  seed.fill(0);
   return { server: new ServerUserKey(pub), handoff };
 }

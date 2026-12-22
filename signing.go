@@ -1,6 +1,11 @@
 package jack
 
-import "strconv"
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"errors"
+	"strconv"
+)
 
 // All strings are UTF-8, joined with a single LF, no trailing LF
 // (spec 01 sections 3.1 and 5, spec 03 section 3.1); ts is plain decimal.
@@ -44,6 +49,42 @@ func RotateProofString(aud, oldKid, newKid string, ts int64) string {
 		newKid,
 		strconv.FormatInt(ts, 10),
 	)
+}
+
+// EnrollProofString builds the five-line enrollment proof string:
+// "mcp-jack/v1/enroll", aud, new kid, name, ts (spec 03 section 3.2).
+func EnrollProofString(aud, newKid, name string, ts int64) string {
+	return joinLines(
+		"mcp-jack/v1/enroll",
+		aud,
+		newKid,
+		name,
+		strconv.FormatInt(ts, 10),
+	)
+}
+
+// InviteKey derives the invite key pair of an invite code (spec 03 section
+// 3.2). The KeyID of its public key is the invite id. The code and this key
+// are secrets: neither is ever sent.
+func InviteKey(code string) (ed25519.PrivateKey, error) {
+	if _, err := DecodeBase64URLFixed(code, 32); err != nil {
+		return nil, errors.New("jack: the invite code is not 32 bytes of canonical base64url")
+	}
+	seed := sha256.Sum256([]byte(joinLines("mcp-jack/v1/invite-key", code)))
+	return ed25519.NewKeyFromSeed(seed[:]), nil
+}
+
+// EnrollProof returns the invite_key and invite_proof arguments that prove the
+// invite code for one enrollment. ts must be the ts of the signed request.
+func EnrollProof(code, aud, newKid, name string, ts int64) (inviteKey, inviteProof string, err error) {
+	key, err := InviteKey(code)
+	if err != nil {
+		return "", "", err
+	}
+	defer clear(key)
+	inviteKey = EncodeBase64URL(key.Public().(ed25519.PublicKey))
+	inviteProof = EncodeBase64URL(ed25519.Sign(key, []byte(EnrollProofString(aud, newKid, name, ts))))
+	return inviteKey, inviteProof, nil
 }
 
 // joinLines concatenates parts with "\n" and no trailing newline.

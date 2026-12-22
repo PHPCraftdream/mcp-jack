@@ -5,8 +5,8 @@ import { MAX_BODY_BYTES, createSigningFetch, readBodyCapped } from "./transport/
 import type { SigningFetch } from "./transport/transport.js";
 import { HTTPError, RPCError, ToolError, parseErrorBody } from "./errors.js";
 import type { Clock, NonceSource } from "./signing/auth.js";
-import { adminInviteCreate, adminInviteList, adminInviteRevoke, adminUserCreate, adminUserGet, adminUserList, adminUserRevoke, adminUserSetAdmin, enroll, rotateKey, whoAmI } from "./tools.js";
-import type { EnrollResult, Entry, InviteCreateParams, InviteCreateResult, InviteListEntry, InviteRevokeResult, KidResult, UserCreateParams, WhoAmIResult } from "./tools.js";
+import { adminInviteCreate, adminInviteList, adminInviteRevoke, adminUsedInviteList, adminUserCreate, adminUserGet, adminUserList, adminUserRevoke, adminUserSetAdmin, enroll, rotateKey, whoAmI } from "./tools.js";
+import type { EnrollResult, Entry, InviteCreateParams, InviteCreateResult, InviteListEntry, InviteRevokeResult, KidResult, UsedInviteEntry, UserCreateParams, WhoAmIResult } from "./tools.js";
 import type { Signer } from "./signing/signer.js";
 import { checkDestination } from "./transport/url-policy.js";
 import type { ClientEra } from "../modern/era.js";
@@ -343,9 +343,14 @@ export class Client {
     return adminInviteCreate(this, params);
   }
 
-  /** Lists all invites. */
+  /** Lists the live invites. */
   adminInviteList(): Promise<InviteListEntry[]> {
     return adminInviteList(this);
+  }
+
+  /** Lists the used invites the server still keeps, each with the kid it enrolled. */
+  adminUsedInviteList(): Promise<UsedInviteEntry[]> {
+    return adminUsedInviteList(this);
   }
 
   /** Revokes one invite. */

@@ -127,7 +127,7 @@ export function decodeAfterUser(entry: JsonValue, what: string): AfterUser {
 
 export function decodeAfterInvite(entry: JsonValue, what: string): AfterInvite {
   const obj = asObject(entry, what);
-  rejectUnknownKeys(obj, ["invite_id", "admin", "created_by", "created_at", "expires_at", "key_ttl_seconds"], what);
+  rejectUnknownKeys(obj, ["invite_id", "admin", "created_by", "created_at", "expires_at", "key_ttl_seconds", "used_by", "used_at"], what);
   const decoded: Mutable<AfterInvite> = {
     inviteId: asString(requireField(obj, "invite_id", what), `${what}.invite_id`),
     admin: asBool(requireField(obj, "admin", what), `${what}.admin`),
@@ -139,6 +139,14 @@ export function decodeAfterInvite(entry: JsonValue, what: string): AfterInvite {
   const keyTtlSeconds = optInt(obj, "key_ttl_seconds", `${what}.key_ttl_seconds`);
   if (keyTtlSeconds !== undefined) {
     decoded.keyTtlSeconds = keyTtlSeconds;
+  }
+  const usedBy = optString(obj, "used_by", `${what}.used_by`);
+  if (usedBy !== undefined) {
+    decoded.usedBy = usedBy;
+  }
+  const usedAt = optInt(obj, "used_at", `${what}.used_at`);
+  if (usedAt !== undefined) {
+    decoded.usedAt = usedAt;
   }
   return decoded;
 }
@@ -244,7 +252,7 @@ export function decodeRequestVectors(entry: JsonValue, what: string): RequestVec
 
 export function decodeInviteRecord(entry: JsonValue, what: string): InviteRecord {
   const obj = asObject(entry, what);
-  rejectUnknownKeys(obj, ["invite_id", "admin", "created_by", "created_at", "expires_at", "key_ttl_seconds"], what);
+  rejectUnknownKeys(obj, ["invite_id", "admin", "created_by", "created_at", "expires_at", "key_ttl_seconds", "used_by", "used_at"], what);
   const decoded: Mutable<InviteRecord> = {
     inviteId: asString(requireField(obj, "invite_id", what), `${what}.invite_id`),
     createdBy: asString(requireField(obj, "created_by", what), `${what}.created_by`),
@@ -259,6 +267,14 @@ export function decodeInviteRecord(entry: JsonValue, what: string): InviteRecord
   const keyTtlSeconds = optInt(obj, "key_ttl_seconds", `${what}.key_ttl_seconds`);
   if (keyTtlSeconds !== undefined) {
     decoded.keyTtlSeconds = keyTtlSeconds;
+  }
+  const usedBy = optString(obj, "used_by", `${what}.used_by`);
+  if (usedBy !== undefined) {
+    decoded.usedBy = usedBy;
+  }
+  const usedAt = optInt(obj, "used_at", `${what}.used_at`);
+  if (usedAt !== undefined) {
+    decoded.usedAt = usedAt;
   }
   return decoded;
 }

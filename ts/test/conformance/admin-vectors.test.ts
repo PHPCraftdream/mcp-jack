@@ -12,7 +12,7 @@
  * Before any step runs, each case is cross-checked against the generator's
  * documented seeded-code derivation (spec/tests/README.md "Sequences",
  * spec/tools/gen-fixtures.mjs): code = base64url(SHA-256("seeded invite
- * <label>")), and invite_id = base64url(SHA-256(code bytes)).
+ * <label>")), and invite_id = base64url(SHA-256(invite public key)).
  *
  * The second test re-runs the request vectors' jack.* cases through the real
  * tools, comparing the full expectation including structured.
@@ -27,6 +27,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decodeBase64URL, decodeBase64URLFixed, encodeBase64URL } from "../../src/core/encoding.js";
+import { inviteIdOf } from "../../src/core/signing.js";
 import { classifyBody, parseJsonRaw, TOOL_ENROLL, Verifier } from "../../src/server/verify.js";
 import { Native } from "../../src/server/native.js";
 import { NonceStore } from "../../src/server/registry/nonce.js";
@@ -96,6 +97,12 @@ function toStateInvite(i: FixtureInviteRecord): StateInviteRecord {
   }
   if (i.keyTtlSeconds !== undefined) {
     out.keyTtlSeconds = i.keyTtlSeconds;
+  }
+  if (i.usedBy !== undefined) {
+    out.usedBy = i.usedBy;
+  }
+  if (i.usedAt !== undefined) {
+    out.usedAt = i.usedAt;
   }
   return out;
 }
@@ -185,6 +192,8 @@ function assertPersistedInvites(
       createdAt: invite.createdAt,
       expiresAt: invite.expiresAt,
       ...(invite.keyTtlSeconds !== undefined ? { keyTtlSeconds: invite.keyTtlSeconds } : {}),
+      ...(invite.usedBy !== undefined ? { usedBy: invite.usedBy } : {}),
+      ...(invite.usedAt !== undefined ? { usedAt: invite.usedAt } : {}),
     }))
     .sort((a, b) => (a.inviteId < b.inviteId ? -1 : a.inviteId > b.inviteId ? 1 : 0));
   const reopenedInvites = reopened.invites
@@ -195,6 +204,8 @@ function assertPersistedInvites(
       createdAt: invite.createdAt,
       expiresAt: invite.expiresAt,
       ...(invite.keyTtlSeconds !== undefined ? { keyTtlSeconds: invite.keyTtlSeconds } : {}),
+      ...(invite.usedBy !== undefined ? { usedBy: invite.usedBy } : {}),
+      ...(invite.usedAt !== undefined ? { usedAt: invite.usedAt } : {}),
     }))
     .sort((a, b) => (a.inviteId < b.inviteId ? -1 : a.inviteId > b.inviteId ? 1 : 0));
   assert.deepStrictEqual(reopenedInvites, liveInvites, `${label}: persisted invite records changed`);
@@ -237,6 +248,12 @@ function afterStateOf(view: StateView, preExistingIds: ReadonlySet<string>): {
       // Never null: an unset TTL is absent, matching the fixture records.
       if (i.keyTtlSeconds !== undefined) {
         out.keyTtlSeconds = i.keyTtlSeconds;
+      }
+      if (i.usedBy !== undefined) {
+        out.usedBy = i.usedBy;
+      }
+      if (i.usedAt !== undefined) {
+        out.usedAt = i.usedAt;
       }
       return out;
     })
@@ -289,16 +306,11 @@ function checkOutcome(label: string, res: ReturnType<Verifier["verify"]>, want: 
  * enrollArgs()): every pre-seeded invite and every 32-byte enroll code in
  * these fixtures derives from one of them.
  */
-const SEEDED_LABELS: readonly string[] = ["i1", "live", "old", "nope"];
+const SEEDED_LABELS: readonly string[] = ["i1", "i2", "i3", "live", "old", "nope", "u1", "u2"];
 
 /** The generator's derivation: b64url(SHA-256("seeded invite <label>")). */
 function seededInviteCode(label: string): string {
   return encodeBase64URL(createHash("sha256").update(`seeded invite ${label}`).digest());
-}
-
-/** The invite-id rule of spec 03 section 3.3: b64url(SHA-256(code bytes)). */
-function inviteIdOfCode(code: string): string {
-  return encodeBase64URL(createHash("sha256").update(Buffer.from(decodeBase64URLFixed(code, 32))).digest());
 }
 
 /** The string "code" member of a step's jack.enroll arguments when it strictly decodes to 32 bytes; undefined otherwise. */
@@ -555,7 +567,7 @@ test("admin vectors: every sequence through the real verifier and native tools",
     // (i) every seeded invite_id is the documented derivation of a seeded code;
     for (const seeded of c.state.invites) {
       assert.ok(
-        SEEDED_LABELS.some((l) => inviteIdOfCode(seededInviteCode(l)) === seeded.inviteId),
+        SEEDED_LABELS.some((l) => inviteIdOf(seededInviteCode(l)) === seeded.inviteId),
         `case ${c.id}: seeded invite_id ${seeded.inviteId} is not derived from any documented seeded code`,
       );
     }

@@ -16,10 +16,10 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/client"
 	"github.com/PHPCraftdream/mcp-jack/client/modern"
 	clientstream "github.com/PHPCraftdream/mcp-jack/client/stream"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/stdio"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 )
 
 const modernBridgeWorkers = 8

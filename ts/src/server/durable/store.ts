@@ -174,7 +174,7 @@ function replaceClosed(path: string, bytes: Uint8Array): void {
   const temporary = join(dirname(path), `.${basename(path)}.${randomBytes(16).toString("hex")}.tmp`);
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
   const fd = platform === "linux" ? openSync(temporary, flags, 0o600)
-    : platform === "portable" ? openSync(temporary, "wx") : openSync(temporary, flags);
+    : platform === "portable" ? openSync(temporary, "wx", 0o600) : openSync(temporary, flags);
   try {
     let position = 0;
     while (position < bytes.length) {

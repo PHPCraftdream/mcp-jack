@@ -1,11 +1,11 @@
 //! Signed-stream interop server. Request verification and every response/frame
 //! signature are supplied by the SDK's `StreamLayer`.
+use super::durable;
+use super::rotation;
 use super::wrapper::{
     drain_sender, evidence, wait_for_release, Controls, EvidenceService, HandlerTask,
     SharedService, StreamBody,
 };
-use super::durable;
-use super::rotation;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Channel};
 use mcp_jack::server::{

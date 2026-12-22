@@ -3,12 +3,12 @@ import { sign as nodeSign } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { test } from "node:test";
 import { Code } from "../../../src/core/errors.js";
-import { rotateProofString } from "../../../src/core/signing.js";
+import { inviteIdOf, rotateProofString } from "../../../src/core/signing.js";
 import { bootstrapAdmin } from "../../../src/server/native.js";
 import { TOOL_ADMIN_INVITE_CREATE, TOOL_ADMIN_INVITE_LIST, TOOL_ADMIN_INVITE_REVOKE, TOOL_ENROLL, TOOL_ROTATE_KEY, TOOL_WHOAMI } from "../../../src/server/verify.js";
 import { MemoryState, type RegistryEntry } from "../../../src/server/registry/state.js";
 import { encodeBase64URL, keyId } from "../../../src/core/encoding.js";
-import { NOW, native, key, entry, call, jackErrorOf, createInvite, newKeyMaterial, revoke } from "./support.js";
+import { NOW, native, key, entry, call, enrollArgs, jackErrorOf, createInvite, newKeyMaterial, revoke } from "./support.js";
 
 test("invite.create defaults: admin false, ttl 3600", () => {
   const st = new MemoryState();
@@ -70,7 +70,7 @@ test("an admin invite enrolls an admin; a plain invite enrolls a non-admin; key_
   const r1 = native.call(
     call({
       tool: TOOL_ENROLL,
-      arguments: JSON.stringify({ code: adminInvite.code, name: "boss", public_key: newbieKey.publicKey }),
+      arguments: enrollArgs(adminInvite.code, "boss", newbieKey),
       caller: undefined,
       kid: newbieKey.kid,
       state: st,
@@ -85,7 +85,7 @@ test("an admin invite enrolls an admin; a plain invite enrolls a non-admin; key_
   const r2 = native.call(
     call({
       tool: TOOL_ENROLL,
-      arguments: JSON.stringify({ code: plainInvite.code, name: "plain", public_key: newbie2Key.publicKey }),
+      arguments: enrollArgs(plainInvite.code, "plain", newbie2Key),
       caller: undefined,
       kid: newbie2Key.kid,
       state: st,
@@ -110,6 +110,11 @@ test("invite.list returns live invites with boolean admin, sorted created_at the
     e.putInvite({ inviteId: "zz", createdBy: admin.kid, createdAt: NOW, expiresAt: NOW + 100 });
     e.putInvite({ inviteId: "aa", admin: true, createdBy: admin.kid, createdAt: NOW, expiresAt: NOW + 100 });
     e.putInvite({ inviteId: "older", createdBy: admin.kid, createdAt: NOW - 10, expiresAt: NOW + 100 });
+    // Used invites are listed apart for 604800 seconds, whatever their expiry.
+    const used = { createdBy: admin.kid, createdAt: 1, expiresAt: NOW + 100, usedBy: "k1" };
+    e.putInvite({ ...used, inviteId: "used-late", usedAt: NOW - 1 });
+    e.putInvite({ ...used, inviteId: "used-first", usedAt: NOW - 604799, expiresAt: 2 });
+    e.putInvite({ ...used, inviteId: "used-gone", usedAt: NOW - 604800 });
   });
   const result = native.call(call({ tool: TOOL_ADMIN_INVITE_LIST, arguments: "{}", caller: admin, state: st }));
   assert.deepEqual(result.structured, {
@@ -117,6 +122,10 @@ test("invite.list returns live invites with boolean admin, sorted created_at the
       { invite_id: "older", admin: false, created_by: admin.kid, created_at: NOW - 10, expires_at: NOW + 100 },
       { invite_id: "aa", admin: true, created_by: admin.kid, created_at: NOW, expires_at: NOW + 100 },
       { invite_id: "zz", admin: false, created_by: admin.kid, created_at: NOW, expires_at: NOW + 100 },
+    ],
+    used_invites: [
+      { invite_id: "used-first", admin: false, created_by: admin.kid, created_at: 1, expires_at: 2, used_by: "k1", used_at: NOW - 604799 },
+      { invite_id: "used-late", admin: false, created_by: admin.kid, created_at: 1, expires_at: NOW + 100, used_by: "k1", used_at: NOW - 1 },
     ],
   });
 });
@@ -168,14 +177,14 @@ test("a failed enroll or revoke of an expired invite keeps the old error and lea
   const code = encodeBase64URL(raw);
   st.update((e) => {
     e.putKey(admin);
-    e.putInvite({ inviteId: keyId(raw), createdBy: admin.kid, createdAt: NOW - 200, expiresAt: NOW - 1 });
+    e.putInvite({ inviteId: inviteIdOf(code), createdBy: admin.kid, createdAt: NOW - 200, expiresAt: NOW - 1 });
   });
   const fresh = key("newbie");
   const enrollErr = jackErrorOf(() =>
     native.call(
       call({
         tool: TOOL_ENROLL,
-        arguments: JSON.stringify({ code, name: "fresh", public_key: fresh.publicKey }),
+        arguments: enrollArgs(code, "fresh", fresh),
         caller: undefined,
         kid: fresh.kid,
         state: st,
@@ -188,7 +197,7 @@ test("a failed enroll or revoke of an expired invite keeps the old error and lea
     native.call(
       call({
         tool: TOOL_ADMIN_INVITE_REVOKE,
-        arguments: JSON.stringify({ invite_id: keyId(raw) }),
+        arguments: JSON.stringify({ invite_id: inviteIdOf(code) }),
         caller: admin,
         state: st,
       }),
@@ -197,7 +206,7 @@ test("a failed enroll or revoke of an expired invite keeps the old error and lea
   assert.equal(revokeErr.httpStatus, 404);
   assert.equal(revokeErr.code, Code.UNKNOWN_TARGET);
   // Both edits failed, so the whole atomic edit (purge included) rolled back.
-  assert.deepEqual(st.view().invites.map((i) => i.inviteId), [keyId(raw)]);
+  assert.deepEqual(st.view().invites.map((i) => i.inviteId), [inviteIdOf(code)]);
 });
 
 test("bootstrapAdmin purges expired invites in the same edit", () => {

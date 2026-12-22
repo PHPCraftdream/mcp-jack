@@ -53,6 +53,7 @@ fn invite(id: &str) -> InviteRecord {
         created_at: 1000,
         expires_at: 2000,
         key_ttl_seconds: Some(3600),
+        ..InviteRecord::default()
     }
 }
 
@@ -304,6 +305,8 @@ pub(crate) fn ss9(factory: &mut dyn FnMut() -> Arc<dyn StateStore>) -> Result<()
             created_at: 3000,
             expires_at: 9000,
             key_ttl_seconds: Some(2000),
+            used_by: Some("user-ss9".to_owned()),
+            used_at: Some(4000),
             ..invite("invite-ss9-1")
         },
         InviteRecord {
@@ -480,6 +483,8 @@ pub(crate) fn ss10(
     inv.created_at = 100;
     inv.expires_at = 200;
     inv.key_ttl_seconds = Some(7200);
+    inv.used_by = Some("user-ss10".to_owned());
+    inv.used_at = Some(1500);
     let (seed_key, seed_invite) = (key.clone(), inv.clone());
     store
         .update(&mut move |e| {

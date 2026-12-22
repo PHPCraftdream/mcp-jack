@@ -32,8 +32,8 @@ fn request_vectors_load() {
 #[test]
 fn admin_vectors_load() {
     let v = load_admin_vectors().expect("load admin-vectors.json");
-    // Current materialized admin-vectors.json: exactly 107 cases, unique ids.
-    assert_eq!(v.cases.len(), 107);
+    // Current materialized admin-vectors.json: exactly 124 cases, unique ids.
+    assert_eq!(v.cases.len(), 124);
     let ids: HashSet<_> = v.cases.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids.len(), v.cases.len());
     // Runner contract: every sequence has at least one step.
@@ -73,9 +73,9 @@ fn load_vectors_load() {
 #[test]
 fn state_file_vectors_load() {
     let v = load_state_file_vectors().expect("load state-file-vectors.json");
-    // Current materialized state-file-vectors.json: exactly 20 cases, unique
+    // Current materialized state-file-vectors.json: exactly 27 cases, unique
     // ids, each expecting valid or invalid.
-    assert_eq!(v.cases.len(), 20);
+    assert_eq!(v.cases.len(), 27);
     let ids: HashSet<_> = v.cases.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids.len(), v.cases.len());
     for case in &v.cases {

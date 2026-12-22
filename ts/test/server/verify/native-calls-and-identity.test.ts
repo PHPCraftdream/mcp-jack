@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { encodeBase64URL } from "../../../src/core/encoding.js";
+import { inviteIdOf } from "../../../src/core/signing.js";
 import { Code, JackError } from "../../../src/core/errors.js";
 import { AUDIT_FAILURE } from "../../../src/server/audit.js";
 import { Native } from "../../../src/server/native.js";
 import { NonceStore } from "../../../src/server/registry/nonce.js";
-import { MemoryState, inviteIdOf } from "../../../src/server/registry/state.js";
+import { MemoryState } from "../../../src/server/registry/state.js";
 import { Verifier, TOOL_ADMIN_USER_SET_ADMIN, TOOL_ADMIN_USER_GET, TOOL_ADMIN_USER_LIST, TOOL_WHOAMI } from "../../../src/server/verify.js";
 import type { NativeCall, VerifierConfig } from "../../../src/server/verify.js";
 import { loadRegistry } from "../../support/fixtures/index.js";
-import { NOW, NONCE, PING, encoder, materialFor, randomKey, harness, signed, RecordingNative, ALICE, ROOT, ENROLL_CODE_RAW, enrollBody, clockHarness, ping, steppedHarness } from "./support.js";
+import { NOW, NONCE, PING, encoder, materialFor, randomKey, harness, signed, RecordingNative, ALICE, ROOT, ENROLL_CODE, enrollBody, clockHarness, ping, steppedHarness } from "./support.js";
 
 test("NativeCall carries what native tools need", () => {
   const native = new RecordingNative();
@@ -353,22 +354,21 @@ test("clock high-water mark applies to enrollment invite expiry before nonce/aud
   const alice = materialFor(ALICE);
   const enrolling = randomKey();
   const jump = NOW + 1000;
-  const code = encodeBase64URL(ENROLL_CODE_RAW);
   state.update((edit) => {
-    edit.putInvite({ inviteId: inviteIdOf(ENROLL_CODE_RAW), createdBy: ROOT, createdAt: NOW - 1, expiresAt: jump - 10 });
+    edit.putInvite({ inviteId: inviteIdOf(ENROLL_CODE), createdBy: ROOT, createdAt: NOW - 1, expiresAt: jump - 10 });
   });
 
   setClock(jump);
   assert.equal(verifier.verify(signed(alice, { ts: jump, body: ping }).req).accepted, true, "advance high-water mark");
   setClock(jump - 20); // Raw time sees a live invite; effective time sees it expired.
-  const { req } = signed(enrolling, { ts: jump, body: enrollBody(enrolling, code) });
+  const { req } = signed(enrolling, { ts: jump, body: enrollBody(enrolling, ENROLL_CODE, {}, jump) });
   const res = verifier.verify(req);
   // spec 01 section 4/task165: a stale invite remains unknown_key with no auth side effects.
   assert.equal(res.code, Code.UNKNOWN_KEY, "expired invite stays unknown_key");
   assert.equal(res.nonceRecorded, false, "expired invite does not record nonce");
   assert.equal(nonces.len(), 1, "only the earlier valid request is in the volatile store");
   assert.equal(audit?.events().length, 0, "expired invite does not audit");
-  assert.notEqual(state.lookupInvite(inviteIdOf(ENROLL_CODE_RAW)), undefined, "verifier does not consume invite");
+  assert.notEqual(state.lookupInvite(inviteIdOf(ENROLL_CODE)), undefined, "verifier does not consume invite");
 });
 
 test("native handler and audit receive effective request time", () => {

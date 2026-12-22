@@ -273,6 +273,39 @@ mod tests {
             .is_symlink());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn created_files_are_private_to_their_user() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let sandbox = Sandbox::new();
+        let parent = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let name = std::ffi::OsStr::new("store");
+        drop(create_new(&parent, name).unwrap());
+        let mode = fs::metadata(sandbox.0.join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o600);
+    }
+
+    // The portable profile is not a permission policy: stores made before with
+    // another mode still open.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn portable_reads_an_existing_file_of_another_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let sandbox = Sandbox::new();
+        let parent = directory(&sandbox.0, FileKind::Durable).unwrap();
+        let path = sandbox.0.join("store");
+        fs::write(&path, b"state").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let name = std::ffi::OsStr::new("store");
+        let bytes = read_file(&parent, name, 16, 1, FileKind::Durable, false).unwrap();
+        assert_eq!(bytes, b"state");
+    }
+
     #[cfg(not(any(target_os = "linux", windows)))]
     #[test]
     fn portable_replace_and_owner_marker_contract() {

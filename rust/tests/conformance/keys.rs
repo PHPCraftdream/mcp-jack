@@ -80,3 +80,55 @@ fn keys_json_derivation() {
         );
     }
 }
+
+/// enroll-vectors.json: the invite id, the signed text and the proof (spec 03
+/// section 3.2). The invite key pins the derivation of its seed.
+#[test]
+fn enroll_vectors() {
+    let v = load_enroll_vectors().expect("load enroll-vectors.json");
+    assert!(!v.cases.is_empty(), "enroll-vectors.json has no cases");
+    for case in &v.cases {
+        let id = &case.id;
+        assert_eq!(
+            mcp_jack::signing::invite_id(&case.code).as_ref(),
+            Ok(&case.invite_id),
+            "{id}"
+        );
+        assert_eq!(
+            mcp_jack::signing::enroll_proof_string(&case.aud, &case.kid, &case.name, case.ts),
+            case.signing_string_lines.join("\n"),
+            "{id}"
+        );
+        let proof =
+            mcp_jack::signing::enroll_proof(&case.code, &case.aud, &case.kid, &case.name, case.ts)
+                .expect("canonical code");
+        assert_eq!(proof.invite_key, case.invite_key, "{id}");
+        assert_eq!(proof.invite_proof, case.invite_proof, "{id}");
+
+        let seed: [u8; 32] = hex_bytes(id, &case.seed_hex).try_into().expect("32 bytes");
+        let key = mcp_jack::user_key::ServerSigningKey::from_bytes(&seed);
+        assert_eq!(
+            mcp_jack::encoding::encode_b64url(&key.verifying_key().to_bytes()),
+            case.invite_key,
+            "{id}: seed"
+        );
+    }
+}
+
+#[test]
+fn a_non_canonical_invite_code_is_refused_without_repeating_it() {
+    let code = "NTpoPAFYwVkAdj8kps_x_Q_pgjkaWP-pvdbaV0eQau4";
+    for bad in [
+        String::new(),
+        format!("{code}="),
+        code[..42].to_owned(),
+        format!("{}5", &code[..42]),
+    ] {
+        let error = mcp_jack::signing::invite_id(&bad).expect_err(&bad);
+        assert!(
+            bad.is_empty() || !error.message.contains(&bad),
+            "{}",
+            error.message
+        );
+    }
+}

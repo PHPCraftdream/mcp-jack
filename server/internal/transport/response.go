@@ -512,27 +512,26 @@ func requestMethod(body []byte) string {
 // request with id: JSON-RPC 2.0, no method member, exactly one of result and
 // error, and the same id lexeme.
 func isFinalResponse(data string, id json.RawMessage) bool {
-	var msg struct {
-		JSONRPC string           `json:"jsonrpc"`
-		ID      json.RawMessage  `json:"id"`
-		Method  *json.RawMessage `json:"method"`
-		Result  *json.RawMessage `json:"result"`
-		Error   *json.RawMessage `json:"error"`
-	}
+	// A map keeps presence apart from null and matches member names exactly.
+	var msg map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(data), &msg); err != nil {
 		return false
 	}
-	if msg.JSONRPC != "2.0" || msg.Method != nil {
+	var version string
+	if err := json.Unmarshal(msg["jsonrpc"], &version); err != nil || version != "2.0" {
 		return false
 	}
-	if (msg.Result != nil) == (msg.Error != nil) {
+	_, hasMethod := msg["method"]
+	_, hasResult := msg["result"]
+	_, hasError := msg["error"]
+	if hasMethod || hasResult == hasError {
 		return false
 	}
 	var want, got bytes.Buffer
 	if err := json.Compact(&want, id); err != nil {
 		return false
 	}
-	if err := json.Compact(&got, msg.ID); err != nil {
+	if err := json.Compact(&got, msg["id"]); err != nil {
 		return false
 	}
 	return bytes.Equal(want.Bytes(), got.Bytes())

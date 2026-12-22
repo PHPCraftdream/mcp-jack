@@ -118,7 +118,7 @@ The server reads the SDK's strict `FileState` document:
 
 The top-level member set is exactly `version`, `keys`, and `invites`; version is integer 1 and both collections are arrays. Each key entry permits exactly `kid`, `public_key`, `name`, optional `admin`, optional `not_before`, and optional `not_after`. `admin` defaults false when absent and, when present, is only the JSON boolean `true` or `false`; it is not truthy-coerced. Name is unique, 1–64 characters from `[A-Za-z0-9._-]`; public key is canonical base64url for 32 bytes, strictly valid Ed25519, and `kid` must equal base64url(SHA-256(public-key bytes)). Time bounds are nonnegative integer seconds or null, and when both set `not_before < not_after`.
 
-Each invite record permits exactly `invite_id`, optional strict-boolean `admin`, `created_by`, `created_at`, `expires_at`, and optional `key_ttl_seconds`. ID/creator are non-empty strings; timestamps are nonnegative integers with created_at <= expires_at; key TTL is absent or an integer in 1..31536000, never null. Invite IDs are unique. Unknown fields, duplicate key/name/invite IDs, invalid keys/entries, and invalid state are rejected at load; a missing file means an empty store. For ordinary scenarios, the harness builds state from `spec/fixtures/registry.json` and supplies the audience separately via `--aud`.
+Each invite record permits exactly `invite_id`, optional strict-boolean `admin`, `created_by`, `created_at`, `expires_at`, optional `key_ttl_seconds`, and `used_by` with `used_at` once the invite was used. ID/creator are non-empty strings; timestamps are nonnegative integers with created_at <= expires_at; key TTL is absent or an integer in 1..31536000, never null. Invite IDs are unique. Unknown fields, duplicate key/name/invite IDs, invalid keys/entries, and invalid state are rejected at load; a missing file means an empty store. For ordinary scenarios, the harness builds state from `spec/fixtures/registry.json` and supplies the audience separately via `--aud`.
 
 Legacy rejection applies at the key/invite record level too: any `kind` or `scopes` field causes startup rejection, the error names the offending field, and the harness confirms the state bytes were not rewritten. The two current controls are `legacy-stored-kind` and `legacy-stored-scopes`; neither is migration behavior.
 
@@ -234,7 +234,7 @@ State-changing `fresh` cases use a pristine state file. A scenario with `registr
 
 Multi-step mechanics are normative through the scenario steps and expected result:
 
-- `enroll`: root creates a default (non-admin) invite; the new identity enrolls with its own key; that identity calls `jack.whoami`.
+- `enroll`: root creates a default (non-admin) invite; the new identity enrolls with its own key; root's list of used invites names that key; that identity calls `jack.whoami`.
 - `enroll-used-invite`: create one default invite, enroll `newbie`, then attempt to enroll `newbie2` with the same code; the final step must be an unsigned `401 unknown_key`.
 - `bootstrap-admin`: the harness starts the server with `--bootstrap-ttl 3600` and takes the invite code from the stderr `bootstrap_invite` line; `newbie` enrolls once (admin true), re-enrolling with the same code is `409 key_exists` because the kid is already registered (spec 03 section 3.2), and whoami reports `admin:true`.
 - `rotate`: Alice proves possession of the new key; the old Alice key must then be rejected as `unknown_key`; the new key reports Alice's name and non-admin status.
@@ -711,3 +711,31 @@ npm --prefix ts run build
 ```
 
 <!-- CI NOTE for parent PR only; no workflow edited. Run `node interop/stream.mjs --self-test` then `node interop/stream.mjs`. Build plans above are not evidence; do not represent lifecycle jobs as passing until gaps are resolved. -->
+
+## Management command tests
+
+Spec 07 section 9 has two tests, both in `interop/commands/`. They run in the CI jobs `command identity (go, rust, ts, jack)` (Linux) and `command identity (go, rust, ts; windows)`.
+
+Subjects are one small host per SDK, which only passes its arguments to the SDK call under the label `jack` (`interop/go/commandhost`, the Rust binary `command-host`, `interop/ts/commandhost.mjs`), and the `jack` binary. A host given `--host-names` as its only argument prints the exported command names as JSON, and a leading `--host-program LABEL` sets the program label. A leading `--host-groups a,b`, before or after the label, chooses command groups (spec 07 section 3.1); `--host-names` then prints the names of that choice. `jack` has no choice and skips the `groups/*` and `group-cases/*` scenarios. The Rust call takes an enum, so for an unknown group its host only has to fail (`group-cases/*/inexpressible`).
+
+Build from the repository root, then run:
+
+```sh
+go build -o interop/bin/go-command-host ./interop/go/commandhost
+go build -o interop/bin/jack ./cmd/jack
+go build -o interop/bin/go-server ./interop/go/server
+(cd interop/rust && cargo build --locked --release --bin command-host --bin interop-server)
+(cd ts && npm ci && npm run build)
+
+node interop/commands/identity.mjs --self-test
+node interop/commands/identity.mjs [--subjects go,rust,ts,jack] [--scenario <id prefix>] [--list]
+node interop/commands/matrix.mjs [--clients go,rust,ts] [--servers go,rust,ts]
+```
+
+On Windows add the `.exe` suffix to the Go outputs.
+
+The identity test runs every scenario through every subject in a new private directory against a scripted server, and compares exit status, both streams, created, changed and deleted files with their modes and contents, and every request byte. Fresh values are first checked for meaning and then replaced by labels. Each observation must equal the expectation of its scenario and the observation of the first subject. A request has exactly the headers of spec 07 section 6, `Connection: close` included and without `User-Agent` or `Accept-Encoding`; names are compared without case and in any order. For `jack` the help text only has to start with the shared text. A failure names the subject, the scenario and the first difference; long tokens are redacted.
+
+Scenarios with file modes or symbolic links, and the dirty nonce store (made by killing the durable interop server of the subject's SDK), run on POSIX systems only. The self-test needs no SDK: it checks that a deliberate difference of each kind makes the comparison fail.
+
+The cross test takes the commands of each SDK through one life against the interop server of each SDK, started on the state file that the same SDK bootstrapped.

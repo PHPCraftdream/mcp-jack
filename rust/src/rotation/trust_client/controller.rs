@@ -26,6 +26,66 @@ pub struct RotationRefreshResult {
     pub revision: u64,
 }
 
+/// Why `accept_refresh` returned no success, and whether trust had already changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RotationRefreshError {
+    /// No ACK was confirmed by this call. An uncertain CAS is reported here too;
+    /// the store then keeps its own dirty gate.
+    NotConfirmed(JackError),
+    /// The trust update is durably committed, but a later check refused the
+    /// response. It is never rolled back.
+    Committed {
+        error: JackError,
+        /// Boxed to keep the error small.
+        result: Box<RotationRefreshResult>,
+    },
+}
+
+impl RotationRefreshError {
+    /// The refusal itself.
+    pub fn error(&self) -> &JackError {
+        match self {
+            Self::NotConfirmed(error) | Self::Committed { error, .. } => error,
+        }
+    }
+
+    /// The committed outcome, if trust changed before the refusal.
+    pub fn committed(&self) -> Option<&RotationRefreshResult> {
+        match self {
+            Self::NotConfirmed(_) => None,
+            Self::Committed { result, .. } => Some(result),
+        }
+    }
+}
+
+impl From<JackError> for RotationRefreshError {
+    fn from(error: JackError) -> Self {
+        Self::NotConfirmed(error)
+    }
+}
+
+/// Drops the committed outcome: check `committed` first if it matters.
+impl From<RotationRefreshError> for JackError {
+    fn from(error: RotationRefreshError) -> Self {
+        match error {
+            RotationRefreshError::NotConfirmed(error)
+            | RotationRefreshError::Committed { error, .. } => error,
+        }
+    }
+}
+
+impl std::fmt::Display for RotationRefreshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.error(), f)
+    }
+}
+
+impl std::error::Error for RotationRefreshError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error())
+    }
+}
+
 struct VerifiedResponse {
     status: i64,
     body: Vec<u8>,
@@ -183,16 +243,17 @@ impl<'a, C: FnMut() -> Result<u64, RotationError>> RotationController<'a, C> {
         Ok(owned.body)
     }
 
-    /// Only the explicitly requested page. A late final error does not roll back a confirmed ACK.
+    /// Only the explicitly requested page. A late final error does not roll back a
+    /// confirmed ACK; it is returned as [`RotationRefreshError::Committed`].
     pub fn accept_refresh(
         &mut self,
         response: RotationResponse,
         expected_id: &[u8],
         cursor: &super::ResultCursor,
-    ) -> Result<RotationRefreshResult, JackError> {
+    ) -> Result<RotationRefreshResult, RotationRefreshError> {
         let owned = self.outer(response)?;
         if owned.status != 200 {
-            return Err(refuse("rotation_result_invalid"));
+            return Err(refuse("rotation_result_invalid").into());
         }
         let page = super::decode_result(&owned.body, expected_id).map_err(store_error)?;
         let key = owned
@@ -202,7 +263,7 @@ impl<'a, C: FnMut() -> Result<u64, RotationError>> RotationController<'a, C> {
             .find(|key| key.kid == owned.carrier.kid)
             .ok_or_else(|| refuse("rotation_state_unknown"))?;
         if page.current_kid != owned.carrier.kid || page.current_public_key != key.public_key {
-            return Err(refuse("rotation_result_invalid"));
+            return Err(refuse("rotation_result_invalid").into());
         }
         let timestamp = u64::try_from(owned.carrier.timestamp)
             .map_err(|_| refuse("rotation_result_invalid"))?;
@@ -229,7 +290,7 @@ impl<'a, C: FnMut() -> Result<u64, RotationError>> RotationController<'a, C> {
             .first()
             .ok_or_else(|| refuse("rotation_state_unknown"))?;
         if clock.high_water >= first.activates_at {
-            return Err(refuse("rotation_bridge_expired"));
+            return Err(refuse("rotation_bridge_expired").into());
         }
         let desired = super::refresh_state::extended(&owned.snapshot, extension, clock.clone())
             .map_err(store_error)?;
@@ -238,7 +299,12 @@ impl<'a, C: FnMut() -> Result<u64, RotationError>> RotationController<'a, C> {
             .map_err(store_error)?;
         result.committed = true;
         result.revision = desired.revision;
-        self.final_gate(&desired, &owned.carrier)?;
-        Ok(result)
+        match self.final_gate(&desired, &owned.carrier) {
+            Ok(()) => Ok(result),
+            Err(error) => Err(RotationRefreshError::Committed {
+                error,
+                result: Box::new(result),
+            }),
+        }
     }
 }

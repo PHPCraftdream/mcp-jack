@@ -382,7 +382,7 @@ func (v *Verifier) Verify(req Request) Result {
 		}
 		verifyKey = key
 	} else {
-		key, rej, ok := enrollmentKey(req, auth.Kid, v.cfg.State, effective)
+		key, rej, ok := enrollmentKey(req, auth, v.cfg.Aud, v.cfg.State, effective)
 		if !ok {
 			return rej
 		}
@@ -595,10 +595,10 @@ func Dispatch(v *Verifier, res Result) Result {
 // enrollmentKey implements the one exception to "unknown key is rejected"
 // (spec 01 section 4, spec 03 section 3.2): an unregistered kid is accepted
 // for a POST tools/call of jack.enroll whose submitted public key is valid and
-// hashes to kid and whose code names a live invite. The request is then
-// verified against that submitted key. The invite lookup is read-only and runs
+// hashes to kid and whose arguments prove a live invite. The request is then
+// verified against that submitted key. The invite check is read-only and runs
 // before any nonce is recorded; a dead invite looks like any unknown kid.
-func enrollmentKey(req Request, kid string, state StateStore, now int64) ([]byte, Result, bool) {
+func enrollmentKey(req Request, auth jack.RequestAuth, aud string, state StateStore, now int64) ([]byte, Result, bool) {
 	unknown := rejection(401, jack.CodeUnknownKey, "unknown key")
 	if req.Method != "POST" {
 		return nil, unknown, false
@@ -616,7 +616,7 @@ func enrollmentKey(req Request, kid string, state StateStore, now int64) ([]byte
 	if err := json.Unmarshal(msg.Arguments, &args); err != nil || args == nil {
 		return nil, unknown, false
 	}
-	if !liveInvite(state, args["code"], now) {
+	if !provesLiveInvite(state, args, aud, auth, now) {
 		return nil, unknown, false
 	}
 	submitted, ok := jsonvalue.String(args["public_key"])
@@ -627,7 +627,7 @@ func enrollmentKey(req Request, kid string, state StateStore, now int64) ([]byte
 	if err != nil || jack.ValidatePublicKey(key) != nil {
 		return nil, rejection(400, jack.CodeKeyRejected, "public key is not acceptable"), false
 	}
-	if jack.KeyID(key) != kid {
+	if jack.KeyID(key) != auth.Kid {
 		return nil, unknown, false
 	}
 	return key, Result{}, true
@@ -639,18 +639,15 @@ type liveInviteStore interface {
 	HasLiveInvite(now int64) bool
 }
 
-// liveInvite reports whether rawCode is a JSON string holding a canonical
-// invite code that names a stored invite not yet expired at now. The jack.enroll
-// tool re-checks and consumes the invite atomically.
-func liveInvite(state StateStore, rawCode json.RawMessage, now int64) bool {
-	code, ok := jsonvalue.String(rawCode)
+// provesLiveInvite reports whether the arguments prove an invite that is live
+// at now. The lookup comes first, so a request that names no live invite costs
+// no signature check. The jack.enroll tool checks again and uses the invite
+// atomically.
+func provesLiveInvite(state StateStore, args map[string]json.RawMessage, aud string, auth jack.RequestAuth, now int64) bool {
+	proof, ok := invite.ParseProof(args)
 	if !ok {
 		return false
 	}
-	codeBytes, err := jack.DecodeBase64URLFixed(code, 32)
-	if err != nil {
-		return false
-	}
-	inviteRec, found := state.LookupInvite(invite.InviteIDOf(codeBytes))
-	return found && now < inviteRec.ExpiresAt
+	record, found := state.LookupInvite(proof.ID)
+	return found && record.Live(now) && proof.Verify(aud, auth.Kid, auth.TS)
 }

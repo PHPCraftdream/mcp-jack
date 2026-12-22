@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"log"
@@ -8,16 +9,17 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
 
@@ -27,6 +29,9 @@ const (
 	gatewayAdmissionRate = 64
 	gatewayNonceCapacity = 4096
 )
+
+// maxInvites bounds the stored invites, open and used.
+const maxInvites = 1024
 
 type boundedState struct{ server.AdmissionStateStore }
 
@@ -43,11 +48,27 @@ func (s boundedState) Update(update server.StateUpdate) error {
 		if err := update(e); err != nil {
 			return err
 		}
-		if len(e.Keys()) > 1024 || len(e.Invites()) > 1024 {
+		dropOldestUsedInvites(e)
+		if len(e.Keys()) > 1024 || len(e.Invites()) > maxInvites {
 			return command.ErrConfig
 		}
 		return nil
 	})
+}
+
+// dropOldestUsedInvites keeps the records of used invites, which are only
+// history, from taking the room of new ones.
+func dropOldestUsedInvites(e *server.StateEdit) {
+	invites := e.Invites()
+	excess := len(invites) - maxInvites
+	if excess <= 0 {
+		return
+	}
+	used := slices.DeleteFunc(invites, func(i server.InviteRecord) bool { return i.UsedAt == nil })
+	slices.SortFunc(used, func(a, b server.InviteRecord) int { return cmp.Compare(*a.UsedAt, *b.UsedAt) })
+	for _, invite := range used[:min(excess, len(used))] {
+		e.RemoveInvite(invite.InviteID)
+	}
 }
 
 func socketOK(path string) error {
@@ -169,7 +190,7 @@ func verifyGatewayState(c gatewayconfig.Config, signing *gatewaySigning) (*serve
 		return nil, err
 	}
 	state, err := server.OpenFileState(c.StateFile)
-	if err != nil || len(state.View().Keys) > 1024 || len(state.View().Invites) > 1024 {
+	if err != nil || len(state.View().Keys) > 1024 || len(state.View().Invites) > maxInvites {
 		return nil, command.ErrConfig
 	}
 	for _, entry := range state.View().Keys {

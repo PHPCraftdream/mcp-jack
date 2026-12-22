@@ -373,16 +373,16 @@ jobs:
         working-directory: rc
         run: |
           chmod +x jack-linux-amd64
-          if ! help_stdout="$(timeout 30 ./jack-linux-amd64 help 2> jack-help-stderr.txt)"; then
+          if ! timeout 30 ./jack-linux-amd64 help > jack-help-stdout.txt 2> jack-help-stderr.txt; then
             echo "::error::jack help exited nonzero"
             exit 1
           fi
-          if [ -n "$help_stdout" ]; then
-            echo "::error::jack help must print nothing on stdout"
+          if [ -s jack-help-stderr.txt ]; then
+            echo "::error::jack help must print nothing on stderr"
             exit 1
           fi
-          if ! grep -q "jack keygen" jack-help-stderr.txt; then
-            echo "::error::jack help must print usage (jack keygen ...) on stderr"
+          if ! grep -q "jack keygen" jack-help-stdout.txt; then
+            echo "::error::jack help must print usage (jack keygen ...) on stdout"
             exit 1
           fi
-          echo "Downloaded linux/amd64 binary help smoke passed: stdout empty, usage on stderr." >> "$GITHUB_STEP_SUMMARY"
+          echo "Downloaded linux/amd64 binary help smoke passed: usage on stdout, stderr empty." >> "$GITHUB_STEP_SUMMARY"

@@ -8,6 +8,7 @@ Task57 candidate profile prose is [`../candidate/README.md`](../candidate/README
 |---|---|
 | `fixtures/request-vectors.json` | One request through authentication and dispatch, including protocol-native tools and verified caller identity on forwarded accepts |
 | `fixtures/admin-vectors.json` | Ordered state-changing sequences: enrollment, user-key rotation, users and invites |
+| `fixtures/enroll-vectors.json` | Invite key and invite id derived from a code, the signed text of an enrollment and its proof |
 | `fixtures/response-vectors.json` | Client verification of signed responses against the configured static server pin |
 | `fixtures/key-vectors.json` | Public-key validity (strict Ed25519 keys) |
 | `fixtures/load-vectors.json` | Load-time validation of registry documents |
@@ -46,7 +47,7 @@ Each sequence in the top-level current-v0.1 `admin-vectors.json` starts from reg
 
 
 - `users`: full registry entries `{kid, public_key, name, admin, not_before, not_after}`, sorted by `name`;
-- `invites`: stored records `{invite_id, admin, created_by, created_at, expires_at, key_ttl_seconds?}`, sorted by invite-id text then `created_at` (implementation-created IDs use `"<b64u43>"` placeholder).
+- `invites`: stored records `{invite_id, admin, created_by, created_at, expires_at, key_ttl_seconds?, used_by?, used_at?}`, sorted by invite-id text then `created_at` (implementation-created IDs use `"<b64u43>"` placeholder).
 
 The `after` summary covers registry/invite state only. A rejected step leaves that state unchanged; this does not imply nonce rollback: a successful-authentication refusal consumes the in-memory nonce under current runner rules. Random implementation-created invite codes use `"<b64u43>"`; seeded invite codes are deterministic. `enroll-replay` resends identical request bytes and nonce. Current top-level fixtures and `CASES.md` were not changed by this documentation update.
 

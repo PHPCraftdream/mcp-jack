@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
-	"github.com/PHPCraftdream/mcp-jack/rotation/internal/strictjson"
+	"github.com/PHPCraftdream/mcp-jack/internal/strictjson"
 )
 
 func strictJSON(data []byte) (any, error) {

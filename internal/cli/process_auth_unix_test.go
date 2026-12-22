@@ -13,7 +13,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
 )
 
 func TestProcessSignedResponseAndRequestTampering(t *testing.T) {

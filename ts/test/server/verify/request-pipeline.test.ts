@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatRequestAuth } from "../../../src/core/auth-header.js";
-import { encodeBase64URL } from "../../../src/core/encoding.js";
+import { decodeBase64URLFixed, encodeBase64URL, keyId } from "../../../src/core/encoding.js";
 import { Code } from "../../../src/core/errors.js";
-import { inviteIdOf } from "../../../src/server/registry/state.js";
+import { enrollProof, inviteIdOf } from "../../../src/core/signing.js";
 import { classifyBody, TOOL_ENROLL } from "../../../src/server/verify.js";
 import type { RpcMessage } from "../../../src/server/verify.js";
-import { NOW, NONCE, NONCE2, PING, encoder, materialFor, randomKey, harness, signed, ALICE, ENROLL_CODE_RAW, seedInvite, enrollBody, assertUnknownKey, ping } from "./support.js";
+import { loadRegistry } from "../../support/fixtures/index.js";
+import { NOW, NONCE, NONCE2, PING, encoder, materialFor, randomKey, harness, signed, ALICE, ROOT, ENROLL_CODE, seedInvite, enrollBody, assertUnknownKey, ping } from "./support.js";
 
 test("scheme is examined before the parameters", () => {
   const h = harness();
@@ -46,9 +47,7 @@ test("enrollment exception passes authentication (steps 5-8 skipped for the regi
   {
     const h = harness();
     const k = randomKey();
-    const body = encoder.encode(
-      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"${TOOL_ENROLL}","arguments":{"code":"${seedInvite(h)}","public_key":"${encodeBase64URL(k.pub)}"}}}`,
-    );
+    const body = enrollBody(k, seedInvite(h));
     const { req } = signed(k, { body });
     const res = h.verifier.verify(req);
     assert.equal(res.accepted, false, "a: accepted");
@@ -64,9 +63,7 @@ test("enrollment exception passes authentication (steps 5-8 skipped for the regi
     const h = harness();
     const k = randomKey();
     const k2 = randomKey();
-    const body = encoder.encode(
-      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"${TOOL_ENROLL}","arguments":{"code":"${seedInvite(h)}","public_key":"${encodeBase64URL(k2.pub)}"}}}`,
-    );
+    const body = enrollBody(k, seedInvite(h), { public_key: encodeBase64URL(k2.pub) });
     const { req } = signed(k, { body });
     const res = h.verifier.verify(req);
     assert.equal(res.httpStatus, 401, "b: status");
@@ -76,9 +73,7 @@ test("enrollment exception passes authentication (steps 5-8 skipped for the regi
   {
     const h = harness();
     const k = randomKey();
-    const body = encoder.encode(
-      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"${TOOL_ENROLL}","arguments":{"code":"${seedInvite(h)}","public_key":"${encodeBase64URL(new Uint8Array(32))}"}}}`,
-    );
+    const body = enrollBody(k, seedInvite(h), { public_key: encodeBase64URL(new Uint8Array(32)) });
     const { req } = signed(k, { body });
     const res = h.verifier.verify(req);
     assert.equal(res.httpStatus, 400, "c: status");
@@ -88,9 +83,7 @@ test("enrollment exception passes authentication (steps 5-8 skipped for the regi
   {
     const h = harness();
     const k = randomKey();
-    const body = encoder.encode(
-      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"${TOOL_ENROLL}","arguments":{"code":"${seedInvite(h)}","public_key":"not-base64url!!"}}}`,
-    );
+    const body = enrollBody(k, seedInvite(h), { public_key: "not-base64url!!" });
     const { req } = signed(k, { body });
     const res = h.verifier.verify(req);
     assert.equal(res.httpStatus, 400, "d: status");
@@ -127,7 +120,7 @@ test("enrollment exception passes authentication (steps 5-8 skipped for the regi
 test("enrollment exception: unknown kid without any invite is unknown_key, nothing recorded", () => {
   const h = harness({ withAudit: true });
   const k = randomKey();
-  const { req } = signed(k, { body: enrollBody(k, encodeBase64URL(ENROLL_CODE_RAW)), nonce: NONCE });
+  const { req } = signed(k, { body: enrollBody(k, ENROLL_CODE), nonce: NONCE });
   assertUnknownKey(h, req, k.kid, "no invite");
   assert.equal(h.audit?.events().length, 0, "no audit event");
 });
@@ -141,31 +134,54 @@ test("enrollment exception: an invite expiring exactly now is not live", () => {
   assert.equal(h.audit?.events().length, 0, "no audit event");
 });
 
-test("enrollment exception: code must be a canonical 32-byte base64url string", () => {
+test("enrollment exception: only a complete, matching proof passes", () => {
   const h = harness();
   seedInvite(h);
   const k = randomKey();
-  const canonical = encodeBase64URL(ENROLL_CODE_RAW);
-  const cases: [string, unknown][] = [
-    ["padded", `${canonical}=`],
-    ["short", canonical.slice(0, 40)],
-    ["standard alphabet", `${canonical.slice(0, 10)}+${canonical.slice(11)}`],
-    ["non-canonical trailing bits", `${canonical.slice(0, 42)}d`],
-    ["not a string", 7],
-    ["absent", undefined],
+  const aud = loadRegistry().aud;
+  const good = enrollProof(ENROLL_CODE, aud, k.kid, "fresh", NOW);
+  const proofFor = (kid: string, name: string, ts: number, audience = aud): string =>
+    enrollProof(ENROLL_CODE, audience, kid, name, ts).inviteProof;
+  const cases: [string, Record<string, unknown>][] = [
+    ["padded key", { invite_key: `${good.inviteKey}=` }],
+    ["short key", { invite_key: good.inviteKey.slice(0, 40) }],
+    ["key is not a string", { invite_key: 7 }],
+    ["no key", { invite_key: undefined }],
+    ["padded proof", { invite_proof: `${good.inviteProof}=` }],
+    ["no proof", { invite_proof: undefined }],
+    ["name is not a string", { name: 7 }],
+    ["no name", { name: undefined }],
+    ["another name", { name: "other" }],
+    ["a proof captured from another key", { invite_proof: proofFor(randomKey().kid, "fresh", NOW) }],
+    ["a proof for another time", { invite_proof: proofFor(k.kid, "fresh", NOW - 1) }],
+    ["a proof for another audience", { invite_proof: proofFor(k.kid, "fresh", NOW, `${aud}/other`) }],
+    ["the code as a bearer value", { invite_key: undefined, invite_proof: undefined, code: ENROLL_CODE }],
   ];
-  for (const [label, code] of cases) {
-    const { req } = signed(k, { body: enrollBody(k, code) });
+  for (const [label, change] of cases) {
+    const { req } = signed(k, { body: enrollBody(k, ENROLL_CODE, change) });
     assertUnknownKey(h, req, k.kid, label);
   }
+  const { req } = signed(k, { body: enrollBody(k, ENROLL_CODE) });
+  assert.notEqual(h.verifier.verify(req).code, Code.UNKNOWN_KEY, "the unchanged request is the control");
+});
+
+test("enrollment exception: used invites and invites of an earlier build enroll nobody", () => {
+  const k = randomKey();
+  const rawCode = decodeBase64URLFixed(ENROLL_CODE, 32);
+  const record = { createdBy: ROOT, createdAt: NOW - 1, expiresAt: NOW + 60 };
+  const used = harness();
+  used.state.update((edit) => edit.putInvite({ ...record, inviteId: inviteIdOf(ENROLL_CODE), usedBy: "k1", usedAt: NOW - 1 }));
+  assertUnknownKey(used, signed(k, { body: enrollBody(k, ENROLL_CODE) }).req, k.kid, "used");
+  // An earlier build stored the hash of the code: the code must not pass for its own invite key.
+  const legacy = harness();
+  legacy.state.update((edit) => edit.putInvite({ ...record, inviteId: keyId(rawCode) }));
+  assertUnknownKey(legacy, signed(k, { body: enrollBody(k, ENROLL_CODE, { invite_key: ENROLL_CODE }) }).req, k.kid, "legacy");
 });
 
 test("enrollment exception: the invite gate runs before public key validation", () => {
   const h = harness();
   const k = randomKey();
-  const body = encoder.encode(
-    `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"${TOOL_ENROLL}","arguments":{"code":"${encodeBase64URL(ENROLL_CODE_RAW)}","public_key":"not-base64url!!"}}}`,
-  );
+  const body = enrollBody(k, ENROLL_CODE, { public_key: "not-base64url!!" });
   const { req } = signed(k, { body });
   assertUnknownKey(h, req, k.kid, "bad key without invite is unknown_key, not key_rejected");
 });
@@ -180,7 +196,7 @@ test("enrollment exception: a live invite is accepted and the verifier does not 
   assert.equal(res.httpStatus, 403, "status");
   assert.equal(res.code, Code.OPERATION_DENIED, "code");
   assert.equal(res.nonceRecorded, true, "nonceRecorded");
-  assert.ok(h.state.lookupInvite(inviteIdOf(ENROLL_CODE_RAW)) !== undefined, "invite still stored");
+  assert.ok(h.state.lookupInvite(inviteIdOf(ENROLL_CODE)) !== undefined, "invite still stored");
 });
 
 test("replay is checked only after the signature", () => {

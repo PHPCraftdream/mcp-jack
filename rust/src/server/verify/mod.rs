@@ -20,13 +20,15 @@ use crate::server::durable_admission::{
     reserve_durable, AdmissionFinish, CallerSnapshot, SharedDurableNonceStore,
 };
 use crate::server::identity::VerifiedIdentity;
-use crate::server::native::invite_id_of;
+use crate::server::native::invite::InviteProof;
 use crate::server::nonce::{NonceAdmission, NonceDecision};
 use crate::server::state::{RegistryEntry, StateStore};
 use crate::server::webhook_key::TOOL_SERVER_WEBHOOK_KEY;
 use crate::signing::{request_signing_string, DEFAULT_WINDOW_SECONDS};
 
 mod body;
+#[cfg(feature = "commands")]
+pub(crate) use body::unacceptable_nesting;
 mod debug;
 mod pending;
 
@@ -461,7 +463,13 @@ impl Verifier {
                     }
                 }
             }
-            None => match enrollment_key(req, &auth.kid, self.cfg.state.as_ref(), effective) {
+            None => match enrollment_key(
+                req,
+                &auth,
+                &self.cfg.aud,
+                self.cfg.state.as_ref(),
+                effective,
+            ) {
                 Ok(key) => key,
                 Err(rej) => return Authentication::Refused(rej),
             },
@@ -875,7 +883,7 @@ pub(crate) fn entry_active(entry: &RegistryEntry, now: i64) -> bool {
 /// Implements the one exception to "unknown key is rejected" (spec 01
 /// section 4, spec 03 section 3.2): an unregistered kid is accepted for a
 /// POST tools/call of jack.enroll whose submitted public key is valid and
-/// hashes to kid. The request is then verified against that submitted key.
+/// hashes to kid and whose arguments prove a live invite. The request is then verified against that submitted key.
 /// Any shape mismatch is the plain unknown-key rejection; only an invalid
 /// submitted key upgrades to 400 key_rejected, and validity is checked
 /// BEFORE the hash comparison.
@@ -884,7 +892,8 @@ pub(crate) fn entry_active(entry: &RegistryEntry, now: i64) -> bool {
 #[allow(clippy::result_large_err)]
 fn enrollment_key(
     req: &Request,
-    kid: &str,
+    auth: &RequestAuth,
+    aud: &str,
     state: &dyn StateStore,
     now: i64,
 ) -> Result<Vec<u8>, VerifyResult> {
@@ -925,7 +934,7 @@ fn enrollment_key(
     };
     // Invite gate before any key handling, so a caller without a live invite
     // learns nothing about key validity.
-    if !live_invite(state, &args, now) {
+    if !proves_live_invite(state, &args, aud, auth, now) {
         return Err(unknown());
     }
     // A null/number/bool public_key is not a string -> unknown key.
@@ -953,24 +962,28 @@ fn enrollment_key(
             "public key is not acceptable",
         ));
     }
-    if key_id(&key) != kid {
+    if key_id(&key) != auth.kid {
         return Err(unknown());
     }
     Ok(key)
 }
 
-/// Reports whether `code` names an invite that exists and is unexpired at
-/// `now`. Read-only: the tool still consumes the invite atomically later.
-fn live_invite(state: &dyn StateStore, args: &RawMembers, now: i64) -> bool {
-    let Some(code) = args.get("code").and_then(|v| raw_as_string(v)) else {
-        return false;
-    };
-    let Ok(raw_code) = decode_b64url_fixed(&code, 32) else {
-        return false;
-    };
-    state
-        .lookup_invite(&invite_id_of(&raw_code))
-        .is_some_and(|invite| now < invite.expires_at)
+/// Whether the arguments prove an invite that is live at `now`. The lookup comes
+/// first, so a request that names no live invite costs no signature check.
+/// Read-only: the tool checks again and uses the invite atomically.
+fn proves_live_invite(
+    state: &dyn StateStore,
+    args: &RawMembers,
+    aud: &str,
+    auth: &RequestAuth,
+    now: i64,
+) -> bool {
+    InviteProof::parse(args).is_some_and(|proof| {
+        state
+            .lookup_invite(&proof.invite_id)
+            .is_some_and(|invite| invite.is_live(now))
+            && proof.verifies(aud, &auth.kid, auth.ts)
+    })
 }
 
 #[cfg(test)]

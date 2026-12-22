@@ -8,6 +8,17 @@
 // terminated envelopes, sender, receiver, endpoint verification, an
 // SSRF-hardened delivery path, and Server Card discovery, but deliberately
 // provides no subscription store or authenticated subscribe/unsubscribe endpoint.
+//
+// Two duties stay with the application, and nothing here performs them:
+//
+//   - Rate limiting of endpoint verification per destination host (R5.12,
+//     SHOULD). [Gate] sends a well-known GET and challenge POSTs for every
+//     request on an unverified pair; limit them before calling it, or in the
+//     [DeliveryConfig] resolver or dialer, which every request passes.
+//   - Publishing webhook keys (R7.6). The jack.server.webhook_key tool of the
+//     server package does not read the Server Card: whoever configures it and
+//     publishes the card must give it a subset of the card keys, preferably
+//     from one source.
 package webhook
 
 import (

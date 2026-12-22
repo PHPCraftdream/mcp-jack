@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 )
 
 func interruptiblePipe(original *os.File, input bool) (*os.File, error) {

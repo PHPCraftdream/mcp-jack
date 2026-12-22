@@ -6,10 +6,10 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/durable"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/serverkey"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/serverkey"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
 	rotationserver "github.com/PHPCraftdream/mcp-jack/server/rotation"
 )
 

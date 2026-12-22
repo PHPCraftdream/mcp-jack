@@ -2,10 +2,6 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
-use serde_json::value::RawValue;
-use sha2::{Digest, Sha256};
-
 use super::state::{InviteRecord, RegistryEntry, StateEdit, StateStore};
 use super::verify::{
     entry_active, NativeCall, NativeResult, NativeTools, TOOL_ADMIN_INVITE_CREATE,
@@ -16,8 +12,14 @@ use super::verify::{
 use crate::ed25519::{validate_public_key, verify};
 use crate::encoding::{decode_b64url_fixed, encode_b64url, key_id};
 use crate::error::{codes, JackError};
-use crate::signing::rotate_proof_string;
+use crate::signing::{invite_id as invite_id_of, rotate_proof_string};
 use crate::syntax::valid_name;
+use serde_json::json;
+use serde_json::value::RawValue;
+
+pub(crate) mod invite;
+
+use invite::InviteProof;
 
 const DEFAULT_INVITE_TTL: i64 = 3600;
 const MAX_INVITE_TTL: i64 = 604800;
@@ -75,7 +77,9 @@ impl Native {
         if raw.len() != 32 {
             return Err(JackError::new(500, "internal_error", "internal error"));
         }
-        Ok((encode_b64url(&raw), invite_id_of(&raw)))
+        let code = encode_b64url(&raw);
+        let invite_id = invite_id_of(&code)?;
+        Ok((code, invite_id))
     }
 }
 
@@ -100,14 +104,14 @@ pub fn bootstrap_admin(
     let native = Native::new(opts);
     let (code, invite_id) = native.new_invite_code()?;
     state.update(&mut |e| {
-        purge_expired_invites(e, now);
+        purge_dead_invites(e, now);
         e.put_invite(InviteRecord {
             invite_id: invite_id.clone(),
             admin: true,
             created_by: "bootstrap".to_owned(),
             created_at: now,
             expires_at: ttl_at(now, ttl_seconds)?,
-            key_ttl_seconds: None,
+            ..InviteRecord::default()
         });
         Ok(())
     })?;
@@ -301,6 +305,14 @@ fn invite_view(i: &InviteRecord) -> serde_json::Value {
     })
 }
 
+/// The invite.list view of a used invite (Go: usedInviteView).
+fn used_invite_view(i: &InviteRecord) -> serde_json::Value {
+    let mut view = invite_view(i);
+    view["used_by"] = json!(i.used_by);
+    view["used_at"] = json!(i.used_at);
+    view
+}
+
 /// Counts entries with admin=true that are active at now (spec 03 section 4
 /// rule 4; Go: activeAdmins).
 fn active_admins(keys: &[RegistryEntry], now: i64) -> usize {
@@ -309,34 +321,24 @@ fn active_admins(keys: &[RegistryEntry], now: i64) -> usize {
         .count()
 }
 
-/// Stored id of an invite: base64url(SHA-256(code)); the code itself is never
-/// stored (Go: inviteIDOf).
-pub(crate) fn invite_id_of(raw_code: &[u8]) -> String {
-    encode_b64url(&Sha256::digest(raw_code))
-}
-
-/// Removes every invite no longer valid at `now` from the pending edit, so an
-/// invite-editing update never keeps dead records (spec 03: expired invites
-/// are not listed and need not be stored). Runs inside the same atomic
-/// update; a later failure rolls it back with the whole edit (Go:
-/// purgeExpiredInvites).
-fn purge_expired_invites(e: &mut StateEdit, now: i64) {
-    let expired: Vec<String> = e
-        .invites()
-        .into_iter()
-        .filter(|i| now >= i.expires_at)
-        .map(|i| i.invite_id)
-        .collect();
-    for invite_id in &expired {
-        e.remove_invite(invite_id);
+/// Removes every expired invite and every used one past its retention from the
+/// pending edit, so an invite-editing update never keeps dead records (spec 03
+/// section 3.3). Runs inside the same atomic update; a later failure rolls it
+/// back with the whole edit (Go: purgeDeadInvites).
+fn purge_dead_invites(e: &mut StateEdit, now: i64) {
+    for invite in e.invites() {
+        if !invite.is_kept(now) {
+            e.remove_invite(&invite.invite_id);
+        }
     }
 }
 
 /// An administrator that lost its rights must not return through an invite it
-/// kept (spec 03 section 4; Go: removeInvitesOf).
+/// kept (spec 03 section 4; Go: removeInvitesOf). Used records stay: they grant
+/// nothing and show who came in through them.
 fn remove_invites_of(e: &mut StateEdit, kid: &str) {
     for invite in e.invites() {
-        if invite.created_by == kid {
+        if !invite.is_used() && invite.created_by == kid {
             e.remove_invite(&invite.invite_id);
         }
     }
@@ -414,9 +416,9 @@ impl Native {
             return Err(key_exists());
         }
         let args = parse_args(&c.arguments)?;
-        let Some(code) = str_arg(&args, "code") else {
+        if str_arg(&args, "invite_key").is_none() || str_arg(&args, "invite_proof").is_none() {
             return Err(invalid_params());
-        };
+        }
         let Some(name) = str_arg(&args, "name") else {
             return Err(invalid_params());
         };
@@ -429,14 +431,16 @@ impl Native {
         // Audit names the target even if the call fails from here on.
         c.target = name.clone();
 
-        let raw_code = decode_b64url_fixed(&code, 32).map_err(|_| invalid_invite())?;
-        let invite_id = invite_id_of(&raw_code);
+        // Checked here again, so the tool never depends on its dispatcher.
+        let proof = InviteProof::parse(&args)
+            .filter(|proof| proof.verifies(c.aud, c.kid, c.ts))
+            .ok_or_else(invalid_invite)?;
 
         let mut enrolled: Option<RegistryEntry> = None;
         update_state(&*c.state, &mut |e| {
-            purge_expired_invites(e, c.now);
-            let invite = e.invite(&invite_id).filter(|i| c.now < i.expires_at);
-            let Some(invite) = invite else {
+            purge_dead_invites(e, c.now);
+            let invite = e.invite(&proof.invite_id).filter(|i| i.is_live(c.now));
+            let Some(mut invite) = invite else {
                 return Err(invalid_invite());
             };
             if e.key_by_name(&name).is_some() {
@@ -457,7 +461,9 @@ impl Native {
                     .transpose()?,
             };
             e.put_key(entry.clone());
-            e.remove_invite(&invite_id);
+            invite.used_by = Some(c.kid.to_owned());
+            invite.used_at = Some(c.now);
+            e.put_invite(invite);
             enrolled = Some(entry);
             Ok(())
         })?;
@@ -526,10 +532,18 @@ impl Native {
             let mut current = e.key(&caller.kid).ok_or_else(unknown_key)?;
             e.remove_key(&current.kid);
             // created_by follows the key, so a later revoke still finds the
-            // invites.
+            // invites; used_by follows it, so the list still names a
+            // registered key.
             for mut invite in e.invites() {
-                if invite.created_by == current.kid {
+                let created = invite.created_by == current.kid;
+                let used = invite.used_by.as_ref() == Some(&current.kid);
+                if created {
                     invite.created_by = new_kid.clone();
+                }
+                if used {
+                    invite.used_by = Some(new_kid.clone());
+                }
+                if created || used {
                     e.put_invite(invite);
                 }
             }
@@ -758,7 +772,7 @@ impl Native {
         update_state(&*c.state, &mut |e| {
             // Caller re-read + admin gate against the CURRENT registry.
             current_admin(e, c.kid)?;
-            purge_expired_invites(e, c.now);
+            purge_dead_invites(e, c.now);
             e.put_invite(InviteRecord {
                 invite_id: invite_id.clone(),
                 admin,
@@ -766,6 +780,7 @@ impl Native {
                 created_at: c.now,
                 expires_at,
                 key_ttl_seconds,
+                ..InviteRecord::default()
             });
             Ok(())
         })?;
@@ -778,23 +793,28 @@ impl Native {
         })
     }
 
-    /// Lists live invites (Go: inviteList). No audit target.
+    /// Lists the live invites and the used ones still kept (Go: inviteList). No
+    /// audit target.
     fn invite_list(&self, c: &mut NativeCall) -> Result<NativeResult, JackError> {
-        let mut live: Vec<InviteRecord> = c
-            .state
-            .view()
-            .invites
+        let kept = c.state.view().invites;
+        let (mut used, mut live): (Vec<InviteRecord>, Vec<InviteRecord>) = kept
             .into_iter()
-            .filter(|i| c.now < i.expires_at)
-            .collect();
+            .filter(|i| i.is_kept(c.now))
+            .partition(InviteRecord::is_used);
+        used.sort_by(|a, b| {
+            a.used_at
+                .cmp(&b.used_at)
+                .then(a.invite_id.cmp(&b.invite_id))
+        });
         live.sort_by(|a, b| {
             a.created_at
                 .cmp(&b.created_at)
                 .then(a.invite_id.cmp(&b.invite_id))
         });
         let invites: Vec<serde_json::Value> = live.iter().map(invite_view).collect();
+        let used_invites: Vec<serde_json::Value> = used.iter().map(used_invite_view).collect();
         Ok(NativeResult {
-            structured: json!({ "invites": invites }),
+            structured: json!({ "invites": invites, "used_invites": used_invites }),
         })
     }
 
@@ -807,9 +827,8 @@ impl Native {
 
         update_state(&*c.state, &mut |e| {
             current_admin(e, c.kid)?;
-            purge_expired_invites(e, c.now);
-            let invite = e.invite(&invite_id).filter(|i| c.now < i.expires_at);
-            if invite.is_none() {
+            purge_dead_invites(e, c.now);
+            if !e.invite(&invite_id).is_some_and(|i| i.is_live(c.now)) {
                 return Err(JackError::new(404, codes::UNKNOWN_TARGET, "no such invite"));
             }
             e.remove_invite(&invite_id);

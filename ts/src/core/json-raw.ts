@@ -32,7 +32,7 @@ export interface RawJsonNode {
  * construction — value, exact text and members/items are all present when the
  * node literal is created; no node is mutated after construction.
  */
-function parseRawJson(text: string, candidate: boolean): { readonly value: JsonValue; readonly source: RawJsonNode } {
+function parseRawJson(text: string, candidate: boolean, maxNesting?: number): { readonly value: JsonValue; readonly source: RawJsonNode } {
   let i = 0;
   const fail = (): never => {
     throw new Error("invalid JSON");
@@ -114,10 +114,12 @@ function parseRawJson(text: string, candidate: boolean): { readonly value: JsonV
   // observed with a placeholder value. The source tree is the single source of
   // truth; `parseJsonRaw`'s returned value is `root.value`.
   function valueNode(depth = 0): RawJsonNode {
-    if (candidate && depth > 64) fail();
+    if (candidate && maxNesting === undefined && depth > 64) fail();
     ws();
     const start = i;
     const c = text[i];
+    // A container at value depth d is nesting level d + 1.
+    if (maxNesting !== undefined && (c === "{" || c === "[") && depth >= maxNesting) fail();
     if (c === "{") {
       i += 1;
       ws();
@@ -208,7 +210,10 @@ export function parseJsonRaw(text: string): { readonly value: JsonValue; readonl
   return parseRawJson(text, false);
 }
 
-/** Internal candidate decoder: duplicate/scalar/depth guards, without trust promotion. */
-export function parseCandidateJsonRaw(text: string): RawJsonNode {
-  return parseRawJson(text, true).source;
+/**
+ * Internal candidate decoder: duplicate/scalar/depth guards, without trust promotion. `maxNesting`
+ * replaces the depth guard by an exact bound on nested objects and arrays, the outer one included.
+ */
+export function parseCandidateJsonRaw(text: string, maxNesting?: number): RawJsonNode {
+  return parseRawJson(text, true, maxNesting).source;
 }

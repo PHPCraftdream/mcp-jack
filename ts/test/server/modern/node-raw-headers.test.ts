@@ -234,6 +234,7 @@ test("modern profile: node:http forwards the raw header instances", { timeout: 5
       ["Mcp-Method", "tools/call"],
       ["Mcp-Name", "svc.status"],
       ["Mcp-Param-Region", "eu"],
+      ["X-Between", "1"],
       ["mcp-param-region", "us"],
       ["Mcp-Session-Id", "sess-1"],
       ["jack-auth", header],
@@ -249,6 +250,8 @@ test("modern profile: node:http forwards the raw header instances", { timeout: 5
   const us = raw.findIndex(([n, v]) => n === "mcp-param-region" && v === "us");
   assert.ok(eu >= 0, `the first instance keeps its received casing: ${JSON.stringify(raw)}`);
   assert.ok(us > eu, `the second instance follows the first: ${JSON.stringify(raw)}`);
+  const between = raw.findIndex(([n]) => n === "X-Between");
+  assert.ok(between > eu && between < us, `order across names is received order: ${JSON.stringify(raw)}`);
   assert.deepEqual(
     raw.filter(([n]) => n.toLowerCase() === "mcp-session-id"),
     [],

@@ -238,6 +238,10 @@ pub struct InviteRecord {
     pub expires_at: i64,
     #[serde(default)]
     pub key_ttl_seconds: Option<i64>,
+    #[serde(default)]
+    pub used_by: Option<String>,
+    #[serde(default)]
+    pub used_at: Option<i64>,
 }
 
 /// SequenceState is the initial state of an admin sequence case.
@@ -444,6 +448,35 @@ pub fn load_response_vectors() -> Result<ResponseVectors, FixtureError> {
 
 pub fn load_key_vectors() -> Result<KeyVectors, FixtureError> {
     read_strict("key-vectors.json")
+}
+
+/// One case of enroll-vectors.json: the invite key derived from a code, the
+/// invite id, the signed text and the proof.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollCase {
+    pub id: String,
+    pub code: String,
+    pub seed_hex: String,
+    pub invite_key: String,
+    pub invite_id: String,
+    pub aud: String,
+    pub kid: String,
+    pub name: String,
+    pub ts: i64,
+    pub signing_string_lines: Vec<String>,
+    pub invite_proof: String,
+}
+
+/// EnrollVectors is enroll-vectors.json.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollVectors {
+    pub cases: Vec<EnrollCase>,
+}
+
+pub fn load_enroll_vectors() -> Result<EnrollVectors, FixtureError> {
+    read_strict("enroll-vectors.json")
 }
 
 pub fn load_load_vectors() -> Result<LoadVectors, FixtureError> {

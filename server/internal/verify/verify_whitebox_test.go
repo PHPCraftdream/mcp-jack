@@ -10,9 +10,9 @@ import (
 	"testing"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
-	"github.com/PHPCraftdream/mcp-jack/server/internal/invite"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/rpcbody"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/state"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/testfixture"
 	"github.com/PHPCraftdream/mcp-jack/spec"
 )
 
@@ -519,9 +519,9 @@ func (s *noLiveInvites) LookupInvite(id string) (state.InviteRecord, bool) {
 func TestUnknownKeyBodyIsNotParsedWithoutLiveInvite(t *testing.T) {
 	const now = int64(1767225600)
 	memory := NewMemoryState()
-	code := bytes.Repeat([]byte{7}, 32)
+	code := jack.EncodeBase64URL(bytes.Repeat([]byte{7}, 32))
 	if err := memory.Update(func(e *state.StateEdit) error {
-		e.PutInvite(state.InviteRecord{InviteID: invite.InviteIDOf(code), CreatedBy: "bootstrap", CreatedAt: now, ExpiresAt: now + 60})
+		e.PutInvite(state.InviteRecord{InviteID: testfixture.InviteID(t, code), CreatedBy: "bootstrap", CreatedAt: now, ExpiresAt: now + 60})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -532,8 +532,8 @@ func TestUnknownKeyBodyIsNotParsedWithoutLiveInvite(t *testing.T) {
 		}
 	}
 	key := testPrivateKey(t, "newbie")
-	pub := jack.EncodeBase64URL(key.Public().(ed25519.PublicKey))
-	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.enroll","arguments":{"code":"` + jack.EncodeBase64URL(code) + `","name":"new","public_key":"` + pub + `"}}}`)
+	args := testfixture.EnrollArguments(t, code, "aud", "new", key, now)
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.enroll","arguments":` + string(args) + `}}`)
 	request := signedVerifierRequest(t, key, "aud", "POST", "/mcp", now, 1, body)
 	verifierOf := func(store StateStore) *Verifier {
 		v, err := NewVerifier(Config{Aud: "aud", State: store, Nonces: NewNonceStore(), Now: func() int64 { return now }})

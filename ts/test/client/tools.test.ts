@@ -86,6 +86,15 @@ test("enroll matches the fixture", async () => {
   assert.deepStrictEqual(res, { kid: "imZX4AkHSrS_UT1wZ5oEPklelGqIooKk4TfK3ht5LYg", name: "newbie", admin: false });
 });
 
+test("enroll refuses a malformed code locally, without repeating it", async () => {
+  const server = newTestServer();
+  const newbie = seedSignerByName("newbie");
+  const client = newFixtureClient(server, newbie, "assryd677-uYrqD4v-7HYw");
+  const bad = "NTpoPAFYwVkAdj8kps_x_Q_pgjkaWP-pvdbaV0eQau4=";
+  await assert.rejects(client.enroll(bad, "newbie", newbie), (err: Error) => !err.message.includes(bad));
+  assert.equal(server.lastRequest, null, "nothing was sent");
+});
+
 test("rotate matches the fixture", async () => {
   const step = adminCase("rotate-ok");
   const server = newTestServer();
@@ -153,14 +162,14 @@ test("admin list decodes the wrappers", async () => {
       auth,
       200,
       utf8('{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}],"isError":false,"structuredContent":' +
-        '{"invites":[{"invite_id":"iv1","admin":false,"created_by":"k1","created_at":1767225500,"expires_at":1767228600}]}' +
+        '{"invites":[{"invite_id":"iv1","admin":false,"created_by":"k1","created_at":1767225500,"expires_at":1767228600}],' +
+        '"used_invites":[{"invite_id":"iv2","admin":true,"created_by":"k1","created_at":1767225400,"expires_at":1767228500,"used_by":"k2","used_at":1767225450}]}' +
         "}}"),
     );
   };
-  // Two calls are made, so the SAME nonce is queued twice; Go queues one and its
-  // TestAdminListDecodesWrappers therefore fails on the second call.
-  // Built inline instead of via newFixtureClient, whose single-nonce queue would
-  // exhaust on the second call; config otherwise identical.
+  // Three calls are made, so the SAME nonce is queued three times. Built inline
+  // instead of via newFixtureClient, whose single-nonce queue would exhaust on
+  // the second call; config otherwise identical.
   const client = new Client({
     baseUrl: "https://mcp.test/mcp",
     aud: fixtureAud,
@@ -169,7 +178,7 @@ test("admin list decodes the wrappers", async () => {
     fetchImpl: server.fetch,
     clock: () => fixtureNow,
     windowSeconds: 30,
-    nonceSource: queuedNonce(["assryd677-uYrqD4v-7HYw", "assryd677-uYrqD4v-7HYw"]),
+    nonceSource: queuedNonce(["assryd677-uYrqD4v-7HYw", "assryd677-uYrqD4v-7HYw", "assryd677-uYrqD4v-7HYw"]),
   });
 
   const users = await client.adminUserList();
@@ -187,6 +196,10 @@ test("admin list decodes the wrappers", async () => {
   assert.equal(invite.inviteId, "iv1", "invites[0].inviteId");
   assert.equal(invite.admin, false, "invites[0].admin");
   assert.equal(invite.expiresAt, 1767228600, "invites[0].expiresAt");
+
+  assert.deepStrictEqual(await client.adminUsedInviteList(), [
+    { inviteId: "iv2", admin: true, createdBy: "k1", createdAt: 1767225400, expiresAt: 1767228500, usedBy: "k2", usedAt: 1767225450 },
+  ]);
 });
 
 test("adminUserCreate serializes and decodes", async () => {

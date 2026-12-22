@@ -23,7 +23,8 @@ function publicJwks(keys: readonly unknown[]): Record<string, string>[] {
     })));
 }
 
-/** Publishes the public part of the configured key set. A receiver MAY require the R7.6 cross-check with the Server Card. */
+/** Publishes the public part of the configured key set. A receiver MAY require the R7.6 cross-check with the Server Card.
+ * The tool does not read the card: the caller must configure a subset of the published card keys. */
 export class WebhookKeyTool implements NativeTools {
   constructor(private readonly options: WebhookKeyToolOptions) {}
 

@@ -43,10 +43,10 @@ pub use signer::{InMemorySigner, Signer};
 pub use stream::{ChunkRead, StreamBody, StreamResponse, StreamSource, VerifiedStream};
 pub use tools::{
     EnrollResult, Entry, InviteCreateParams, InviteCreateResult, InviteListEntry,
-    InviteRevokeResult, KidResult, UserCreateParams, WhoAmIResult, TOOL_ADMIN_INVITE_CREATE,
-    TOOL_ADMIN_INVITE_LIST, TOOL_ADMIN_INVITE_REVOKE, TOOL_ADMIN_USER_CREATE, TOOL_ADMIN_USER_GET,
-    TOOL_ADMIN_USER_LIST, TOOL_ADMIN_USER_REVOKE, TOOL_ADMIN_USER_SET_ADMIN, TOOL_ENROLL,
-    TOOL_ROTATE_KEY, TOOL_WHOAMI,
+    InviteRevokeResult, KidResult, UsedInviteEntry, UserCreateParams, WhoAmIResult,
+    TOOL_ADMIN_INVITE_CREATE, TOOL_ADMIN_INVITE_LIST, TOOL_ADMIN_INVITE_REVOKE,
+    TOOL_ADMIN_USER_CREATE, TOOL_ADMIN_USER_GET, TOOL_ADMIN_USER_LIST, TOOL_ADMIN_USER_REVOKE,
+    TOOL_ADMIN_USER_SET_ADMIN, TOOL_ENROLL, TOOL_ROTATE_KEY, TOOL_WHOAMI,
 };
 pub use transport::{
     Clock, HttpRequest, HttpResponse, NonceSource, SigningTransport, Transport, TransportError,

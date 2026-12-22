@@ -271,6 +271,8 @@ export async function runStateStore(f: Factory, t: ConformanceAssert, opts: RunO
         expiresAt: 100,
         admin: true,
         keyTtlSeconds: 60,
+        usedBy: "conformance-ss9-user",
+        usedAt: 50,
       };
       store.update((edit) => {
         edit.putKey(keyA);
@@ -378,6 +380,8 @@ export async function runStateStore(f: Factory, t: ConformanceAssert, opts: RunO
             expiresAt: 2,
             admin: true,
             keyTtlSeconds: 3600,
+            usedBy: "conformance-ss10-user",
+            usedAt: 1,
           };
           reopenable.update((edit) => {
             edit.putKey(ss10Key);
@@ -435,13 +439,16 @@ export async function runStateStore(f: Factory, t: ConformanceAssert, opts: RunO
             r.fail("SS-10", "committed invite lost or corrupted after reopen");
           }
           // FULL invite comparison: inviteId, admin, createdBy, createdAt,
-          // expiresAt and keyTtlSeconds — not just presence and createdBy.
+          // expiresAt, keyTtlSeconds, usedBy and usedAt — not just presence and
+          // createdBy.
           const inviteIntact = invite !== undefined &&
             invite.inviteId === "conformance-ss10-invite" &&
             invite.admin === true &&
             invite.createdAt === 1 &&
             invite.expiresAt === 2 &&
-            invite.keyTtlSeconds === 3600;
+            invite.keyTtlSeconds === 3600 &&
+            invite.usedBy === "conformance-ss10-user" &&
+            invite.usedAt === 1;
           if (!inviteIntact) {
             r.fail("SS-10", `reopened invite metadata corrupted after reopen: ${JSON.stringify(invite)}; want ${JSON.stringify(ss10Invite)}`);
           }

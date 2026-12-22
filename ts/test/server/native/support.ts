@@ -8,6 +8,7 @@ import { TOOL_ADMIN_INVITE_CREATE, TOOL_ADMIN_INVITE_LIST, TOOL_ADMIN_INVITE_REV
 import type { NativeCall } from "../../../src/server/verify.js";
 import { MemoryState, StateEdit, type RegistryEntry, type StateStore, type StateView } from "../../../src/server/registry/state.js";
 import { encodeBase64URL, keyId } from "../../../src/core/encoding.js";
+import { enrollProof } from "../../../src/core/signing.js";
 import { loadKeys, type TestKey } from "../../support/fixtures/index.js";
 
 
@@ -54,6 +55,12 @@ export function call(partial: {
     state: partial.state,
     target: "",
   };
+}
+
+/** The jack.enroll arguments that prove code for the key under name, for the audience and time of call(). */
+export function enrollArgs(code: string, name: string, k: { readonly kid: string; readonly publicKey: string }): string {
+  const proof = enrollProof(code, "aud", k.kid, name, NOW);
+  return JSON.stringify({ invite_key: proof.inviteKey, invite_proof: proof.inviteProof, name, public_key: k.publicKey });
 }
 
 /** Runs fn and returns the caught JackError; a non-JackError or success rethrows. */

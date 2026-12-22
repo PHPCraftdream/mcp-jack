@@ -9,7 +9,7 @@ use mcp_jack::client::rpc::{Client, RpcClientBuilder};
 use mcp_jack::client::signer::{InMemorySigner, Signer};
 use mcp_jack::client::tools::{
     InviteCreateParams, InviteCreateResult, UserCreateParams, TOOL_ADMIN_USER_LIST,
-    TOOL_ADMIN_USER_SET_ADMIN, TOOL_ENROLL, TOOL_WHOAMI,
+    TOOL_ADMIN_USER_SET_ADMIN, TOOL_WHOAMI,
 };
 use mcp_jack::client::transport::{
     HttpRequest, HttpResponse, SigningTransport, Transport, TransportError,
@@ -729,6 +729,16 @@ fn enroll(e: &Env) -> StepResult {
     if let Some(out) = e.require_intermediate(1, step1, Intermediate::Ok) {
         return out;
     }
+    let listed = e.typed("root").admin_used_invite_list();
+    let named = matches!(&listed, Ok(used) if used.len() == 1
+        && used[0].invite_id == inv.invite_id
+        && used[0].used_by == e.primary.kid());
+    if let Some(out) = e.require_intermediate(2, e.sdk_step(listed.map(|_| ())), Intermediate::Ok) {
+        return out;
+    }
+    if !named {
+        fatal("enroll: the used invite does not name the enrolled key");
+    }
     e.typed_raw_call(e.primary.as_ref(), TOOL_WHOAMI, None)
 }
 
@@ -745,14 +755,11 @@ fn enroll_used_invite(e: &Env) -> StepResult {
     if let Some(out) = e.require_intermediate(1, step1, Intermediate::Ok) {
         return out;
     }
-    // Argument keys are written in json! in spec order; serde_json Value maps
-    // are alphabetical, and code,name,public_key IS alphabetical order.
-    let args = serde_json::json!({
-        "code": inv.code,
-        "name": "newbie2",
-        "public_key": encode_b64url(&e.primary.public_key()),
-    });
-    e.typed_raw_call(e.primary.as_ref(), TOOL_ENROLL, Some(&args.to_string()))
+    e.sdk_step(
+        e.typed(e.primary_name())
+            .enroll(&inv.code, "newbie2", e.primary.as_ref())
+            .map(|_| ()),
+    )
 }
 
 fn bootstrap_admin(e: &Env) -> StepResult {

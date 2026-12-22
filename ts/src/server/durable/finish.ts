@@ -5,6 +5,8 @@
 // durable option is absent and no field for deep-equality tests to trip over.
 // ---------------------------------------------------------------------------
 
+import type { VerifyResult } from "../verify.js";
+
 const resultFinishes = new WeakMap<object, () => void>();
 
 /** Associates the idempotent finish with a VerifyResult (internal). */
@@ -18,6 +20,17 @@ export function takeResultFinish(result: object): (() => void) | undefined {
   const finish = resultFinishes.get(result);
   if (finish !== undefined) resultFinishes.delete(result);
   return finish;
+}
+
+/**
+ * Releases the durable serving lease held by a VerifyResult (Go Result.Done,
+ * Rust finish_admission). A direct caller of Verifier.verify calls it once the
+ * answer is produced, for accepted and refused results alike; otherwise
+ * DurableNonceStore.close() keeps refusing. Pass the object verify returned,
+ * not a copy. Idempotent, a no-op without a lease; the reservation stays.
+ */
+export function finishAdmission(result: VerifyResult): void {
+  takeResultFinish(result)?.();
 }
 
 const responseFinishes = new WeakMap<Response, () => void>();

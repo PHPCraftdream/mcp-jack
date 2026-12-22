@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/webhook/internal/card"
 	"github.com/PHPCraftdream/mcp-jack/webhook/internal/receiver"
@@ -269,6 +270,7 @@ func TestReceiverCoreFullDeliveryAndDedup(t *testing.T) {
 	cfg.Jack, cfg.Keys, cfg.EnforceServerIdentity = jackConfig(), card.StaticKeys([]card.Key{key}), true
 	cfg.WebhookKey = receiver.WebhookKeyCheck{Required: true, ToolResult: tool}
 	cfg.MaxBody = int64(len(eventBody))
+	cfg.Clock = frozenClock
 	calls := 0
 	cfg.Enqueue = func(m receiver.Message) error {
 		calls++
@@ -718,14 +720,55 @@ func TestReceiverRefusesJackWindowOutsideTheProfile(t *testing.T) {
 
 func TestReceiverSweepsExpiredIDs(t *testing.T) {
 	cfg := receiverConfig()
-	cfg.DedupRetention = 100
+	cfg.Clock = frozenClock
 	r := newReceiver(t, cfg)
 	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock)), accepted, true, eventBody)
-	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock+100)), duplicate, false)
-	checkOK(t, r.Handle(signedDelivery(idB, subA, eventBody, hmacKey, clock+101)), accepted, true, eventBody)
+	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock+1200)), duplicate, false)
+	checkOK(t, r.Handle(signedDelivery(idB, subA, eventBody, hmacKey, clock+1201)), accepted, true, eventBody)
 	if ids := r.State().Accepted; !slices.Equal(ids, []string{idB}) {
 		t.Fatalf("accepted ids = %v, want only the live one", ids)
 	}
+}
+
+func frozenClock() time.Time { return time.Unix(clock, 0) }
+
+func TestReceiverRefusesLimitsWeakerThanTheProfile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set   func(*receiver.Config)
+		valid bool
+	}{
+		"window 1":        {func(c *receiver.Config) { c.Window = 1 }, true},
+		"window 300":      {func(c *receiver.Config) { c.Window = 300 }, true},
+		"window 301":      {func(c *receiver.Config) { c.Window = 301 }, false},
+		"window -1":       {func(c *receiver.Config) { c.Window = -1 }, false},
+		"retention 1199":  {func(c *receiver.Config) { c.DedupRetention = 1199 }, false},
+		"retention 1200":  {func(c *receiver.Config) { c.DedupRetention = 1200 }, true},
+		"retention -1":    {func(c *receiver.Config) { c.DedupRetention = -1 }, false},
+		"body 262144":     {func(c *receiver.Config) { c.MaxBody = 262144 }, true},
+		"body 262145":     {func(c *receiver.Config) { c.MaxBody = 262145 }, false},
+		"body -1":         {func(c *receiver.Config) { c.MaxBody = -1 }, false},
+		"defaults (zero)": {func(*receiver.Config) {}, true},
+	} {
+		cfg := receiverConfig()
+		tc.set(&cfg)
+		if _, err := receiver.New(cfg); (err == nil) != tc.valid {
+			t.Errorf("%s: err = %v, want valid = %v", name, err, tc.valid)
+		}
+	}
+}
+
+func TestReceiverRetentionStartsWhenEnqueueSucceeds(t *testing.T) {
+	now := time.Unix(clock, 0)
+	cfg := receiverConfig()
+	cfg.Clock = func() time.Time { return now }
+	cfg.Enqueue = func(receiver.Message) error {
+		now = now.Add(99*time.Second + time.Millisecond) // rounds up to 100 s
+		return nil
+	}
+	r := newReceiver(t, cfg)
+	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock)), accepted, true, eventBody)
+	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock+1300)), duplicate, false)
+	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock+1301)), accepted, true, eventBody)
 }
 
 // Only the application can bring a terminated subscription back (R3.17, R8.4).

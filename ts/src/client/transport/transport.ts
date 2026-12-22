@@ -352,8 +352,8 @@ function rawDestination(input: RequestInfo | URL): string {
   return String(input);
 }
 
-/** The exact redirect statuses; 300 and 304 are not redirects and go through normal verification. */
-const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+/** @internal: the exact redirect statuses; 300 and 304 are not redirects and go through normal verification. */
+export const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
 /** The network destination of a URL string: its href without the fragment (a fragment is never sent and never appears in a real Response.url). Works on a parsed copy; the request URL and the signed target are untouched. */
 function networkDestination(raw: string): string {

@@ -323,6 +323,22 @@ test("modern profile: a comma in Mcp-Name stays one instance", async () => {
   assert.equal(harness.seen.calls, 1);
 });
 
+test("modern profile: a bare Fetch request gives merged, lowercased, name-sorted headers", async () => {
+  // Spec 04 section 5.0: the limit of the adapter without raw headers.
+  const harness = newModernHarness("modern");
+  const { request } = modernRequest(seedSignerByName("alice"), {
+    body: modernToolCallBody("1", "svc.status"),
+    headers: [...mirrorsFor("tools/call", "svc.status"), ["X-Zed", "z"], ["Mcp-Param-Region", "eu"], ["mcp-param-region", "us"]],
+  });
+  const response = await harness.handle(request);
+
+  assert.equal(response.status, 200);
+  const raw = harness.seen.rawHeaders ?? [];
+  assert.deepEqual(raw.filter(([n]) => n === "mcp-param-region"), [["mcp-param-region", "eu, us"]]);
+  const names = raw.map(([n]) => n);
+  assert.deepEqual(names, [...names].sort());
+});
+
 test("modern profile: the wrapped handler sees the forwarded instances in order", async () => {
   const harness = newModernHarness("modern");
   const body = modernToolCallBody("1", "svc.status");
