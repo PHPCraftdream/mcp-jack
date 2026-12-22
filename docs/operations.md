@@ -139,10 +139,18 @@ TypeScript (`mcp-jack/commands`):
 ```ts
 import { runCommand } from "mcp-jack/commands";
 
-process.exitCode = await runCommand(process.argv.slice(2), { program: "my-tool admin", stdout: process.stdout, stderr: process.stderr });
+process.exitCode = await runCommand(process.argv.slice(2), { program: "my-tool admin", groups: ["client", "admin"], stdout: process.stdout, stderr: process.stderr });
 ```
 
 `commands.Names()`, `commands::names()` and `commandNames` list the command names, so a host can detect a collision with its own commands.
+
+A program offers only the commands of its own side, chosen by group:
+
+1. A program that uses a key takes `client`: `keygen user`, `enroll`, `whoami`, `key-rotate`.
+2. A program that administers a server with an administrator key takes `admin`: `user-*`, `invite-*`.
+3. A program that runs a server takes `server`: `keygen server`, `bootstrap`, `nonce-*`, `server-key-*`.
+
+A program on several sides takes several groups; no choice means all of them, which is what `jack` does. The choice is Go `Options.Groups`, Rust `run_for`, TypeScript `options.groups`; the names of a choice come from `commands.Names(...)`, `commands::names_for(...)` and `commandNamesFor(...)`. A command outside the choice is refused as `usage` and is missing from the help. Groups limit what a program offers, not what a key may do: the server decides that for every request.
 
 ### Command list
 

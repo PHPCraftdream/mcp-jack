@@ -14,9 +14,17 @@ export interface OptionSpec {
   readonly max?: number;
 }
 
+/** The side of a program that offers a command (spec 07 section 3.1). */
+export type CommandGroup = "client" | "admin" | "server";
+
+const GROUPS: readonly string[] = ["client", "admin", "server"] satisfies readonly CommandGroup[];
+
 export interface CommandSpec {
   readonly name: string;
+  /** Absent when each role has its own group. */
+  readonly group?: CommandGroup;
   readonly roles?: readonly string[];
+  readonly roleGroups?: Readonly<Record<string, CommandGroup>>;
   readonly options: readonly OptionSpec[];
 }
 
@@ -26,30 +34,45 @@ const config = req("config", "path");
 const MAX_TIME = 999999999999;
 
 export const COMMANDS: readonly CommandSpec[] = [
-  { name: "keygen", roles: ["server", "user"], options: [req("secret", "path"), req("public", "path")] },
-  { name: "bootstrap", options: [req("state", "path"), req("invite-file", "path")] },
-  { name: "enroll", options: [config, req("invite-file", "path"), req("name", "name")] },
-  { name: "whoami", options: [config] },
-  { name: "key-rotate", options: [config, req("new-key-file", "path")] },
-  { name: "user-list", options: [config] },
-  { name: "user-get", options: [config, req("kid", "id")] },
-  { name: "user-create", options: [config, req("public", "path"), req("name", "name"), req("admin", "boolean"),
+  { name: "keygen", roles: ["server", "user"], roleGroups: { server: "server", user: "client" },
+    options: [req("secret", "path"), req("public", "path")] },
+  { name: "bootstrap", group: "server", options: [req("state", "path"), req("invite-file", "path")] },
+  { name: "enroll", group: "client", options: [config, req("invite-file", "path"), req("name", "name")] },
+  { name: "whoami", group: "client", options: [config] },
+  { name: "key-rotate", group: "client", options: [config, req("new-key-file", "path")] },
+  { name: "user-list", group: "admin", options: [config] },
+  { name: "user-get", group: "admin", options: [config, req("kid", "id")] },
+  { name: "user-create", group: "admin", options: [config, req("public", "path"), req("name", "name"), req("admin", "boolean"),
     opt("not-before", 0, MAX_TIME), opt("not-after", 0, MAX_TIME)] },
-  { name: "user-set-admin", options: [config, req("kid", "id"), req("admin", "boolean")] },
-  { name: "user-revoke", options: [config, req("kid", "id")] },
-  { name: "invite-create", options: [config, req("invite-file", "path"), req("admin", "boolean"),
+  { name: "user-set-admin", group: "admin", options: [config, req("kid", "id"), req("admin", "boolean")] },
+  { name: "user-revoke", group: "admin", options: [config, req("kid", "id")] },
+  { name: "invite-create", group: "admin", options: [config, req("invite-file", "path"), req("admin", "boolean"),
     opt("ttl-seconds", 1, 604800), opt("key-ttl-seconds", 1, 31536000)] },
-  { name: "invite-list", options: [config] },
-  { name: "invite-list-used", options: [config] },
-  { name: "invite-revoke", options: [config, req("invite-id", "id")] },
-  { name: "nonce-init-unused", options: [config, req("confirm-unused-deployment", "text")] },
-  { name: "nonce-inspect", options: [config] },
-  { name: "nonce-reconcile-terminal", options: [config, req("expected-hash", "id"), req("receipt-file", "path"),
+  { name: "invite-list", group: "admin", options: [config] },
+  { name: "invite-list-used", group: "admin", options: [config] },
+  { name: "invite-revoke", group: "admin", options: [config, req("invite-id", "id")] },
+  { name: "nonce-init-unused", group: "server", options: [config, req("confirm-unused-deployment", "text")] },
+  { name: "nonce-inspect", group: "server", options: [config] },
+  { name: "nonce-reconcile-terminal", group: "server", options: [config, req("expected-hash", "id"), req("receipt-file", "path"),
     req("confirm-no-redelivery", "text")] },
-  { name: "server-key-init-unused", options: [config, req("confirm-unused-endpoint", "text"), req("confirm-unused-aud", "text")] },
-  { name: "server-key-status", options: [config] },
-  { name: "server-key-announce", options: [config, req("reference", "text"), req("kid", "id")] },
+  { name: "server-key-init-unused", group: "server", options: [config, req("confirm-unused-endpoint", "text"), req("confirm-unused-aud", "text")] },
+  { name: "server-key-status", group: "server", options: [config] },
+  { name: "server-key-announce", group: "server", options: [config, req("reference", "text"), req("kid", "id")] },
 ];
+
+/** The commands and roles of a choice of groups; none means all, `undefined` means the choice is invalid. */
+export function commandsFor(groups: readonly CommandGroup[] | undefined): readonly CommandSpec[] | undefined {
+  if (groups === undefined) return COMMANDS;
+  if (!Array.isArray(groups)) return undefined;
+  const chosen = new Set<string>(groups);
+  if (![...chosen].every((group) => GROUPS.includes(group))) return undefined;
+  if (chosen.size === 0) return COMMANDS;
+  return COMMANDS.flatMap((command) => {
+    if (command.roles === undefined) return chosen.has(command.group as string) ? [command] : [];
+    const roles = command.roles.filter((role) => chosen.has(command.roleGroups?.[role] as string));
+    return roles.length === 0 ? [] : [{ ...command, roles }];
+  });
+}
 
 export interface Invocation {
   readonly command: string;
@@ -88,9 +111,9 @@ function accepts(spec: OptionSpec, value: string): boolean {
   }
 }
 
-export function parseArguments(args: readonly string[]): Invocation {
+export function parseArguments(args: readonly string[], commands: readonly CommandSpec[] = COMMANDS): Invocation {
   if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string")) refuse();
-  const command = COMMANDS.find((entry) => entry.name === args[0]) ?? refuse();
+  const command = commands.find((entry) => entry.name === args[0]) ?? refuse();
   let index = 1;
   let role = "";
   if (command.roles !== undefined) {

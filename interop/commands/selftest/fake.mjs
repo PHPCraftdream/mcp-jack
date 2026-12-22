@@ -4,13 +4,16 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { requestSigningString } from '../../../spec/tools/reference-verifier.mjs';
-import { diagnostic, identityOf, signText } from '../lib.mjs';
+import { diagnostic, fixtures, identityOf, signText } from '../lib.mjs';
 import { HELP, NAMES } from '../scenarios/local.mjs';
 import { publicEnvelope } from '../scenarios/remote.mjs';
 
 const [mutation, ...args] = process.argv.slice(2);
 const is = (name) => mutation === name;
 const option = (name) => args[args.indexOf(name) + 1];
+// The fixture's selection of a leading `--host-groups a,b`.
+const chosen = args[0] === '--host-groups' ? args.splice(0, 2)[1] : null;
+const selection = fixtures.selections.find((s) => s.groups.join(',') === chosen);
 
 async function whoami() {
   const config = JSON.parse(readFileSync(option('--config'), 'utf8'));
@@ -63,7 +66,14 @@ function refuse(id) {
   process.exitCode = is('exit-status') ? 2 : 1;
 }
 
-if (args[0] === '--host-names') {
+if (selection && args[0] === '--host-names') {
+  process.stdout.write(JSON.stringify(is('selection-names') ? NAMES : selection.names));
+} else if (selection && args[0] === 'help') {
+  const text = `${selection.help.join('\n').replaceAll('{program}', 'jack')}\n`;
+  process.stdout.write(is('selection-help') ? HELP : text);
+} else if (selection && is('selection-accepts')) {
+  refuse('config');
+} else if (args[0] === '--host-names') {
   process.stdout.write(JSON.stringify(is('missing-command') ? NAMES.slice(1) : NAMES));
 } else if (args[0] === 'help') {
   process.stdout.write(is('changed-help') || is('between-subjects') ? HELP.replace('FILE', 'PATH') : HELP);

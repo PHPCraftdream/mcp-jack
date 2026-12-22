@@ -42,7 +42,8 @@ import type {
   RegistryEntry,
 } from "mcp-jack";
 import * as packageRoot from "mcp-jack";
-import { commandNames, runCommand } from "mcp-jack/commands";
+import { commandNames, commandNamesFor, runCommand } from "mcp-jack/commands";
+import type { CommandGroup } from "mcp-jack/commands";
 
 const AUDIENCE = "https://consumer.example.test";
 const NOW = 1_800_000_000;
@@ -211,6 +212,10 @@ async function commandsConsumer(): Promise<void> {
   const sink = { write: (text: string) => { help += text; } };
   assert.equal(await runCommand(["help"], { program: "host jack", stdout: sink, stderr: sink }), 0, "installed commands write help");
   assert.ok(help.startsWith("host jack keygen ") && commandNames.includes("whoami"), "installed commands use the host label");
+  const groups: readonly CommandGroup[] = ["client"];
+  help = "";
+  assert.equal(await runCommand(["help"], { groups, stdout: sink, stderr: sink }), 0, "installed commands write the help of a group");
+  assert.ok(help.startsWith("jack keygen user ") && !commandNamesFor(groups).includes("bootstrap"), "installed commands offer the chosen group");
   assert.equal("runCommand" in packageRoot, false, "commands are not package-root exported");
 }
 

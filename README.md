@@ -50,7 +50,7 @@ Nothing below is published yet. The Rust and TypeScript package manifests are at
 
 ## Management commands
 
-The three SDKs contain the same 20 commands (keys, bootstrap, enroll, `whoami`, `key-rotate`, users, invites, nonce store, server key) behind one embeddable call: Go `commands.Run`, Rust `mcp_jack::commands::run`, TypeScript `runCommand` from `mcp-jack/commands`. `jack` runs the same Go package. They work on Linux, macOS and Windows. Contract: [spec/07-commands.md](spec/07-commands.md). Operator guide: [docs/operations.md](docs/operations.md#management-commands).
+The three SDKs contain the same 20 commands (keys, bootstrap, enroll, `whoami`, `key-rotate`, users, invites, nonce store, server key) behind one embeddable call: Go `commands.Run`, Rust `mcp_jack::commands::run`, TypeScript `runCommand` from `mcp-jack/commands`. `jack` runs the same Go package. A host chooses the groups it offers: `client` for a program that uses a key, `admin` for one that administers a server, `server` for one that runs a server; no choice means all, as in `jack`. They work on Linux, macOS and Windows. Contract: [spec/07-commands.md](spec/07-commands.md). Operator guide: [docs/operations.md](docs/operations.md#management-commands).
 
 ## Quickstart: Go CLI
 

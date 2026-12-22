@@ -140,6 +140,7 @@ Added after the dated audit. The rows name the tests that are meant to prove eac
 |---|---|---|---|---|
 | Command list, help on stdout, program label (§1, §2) | GO `contract_test.go` | RS `contract.rs`, `local.rs` | TS `arguments.test.ts` | ID `command-names`, `help/*`, `label/*` |
 | Option grammar, refusals before any access (§2) | GO `contract_test.go` (`TestArgumentCases`) | RS `contract.rs` (`argument_cases`) | TS `arguments.test.ts` | ID `arguments/*` |
+| Choice of command groups: names, help, refusals before any access (§3.1) | GO `commands/` | RS `rust/tests/commands/` | TS `arguments.test.ts` | ID `groups/*`, `group-cases/*` |
 | Configuration rules (§5) | GO `contract_test.go` (`TestConfigCases`) | RS `contract.rs` (`config_cases`, `receipts_are_strict`) | TS `documents.test.ts` | ID `config/*` |
 | `keygen`, `bootstrap`, never overwrite (§3, §4) | GO `local_test.go` | RS `local.rs`, `file_rules.rs` | TS `files.test.ts` | ID `keygen/*`, `bootstrap`, `existing/*`, `input/*` |
 | POSIX and Windows file rules (§4) | GO `local_test.go`, `internal/cmdkit/storage/*_test.go` | RS `file_rules.rs` | TS `files.test.ts`, `documents.test.ts` | ID `posix/*` |

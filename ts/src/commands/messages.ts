@@ -1,4 +1,5 @@
-/** Diagnostics and help text of spec/07-commands.md sections 2 and 8. */
+/** Diagnostics and help text of spec/07-commands.md sections 2, 3.1 and 8. */
+import type { CommandSpec } from "./grammar.js";
 
 export type Failure = "usage" | "config" | "protocol" | "remote" | "status" | "enroll-401" | "cancelled";
 
@@ -25,7 +26,7 @@ export function diagnostic(error: unknown): string {
   return MESSAGES[error.failure].replace("{status}", String(error.status));
 }
 
-export const HELP: readonly string[] = [
+const USAGE_LINES: readonly string[] = [
   "{program} keygen server|user --secret FILE --public FILE",
   "{program} bootstrap --state FILE --invite-file FILE",
   "{program} enroll --config FILE --invite-file FILE --name NAME",
@@ -46,18 +47,38 @@ export const HELP: readonly string[] = [
   "{program} server-key-init-unused --config FILE --confirm-unused-endpoint URL --confirm-unused-aud AUD",
   "{program} server-key-status --config FILE",
   "{program} server-key-announce --config FILE --reference REFERENCE --kid KID",
-  "{program} help",
-  "",
-  "Every FILE is an absolute path. TIME is in Unix seconds.",
-  "Commands with --config that reach a server send one signed request and never repeat it.",
-  "After a failed remote command the result is unknown: look at the server's state before you try again.",
-  "invite-create writes the code only to the new private file; after an error the file is kept.",
-  "key-rotate writes the new key before the request and does not change the config.",
-  "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
-  "nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
-  "The server that uses a store must be stopped before a nonce or server-key command.",
 ];
 
-export function helpText(program: string): string {
-  return HELP.map((line) => line.replaceAll("{program}", () => program) + "\n").join("");
+const usesConfig = (command: CommandSpec): boolean => command.options.some((option) => option.name === "config");
+const remote = (command: CommandSpec): boolean => command.group !== "server" && usesConfig(command);
+const named = (...names: readonly string[]) => (command: CommandSpec): boolean => names.includes(command.name);
+
+/** A closing line is shown when one of the offered commands is what it is about. */
+const NOTES: readonly (readonly [string, (command: CommandSpec) => boolean])[] = [
+  ["Every FILE is an absolute path. TIME is in Unix seconds.", () => true],
+  ["Commands with --config that reach a server send one signed request and never repeat it.", remote],
+  ["After a failed remote command the result is unknown: look at the server's state before you try again.", remote],
+  ["invite-create writes the code only to the new private file; after an error the file is kept.", named("invite-create")],
+  ["key-rotate writes the new key before the request and does not change the config.", named("key-rotate")],
+  ["nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
+    named("nonce-init-unused", "server-key-init-unused")],
+  ["nonce-inspect, nonce-reconcile-terminal and server-key-status do not permit a server to start.",
+    named("nonce-inspect", "nonce-reconcile-terminal", "server-key-status")],
+  ["The server that uses a store must be stopped before a nonce or server-key command.",
+    (command) => command.group === "server" && usesConfig(command)],
+];
+
+const CLOSING: readonly string[] = ["{program} help", ""];
+
+/** The help lines with every command. */
+export const HELP: readonly string[] = [...USAGE_LINES, ...CLOSING, ...NOTES.map(([line]) => line)];
+
+export function helpText(program: string, commands: readonly CommandSpec[]): string {
+  const usage = USAGE_LINES.flatMap((line) => {
+    const command = commands.find((entry) => entry.name === line.split(" ")[1]);
+    if (command === undefined) return [];
+    return [command.roles === undefined ? line : line.replace(/ [a-z|]+(?= --)/, ` ${command.roles.join("|")}`)];
+  });
+  const notes = NOTES.filter(([, about]) => commands.some(about)).map(([line]) => line);
+  return [...usage, ...CLOSING, ...notes].map((line) => line.replaceAll("{program}", () => program) + "\n").join("");
 }

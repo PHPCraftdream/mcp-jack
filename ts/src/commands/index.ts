@@ -2,8 +2,8 @@
  * Management commands (`mcp-jack/commands`, spec/07-commands.md): one call that runs a command for a
  * host program. It never exits the process, reads stdin or the environment, or rejects.
  */
-import { COMMANDS, parseArguments } from "./grammar.js";
-import type { Invocation } from "./grammar.js";
+import { COMMANDS, commandsFor, parseArguments } from "./grammar.js";
+import type { CommandGroup, Invocation } from "./grammar.js";
 import { CommandError, diagnostic, helpText } from "./messages.js";
 import { compactJson } from "./output.js";
 import type { Json } from "./output.js";
@@ -13,6 +13,8 @@ import { serverKeyAnnounce, serverKeyInitialize, serverKeyStatus } from "./local
 import { inviteCreate, inviteList, inviteRevoke, userCreate, userGet, userList, userRevoke, userSetAdmin } from "./remote/admin.js";
 import { enroll, keyRotate, whoami } from "./remote/identity.js";
 
+export type { CommandGroup } from "./grammar.js";
+
 /** An output of the host; `write` is called once and nothing is awaited. */
 export interface CommandStream {
   write(text: string): unknown;
@@ -21,12 +23,19 @@ export interface CommandStream {
 export interface CommandOptions {
   /** 1-64 characters of printable ASCII without surrounding spaces; absent or empty means `jack`. */
   readonly program?: string;
+  /** Groups of commands to offer; absent or empty means all. Any other value fails every call with `usage`. */
+  readonly groups?: readonly CommandGroup[];
   readonly stdout: CommandStream;
   readonly stderr: CommandStream;
 }
 
 /** The command names in contract order, for collision checks of a host. */
 export const commandNames: readonly string[] = Object.freeze(COMMANDS.map((command) => command.name));
+
+/** The command names of a choice of groups, in contract order; empty for an invalid choice. */
+export function commandNamesFor(groups?: readonly CommandGroup[]): readonly string[] {
+  return Object.freeze((commandsFor(groups) ?? []).map((command) => command.name));
+}
 
 const LABEL = /^[!-~]([ -~]{0,62}[!-~])?$/;
 
@@ -62,11 +71,13 @@ export async function runCommand(args: readonly string[], options: CommandOption
     const label = options.program === undefined || options.program === "" ? "jack" : options.program;
     if (typeof label !== "string" || !LABEL.test(label)) throw new CommandError("usage");
     program = label;
+    const commands = commandsFor(options.groups);
+    if (commands === undefined) throw new CommandError("usage");
     if (Array.isArray(args) && args.length === 1 && (args[0] === "help" || args[0] === "--help")) {
-      options.stdout.write(helpText(program));
+      options.stdout.write(helpText(program, commands));
       return 0;
     }
-    const call = parseArguments(args);
+    const call = parseArguments(args, commands);
     const result = await (HANDLERS.get(call.command) as Handler)(call);
     if (result !== undefined) options.stdout.write(compactJson(result) + "\n");
     return 0;

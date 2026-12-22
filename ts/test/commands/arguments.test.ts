@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { COMMANDS, parseArguments } from "../../src/commands/grammar.js";
-import { commandNames, runCommand } from "../../src/commands/index.js";
+import { commandNames, commandNamesFor, runCommand } from "../../src/commands/index.js";
+import type { CommandGroup } from "../../src/commands/index.js";
 import { HELP, MESSAGES } from "../../src/commands/messages.js";
 import { fixture } from "../support/fixtures/index.js";
-import { run } from "./support.js";
+import { privateDirectory, run } from "./support.js";
+import type { Ran } from "./support.js";
 
 interface Contract {
   default_program: string;
@@ -15,6 +17,8 @@ interface Contract {
   help: string[];
   messages: Record<string, string>;
   argument_cases: { id: string; args: string[]; accepted: boolean }[];
+  selections: { groups: CommandGroup[]; names: string[]; help: string[] }[];
+  group_cases: { id: string; groups: CommandGroup[]; args: string[]; accepted: boolean }[];
 }
 
 const contract = fixture("commands.json") as unknown as Contract;
@@ -86,4 +90,55 @@ test("program label rule, output failures and a promise that never rejects", asy
 test("the package root does not load the commands", () => {
   const root = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/index.js"), "utf8");
   assert.doesNotMatch(root, /commands/);
+});
+
+const refusal = { status: 1, out: "", err: "jack: invalid command or options; see help\n" };
+const textOf = (lines: readonly string[]): string => lines.map((line) => line.replaceAll("{program}", "jack") + "\n").join("");
+
+async function runFor(groups: readonly CommandGroup[] | undefined, ...args: string[]): Promise<Ran> {
+  let out = "";
+  let err = "";
+  const status = await runCommand(args, { ...(groups === undefined ? {} : { groups }),
+    stdout: { write: (text) => { out += text; } }, stderr: { write: (text) => { err += text; } } });
+  return { status, out, err };
+}
+
+test("names and help of every selection equal the contract", async () => {
+  for (const { groups, names, help } of contract.selections) {
+    assert.deepEqual([...commandNamesFor(groups)], names, groups.join());
+    assert.deepEqual([...commandNamesFor([...groups].reverse())], names, groups.join());
+    for (const word of ["help", "--help"]) {
+      assert.deepEqual(await runFor(groups, word), { status: 0, out: textOf(help), err: "" }, groups.join());
+    }
+  }
+});
+
+test("no choice means every group", async () => {
+  for (const groups of [undefined, []]) {
+    assert.deepEqual([...commandNamesFor(groups)], [...commandNames]);
+    assert.deepEqual(await runFor(groups, "help"), { status: 0, out: textOf(contract.help), err: "" });
+  }
+});
+
+for (const entry of contract.group_cases) {
+  test(`group case ${entry.id}`, async (context) => {
+    const dir = privateDirectory(context);
+    // An accepted command names a missing directory; a refused one could create its files.
+    const path = entry.accepted ? join(dir, "absent", "file") : join(dir, "file");
+    const ran = await runFor(entry.groups, ...entry.args.map((a) => a.replaceAll("{P}", () => path).replaceAll("{S}", () => sep)));
+    if (!entry.accepted) assert.deepEqual(ran, refusal);
+    else if (entry.args[0] === "help" || entry.args[0] === "--help") {
+      assert.deepEqual({ status: ran.status, err: ran.err }, { status: 0, err: "" });
+    } else assert.deepEqual(ran, { status: 1, out: "", err: "jack: invalid configuration or private storage\n" });
+    assert.deepEqual(readdirSync(dir), []);
+  });
+}
+
+test("a choice that is not a list of known groups fails every call", async () => {
+  const choices: unknown[] = ["client", null, 1, {}, new Set(["client"]), ["Client"], [""], [undefined], new Array(1)];
+  for (const [index, choice] of choices.entries()) {
+    const groups = choice as CommandGroup[];
+    assert.deepEqual(await runFor(groups, "help"), refusal, `choice ${index}`);
+    assert.deepEqual([...commandNamesFor(groups)], [], `choice ${index}`);
+  }
 });

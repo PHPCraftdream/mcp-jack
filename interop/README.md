@@ -716,7 +716,7 @@ npm --prefix ts run build
 
 Spec 07 section 9 has two tests, both in `interop/commands/`. They run in the CI jobs `command identity (go, rust, ts, jack)` (Linux) and `command identity (go, rust, ts; windows)`.
 
-Subjects are one small host per SDK, which only passes its arguments to the SDK call under the label `jack` (`interop/go/commandhost`, the Rust binary `command-host`, `interop/ts/commandhost.mjs`), and the `jack` binary. A host given `--host-names` as its only argument prints the exported command names as JSON, and a leading `--host-program LABEL` sets the program label.
+Subjects are one small host per SDK, which only passes its arguments to the SDK call under the label `jack` (`interop/go/commandhost`, the Rust binary `command-host`, `interop/ts/commandhost.mjs`), and the `jack` binary. A host given `--host-names` as its only argument prints the exported command names as JSON, and a leading `--host-program LABEL` sets the program label. A leading `--host-groups a,b`, before or after the label, chooses command groups (spec 07 section 3.1); `--host-names` then prints the names of that choice. `jack` has no choice and skips the `groups/*` and `group-cases/*` scenarios. The Rust call takes an enum, so for an unknown group its host only has to fail (`group-cases/*/inexpressible`).
 
 Build from the repository root, then run:
 

@@ -5,6 +5,7 @@ This file records repository history. The dated `0.1.0` section below is the cur
 ## 0.1.0 (2026-11-26)
 
 - **Management commands in all three SDKs** ([spec 07](spec/07-commands.md)): the same 20 commands behind one embeddable call (Go package `commands`, Rust feature `commands`, TypeScript `mcp-jack/commands`), with identical options, help, output, diagnostics, exit status and files. `jack` runs them through the Go package and adds `gateway`, `bridge` and `events receive`.
+  - A host chooses the command groups it offers: `client` (a program that uses a key), `admin` (one that administers a server), `server` (one that runs a server). No choice means all, as in `jack`. Names and help of a choice are identical in the three SDKs.
   - New commands `whoami` and `key-rotate`. Help goes to stdout. The only option form is `--name value`.
   - The commands also run on Windows (the operator protects the directory); the three services still do not.
   - The gateway accepts `jack.whoami` and `jack.key.rotate` from every registered caller and refuses a rotation to one of the server's own keys.

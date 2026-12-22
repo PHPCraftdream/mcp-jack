@@ -2,6 +2,7 @@
 // difference: the subjects are the fake host of fake.mjs.
 import { fileURLToPath } from 'node:url';
 import { KEYS, POSIX, runScenario } from '../lib.mjs';
+import { groupScenarios } from '../scenarios/groups.mjs';
 import { localScenarios } from '../scenarios/local.mjs';
 import { remoteScenarios } from '../scenarios/remote.mjs';
 
@@ -24,6 +25,9 @@ const CASES = [
   ['between-subjects', 'unpinned-help', 'differs from'],
   ['body-byte', 'success/whoami/legacy', 'body'],
   ['secret', 'success/whoami/legacy', 'secret leaked'],
+  ['selection-names', 'groups/client/names', 'stdout'],
+  ['selection-help', 'groups/client/help', 'stdout'],
+  ['selection-accepts', 'group-cases/client-bootstrap', 'stderr'],
 ];
 
 // An expectation that accepts any text, so only the comparison between subjects can fail.
@@ -36,7 +40,7 @@ const unpinnedHelp = {
 };
 
 export async function selfTest() {
-  const scenarios = new Map([...localScenarios(), ...remoteScenarios(), unpinnedHelp].map((s) => [s.id, s]));
+  const scenarios = new Map([...localScenarios(), ...groupScenarios(), ...remoteScenarios(), unpinnedHelp].map((s) => [s.id, s]));
   let failed = 0;
   let checked = 0;
   for (const [mutation, id, word] of CASES) {
