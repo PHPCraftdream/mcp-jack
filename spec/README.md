@@ -14,10 +14,11 @@ Selected D2/D3 owner directions and separately maintained candidate details are 
 | [04-modern-profile.md](04-modern-profile.md) | Modern profile (MCP 2026-07-28): era decision, header rules, client rules; draft for the 0.1.0 line, `mcp-jack/v1` bytes unchanged |
 | [05-signed-streams.md](05-signed-streams.md) | Signed event streams `s1` (opt-in, new identifiers); draft for the 0.1.0 line |
 | [06-webhooks.md](06-webhooks.md) | MCP Events webhook delivery over Jack (Standard Webhooks plus `w1`, SSRF rules, Server Card keys); draft for the 0.1.0 line |
+| [07-commands.md](07-commands.md) | Management commands: one identical command set in the three SDKs; no wire change; draft for the 0.1.0 line |
 | [modern-pins.md](modern-pins.md) | Upstream revisions the modern-profile specs were written against |
 | `fixtures/modern/`, `tests/modern/` | Generated modern-profile vectors and case index (`tools/modern/gen-modern.mjs`, `spec fixtures` workflow); not part of the v0.1 top-level set |
 | `tools/modern/` | Modern-profile generators, independent reference implementations and self-tests |
-| `fixtures/` top level | The current v0.1 vector set plus two hand-maintained SDK tables |
+| `fixtures/` top level | The current v0.1 vector set plus four hand-maintained SDK tables |
 | `fixtures/candidate/` | Task57 candidate source-preparation outputs; not current-v0.1 inputs |
 | `tests/` top level | Current v0.1 runner contract and current top-level `CASES.md` |
 | `tests/candidate/` | Separate candidate runner and candidate generated-index route |
@@ -27,7 +28,7 @@ Selected D2/D3 owner directions and separately maintained candidate details are 
 ## Conventions
 
 - Test vectors define the behavior they cover. Passing current top-level v0.1 cases is a conformance criterion, not evidence a runner was executed.
-- **Current normative vector boundary:** exactly the nine generated files directly under top-level `fixtures/` form the current v0.1 protocol-vector set. The two hand-maintained top-level SDK tables are not protocol vectors; `fixtures/README.md` documents their scope/composition. Fixture keys are test-only.
+- **Current normative vector boundary:** exactly the nine generated files directly under top-level `fixtures/` form the current v0.1 protocol-vector set. The four hand-maintained top-level SDK tables are not protocol vectors; `fixtures/README.md` documents their scope/composition. Fixture keys are test-only.
 - **Candidate fixture boundary:** nested `fixtures/candidate/` is a separately routed input for the normative v0.1.x candidate profile. It is not a top-level v0.1 loader/conformance input; its generated fixture outputs remain a separately routed set, and stated expected values are declarations, not generated cryptographic proof.
 - **Current/candidate case-index boundary:** top-level `tests/CASES.md` indexes current v0.1 cases only. Candidate runner tests and generated case index route separately through `tests/candidate/`; candidate results do not extend current conformance.
 - **Current/candidate tooling boundary:** top-level `tools/gen-fixtures.mjs`/`tools/reference-verifier.mjs` cover current vectors. The independent `tools/candidate/` generator/checker and `.github/workflows/spec-fixtures.yml` entrypoint prepare candidate expectations only; they do not change or validate the current top-level set.
