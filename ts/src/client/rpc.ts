@@ -2,6 +2,7 @@
 import { validatePublicKey } from "../core/ed25519.js";
 import { JackError } from "../core/errors.js";
 import { MAX_BODY_BYTES, createSigningFetch, readBodyCapped } from "./transport/transport.js";
+import { takeVerifiedBody } from "./transport/verified-body.js";
 import type { SigningFetch } from "./transport/transport.js";
 import { HTTPError, RPCError, ToolError, parseErrorBody } from "./errors.js";
 import type { Clock, NonceSource } from "./signing/auth.js";
@@ -171,7 +172,7 @@ export class Client {
       jackSigner: signer,
       ...(fixedNow !== undefined ? { jackFixedNow: fixedNow } : {}),
     });
-    const raw = await readBodyCapped(resp, MAX_BODY_BYTES);
+    const raw = takeVerifiedBody(resp) ?? await readBodyCapped(resp, MAX_BODY_BYTES);
 
     if (resp.status < 200 || resp.status > 299) {
       const { code, message } = parseErrorBody(raw);
@@ -285,7 +286,7 @@ export class Client {
       body: bodyText,
       ...(fixedNow !== undefined ? { jackFixedNow: fixedNow } : {}),
     });
-    const raw = await readBodyCapped(resp, MAX_BODY_BYTES);
+    const raw = takeVerifiedBody(resp) ?? await readBodyCapped(resp, MAX_BODY_BYTES);
     const bodyTextOut = decodeUtf8(raw) ?? "";
     let json: JsonValue | undefined;
     if (bodyTextOut.trim() !== "") {

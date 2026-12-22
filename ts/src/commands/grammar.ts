@@ -19,8 +19,31 @@ export type CommandGroup = "client" | "admin" | "server";
 
 const GROUPS: readonly string[] = ["client", "admin", "server"] satisfies readonly CommandGroup[];
 
+/** Every command of the grammar; handlers.ts must answer each one. */
+export type CommandName =
+  | "keygen"
+  | "bootstrap"
+  | "enroll"
+  | "whoami"
+  | "key-rotate"
+  | "user-list"
+  | "user-get"
+  | "user-create"
+  | "user-set-admin"
+  | "user-revoke"
+  | "invite-create"
+  | "invite-list"
+  | "invite-list-used"
+  | "invite-revoke"
+  | "nonce-init-unused"
+  | "nonce-inspect"
+  | "nonce-reconcile-terminal"
+  | "server-key-init-unused"
+  | "server-key-status"
+  | "server-key-announce";
+
 export interface CommandSpec {
-  readonly name: string;
+  readonly name: CommandName;
   /** Absent when each role has its own group. */
   readonly group?: CommandGroup;
   readonly roles?: readonly string[];
@@ -75,7 +98,7 @@ export function commandsFor(groups: readonly CommandGroup[] | undefined): readon
 }
 
 export interface Invocation {
-  readonly command: string;
+  readonly command: CommandName;
   readonly role: string;
   /** Value of a required option. */
   text(name: string): string;
