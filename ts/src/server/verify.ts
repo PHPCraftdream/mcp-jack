@@ -784,6 +784,9 @@ export class Verifier {
   private enrollmentKey(req: VerifyRequest, kid: string, now: number): { key: Uint8Array } | { rejection: VerifyResult } {
     const unknown = { rejection: rejected(401, Code.UNKNOWN_KEY, "unknown key") };
     if (req.method !== "POST") return unknown;
+    // Without a live invite the answer is known before the body is parsed, so
+    // an unauthenticated caller cannot make the server parse a large body.
+    if (this.state.hasLiveInvite?.(now) === false) return unknown;
     const msg = classifyBody(req.body);
     if (msg === undefined || msg.kind !== "request" || msg.method !== "tools/call" || !msg.hasTool || msg.tool !== TOOL_ENROLL) {
       return unknown;

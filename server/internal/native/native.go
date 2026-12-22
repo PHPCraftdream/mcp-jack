@@ -181,6 +181,16 @@ func purgeExpiredInvites(e *state.StateEdit, now int64) {
 	}
 }
 
+// removeInvitesOf drops the invites created by kid: an administrator that lost
+// its rights must not return through an invite it kept (spec 03 section 4).
+func removeInvitesOf(e *state.StateEdit, kid string) {
+	for _, inv := range e.Invites() {
+		if inv.CreatedBy == kid {
+			e.RemoveInvite(inv.InviteID)
+		}
+	}
+}
+
 // Call dispatches one protocol-native tool.
 func (n *Native) Call(c *verify.NativeCall) (verify.NativeResult, *jack.Error) {
 	switch c.Tool {
@@ -306,6 +316,13 @@ func (n *Native) rotate(c *verify.NativeCall) (verify.NativeResult, *jack.Error)
 			return perr(401, jack.CodeUnknownKey, "unknown key")
 		}
 		e.RemoveKey(current.Kid)
+		// created_by follows the key, so a later revoke still finds the invites.
+		for _, inv := range e.Invites() {
+			if inv.CreatedBy == current.Kid {
+				inv.CreatedBy = newKid
+				e.PutInvite(inv)
+			}
+		}
 		current.Kid, current.PublicKey = newKid, publicKey
 		e.PutKey(current)
 		return nil
@@ -454,6 +471,9 @@ func (n *Native) userSetAdmin(c *verify.NativeCall, args argMap) (verify.NativeR
 			return perr(409, jack.CodeLastAdmin, "the change would leave no active administrator")
 		}
 		e.PutKey(target)
+		if !admin {
+			removeInvitesOf(e, kid)
+		}
 		updated = target
 		return nil
 	})
@@ -487,6 +507,7 @@ func (n *Native) userRevoke(c *verify.NativeCall, args argMap) (verify.NativeRes
 			return perr(409, jack.CodeLastAdmin, "the change would leave no active administrator")
 		}
 		e.RemoveKey(kid)
+		removeInvitesOf(e, kid)
 		return nil
 	})
 	if err != nil {

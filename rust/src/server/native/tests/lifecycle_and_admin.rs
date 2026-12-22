@@ -306,3 +306,132 @@ fn last_admin_survives_many_concurrent_demotes_and_revokes() {
         "distinct targets succeeded: {wins:?}"
     );
 }
+
+/// Every way an administrator loses its rights also cancels its invites; the
+/// invites of others survive (spec 03 section 4).
+#[test]
+fn removed_administrator_cannot_return_through_its_invite() {
+    for (tool, extra) in [
+        (TOOL_ADMIN_USER_REVOKE, ""),
+        (TOOL_ADMIN_USER_SET_ADMIN, r#","admin":false"#),
+    ] {
+        for rotated in [false, true] {
+            let state = Arc::new(MemoryState::new());
+            let mut leaving = admin_key("leaving", "leaving");
+            let staying = admin_key("staying", "staying");
+            let kept = InviteRecord {
+                invite_id: "kept".to_owned(),
+                admin: false,
+                created_by: staying.kid.clone(),
+                created_at: NOW,
+                expires_at: NOW + 60,
+                key_ttl_seconds: None,
+            };
+            seed(&[leaving.clone(), staying.clone()], &[kept], &*state);
+            let native = deterministic_native();
+            let call = |tool, args: &str, caller: Option<&RegistryEntry>, kid: &str| {
+                native.call(&mut make_call(
+                    tool,
+                    raw_args(args),
+                    caller,
+                    kid,
+                    Arc::clone(&state) as Arc<dyn StateStore>,
+                ))
+            };
+            let invite = call(
+                TOOL_ADMIN_INVITE_CREATE,
+                r#"{"admin":true}"#,
+                Some(&leaving),
+                &leaving.kid,
+            )
+            .expect("invite.create");
+            let code = invite.structured["code"].as_str().unwrap().to_owned();
+
+            if rotated {
+                let next = admin_key("leaving-next", "leaving");
+                let proof = rotate_proof_string(AUD, &leaving.kid, &next.kid, NOW);
+                let proof = encode_b64url(&test_signing("leaving-next").sign(proof.as_bytes()));
+                let args = format!(
+                    r#"{{"public_key":"{}","proof":"{proof}"}}"#,
+                    next.public_key
+                );
+                call(TOOL_ROTATE_KEY, &args, Some(&leaving), &leaving.kid).expect("rotate");
+                leaving = next;
+            }
+            let args = format!(r#"{{"kid":"{}"{extra}}}"#, leaving.kid);
+            call(tool, &args, Some(&staying), &staying.kid).expect("removal");
+
+            let left: Vec<String> = state
+                .view()
+                .invites
+                .into_iter()
+                .map(|invite| invite.invite_id)
+                .collect();
+            assert_eq!(left, ["kept"], "{tool}, rotated {rotated}");
+            let back = test_key("back", "back");
+            let args = format!(
+                r#"{{"code":"{code}","name":"back","public_key":"{}"}}"#,
+                back.public_key
+            );
+            let refused = call(TOOL_ENROLL, &args, None, &back.kid).unwrap_err();
+            assert_eq!(refused.code, codes::INVALID_INVITE);
+        }
+    }
+}
+
+/// A store whose updates fail the way the file store fails.
+struct FailingStore(MemoryState, u16);
+
+impl StateStore for FailingStore {
+    fn view(&self) -> crate::server::state::StateView {
+        self.0.view()
+    }
+    fn lookup(&self, kid: &str) -> Option<RegistryEntry> {
+        self.0.lookup(kid)
+    }
+    fn lookup_invite(&self, invite_id: &str) -> Option<InviteRecord> {
+        self.0.lookup_invite(invite_id)
+    }
+    fn update(
+        &self,
+        _: &mut dyn FnMut(&mut StateEdit) -> Result<(), JackError>,
+    ) -> Result<(), JackError> {
+        Err(JackError::new(
+            self.1,
+            "internal",
+            "create temp state file for /srv/private/state.json: os error 28",
+        ))
+    }
+}
+
+/// A state-file failure must not tell the client where the file is.
+#[test]
+fn store_failure_answers_the_generic_internal_error() {
+    let caller = admin_key("root", "root");
+    for status in [0, 500] {
+        let memory = MemoryState::new();
+        seed(&[caller.clone(), test_key("bob", "bob")], &[], &memory);
+        let state: Arc<dyn StateStore> = Arc::new(FailingStore(memory, status));
+        let args = format!(r#"{{"kid":"{}"}}"#, test_key("bob", "bob").kid);
+        for (tool, args) in [
+            (TOOL_ADMIN_USER_REVOKE, args.as_str()),
+            (TOOL_ADMIN_INVITE_CREATE, "{}"),
+        ] {
+            let error = deterministic_native()
+                .call(&mut make_call(
+                    tool,
+                    raw_args(args),
+                    Some(&caller),
+                    &caller.kid,
+                    Arc::clone(&state),
+                ))
+                .unwrap_err();
+            let generic = internal_error();
+            assert_eq!(
+                (error.http_status, error.code, error.message),
+                (generic.http_status, generic.code, generic.message),
+                "{tool}"
+            );
+        }
+    }
+}

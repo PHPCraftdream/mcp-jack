@@ -56,7 +56,7 @@ use crate::auth_header::{format_response_auth, ResponseAuth};
 use crate::encoding::{encode_b64url, key_id};
 use crate::modern::{IMPLEMENTATION_NAME, IMPLEMENTATION_VERSION};
 use crate::server::modern::{
-    classify_request, request_era, Era, ModernOutcome, ModernRequest, Profile,
+    classify_request, decide_era, request_era, Era, ModernOutcome, ModernRequest, Profile,
 };
 use crate::server::response_keys::{ReleaseGuard, ResponseKeyRequest, ResponseKeys};
 use crate::server::verify::{Authentication, Verifier, VerifyResult};
@@ -358,13 +358,13 @@ where
         // forwarded) behaves the same.
         let head = parts.method == Method::HEAD;
 
-        // The 0.1.x pre-authentication method gate. In the modern era it must
-        // NOT run: spec 04 `S2` answers a non-`POST` request with a SIGNED 405
-        // after authentication and after the era decision, and a legacy-era
-        // request under `Profile::Both` is forwarded like any other.
-        if self.profile == Profile::Legacy
-            && parts.method != Method::GET
+        // The 0.1.x pre-authentication method gate, for every legacy-era
+        // request: only the headers decide the era here, because a non-`POST`
+        // request carries no JSON-RPC. In the modern era it must NOT run: spec
+        // 04 `S2` answers with a SIGNED 405 after authentication.
+        if parts.method != Method::GET
             && parts.method != Method::POST
+            && decide_era(self.profile, &header_fields(&parts.headers), None) == Era::Legacy
         {
             return Ok(plain_error(
                 head,

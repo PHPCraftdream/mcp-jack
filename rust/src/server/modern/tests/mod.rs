@@ -462,3 +462,75 @@ fn classification_refusal_for_tools_call_without_name() {
         }
     }
 }
+
+/// The rules read the bodies the verifier accepts: a number outside `f64`, the
+/// deepest allowed nesting and the private member name of `serde_json` neither
+/// hide nor replace the `_meta` version, so a stripped header is still found.
+#[test]
+fn every_accepted_body_keeps_its_meta_version() {
+    const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#;
+    // `x` sits at depth 3, so 126 arrays reach the limit of 128.
+    let deep = format!("{}{}", "[".repeat(126), "]".repeat(126));
+    for (row, params) in [
+        ("number", format!(r#"{{{META},"x":1e999}}"#)),
+        ("nesting", format!(r#"{{{META},"x":{deep}}}"#)),
+        (
+            "private name",
+            format!(r#"{{"$serde_json::private::RawValue":"{{}}",{META}}}"#),
+        ),
+    ] {
+        let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{params}}}"#);
+        let stripped = TestRequest::new("POST", &[], &body).classify(Profile::Both);
+        assert_eq!(
+            refused(&stripped).reason,
+            RefusalReason::VersionHeaderMissing,
+            "{row}"
+        );
+        let headers = [
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/list"),
+        ];
+        let complete = TestRequest::new("POST", &headers, &body).classify(Profile::Both);
+        assert_eq!(forwarded_era(&complete), Era::Modern, "{row}");
+    }
+}
+
+/// `S10` echoes a string or an integer id, decided from the token text as in
+/// Go and TypeScript.
+#[test]
+fn refusal_echoes_integer_ids_only() {
+    let long = "1".repeat(401);
+    for (id, echoed) in [
+        ("7", true),
+        ("-0", true),
+        ("1e2", true),
+        ("7.0", true),
+        ("120e-1", true),
+        ("9223372036854775807", true),
+        ("-9223372036854775808", true),
+        ("0e400", true),
+        ("\"a\"", true),
+        ("9223372036854775808", false),
+        ("-9223372036854775809", false),
+        ("18446744073709551615", false),
+        ("1.5", false),
+        ("125e-1", false),
+        ("1e19", false),
+        ("0e401", false),
+        ("1e99999999999999999999", false),
+        (long.as_str(), false),
+        ("null", false),
+        ("true", false),
+        ("[1]", false),
+    ] {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list","params":{{"_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}}}"#
+        );
+        let outcome = TestRequest::new("POST", &[], &body).classify(Profile::Both);
+        assert_eq!(
+            refused(&outcome).id.as_deref(),
+            echoed.then_some(id),
+            "{id}"
+        );
+    }
+}

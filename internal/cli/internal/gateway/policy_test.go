@@ -350,3 +350,19 @@ func TestGatewayStreamsLeaveSlotsForOrdinaryRequests(t *testing.T) {
 	close(release)
 	open.Wait()
 }
+
+func TestBoundedGatewayStateKeepsTheLiveInviteCheck(t *testing.T) {
+	memory := server.NewMemoryState()
+	if (boundedState{memory}).HasLiveInvite(100) {
+		t.Fatal("an empty store reports a live invite")
+	}
+	if err := memory.Update(func(edit *server.StateEdit) error {
+		edit.PutInvite(server.InviteRecord{InviteID: "one", CreatedBy: "bootstrap", ExpiresAt: 101})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !(boundedState{memory}).HasLiveInvite(100) || (boundedState{memory}).HasLiveInvite(101) {
+		t.Fatal("the wrapper does not follow the expiry of the stored invite")
+	}
+}

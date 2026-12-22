@@ -332,6 +332,31 @@ fn purge_expired_invites(e: &mut StateEdit, now: i64) {
     }
 }
 
+/// An administrator that lost its rights must not return through an invite it
+/// kept (spec 03 section 4; Go: removeInvitesOf).
+fn remove_invites_of(e: &mut StateEdit, kid: &str) {
+    for invite in e.invites() {
+        if invite.created_by == kid {
+            e.remove_invite(&invite.invite_id);
+        }
+    }
+}
+
+/// Runs one state update. A store failure names files and OS errors; the
+/// caller only learns `internal_error` (spec 01 section 4; Go: asJackError).
+fn update_state(
+    state: &dyn StateStore,
+    f: &mut dyn FnMut(&mut StateEdit) -> Result<(), JackError>,
+) -> Result<(), JackError> {
+    state.update(f).map_err(|error| {
+        if (400..500).contains(&error.http_status) {
+            error
+        } else {
+            internal_error()
+        }
+    })
+}
+
 /// Adds `seconds` to `now` without wrapping. The spec has no overflow case, so
 /// an overflowing TTL fails closed as an internal error instead of wrapping
 /// into an immortal key (Go's plain `+` could wrap — deliberate divergence).
@@ -408,7 +433,7 @@ impl Native {
         let invite_id = invite_id_of(&raw_code);
 
         let mut enrolled: Option<RegistryEntry> = None;
-        c.state.update(&mut |e| {
+        update_state(&*c.state, &mut |e| {
             purge_expired_invites(e, c.now);
             let invite = e.invite(&invite_id).filter(|i| c.now < i.expires_at);
             let Some(invite) = invite else {
@@ -494,12 +519,20 @@ impl Native {
             ));
         }
 
-        c.state.update(&mut |e| {
+        update_state(&*c.state, &mut |e| {
             if e.key(&new_kid).is_some() {
                 return Err(key_exists());
             }
             let mut current = e.key(&caller.kid).ok_or_else(unknown_key)?;
             e.remove_key(&current.kid);
+            // created_by follows the key, so a later revoke still finds the
+            // invites.
+            for mut invite in e.invites() {
+                if invite.created_by == current.kid {
+                    invite.created_by = new_kid.clone();
+                    e.put_invite(invite);
+                }
+            }
             current.kid = new_kid.clone();
             current.public_key = public_key.clone();
             e.put_key(current);
@@ -596,7 +629,7 @@ impl Native {
         let kid = key_id(&raw);
         let public_key = str_arg(args, "public_key").unwrap_or_default();
 
-        c.state.update(&mut |e| {
+        update_state(&*c.state, &mut |e| {
             // Rules 1-3 of spec 03 section 4, against the CURRENT registry:
             // caller admin, then key validity (already done above), then
             // name unused, kid unregistered.
@@ -638,7 +671,7 @@ impl Native {
         };
 
         let mut updated: Option<RegistryEntry> = None;
-        c.state.update(&mut |e| {
+        update_state(&*c.state, &mut |e| {
             // Caller re-read + admin gate against the CURRENT registry, so a
             // concurrent demotion of the caller wins (spec 03 section 4).
             current_admin(e, c.kid)?;
@@ -655,6 +688,9 @@ impl Native {
                 return Err(last_admin());
             }
             e.put_key(target.clone());
+            if !admin {
+                remove_invites_of(e, &kid);
+            }
             updated = Some(target);
             Ok(())
         })?;
@@ -671,7 +707,7 @@ impl Native {
         };
         c.target = kid.clone();
 
-        c.state.update(&mut |e| {
+        update_state(&*c.state, &mut |e| {
             // Caller re-read + admin gate against the CURRENT registry.
             current_admin(e, c.kid)?;
             let target = e.key(&kid).ok_or_else(no_such_key)?;
@@ -681,6 +717,7 @@ impl Native {
                 return Err(last_admin());
             }
             e.remove_key(&target.kid);
+            remove_invites_of(e, &kid);
             Ok(())
         })?;
         Ok(NativeResult {
@@ -718,7 +755,7 @@ impl Native {
         let expires_at = ttl_at(c.now, ttl_seconds)?;
         let created_by = c.caller.map(|e| e.kid.clone()).unwrap_or_default();
 
-        c.state.update(&mut |e| {
+        update_state(&*c.state, &mut |e| {
             // Caller re-read + admin gate against the CURRENT registry.
             current_admin(e, c.kid)?;
             purge_expired_invites(e, c.now);
@@ -768,7 +805,7 @@ impl Native {
         };
         c.target = invite_id.clone();
 
-        c.state.update(&mut |e| {
+        update_state(&*c.state, &mut |e| {
             current_admin(e, c.kid)?;
             purge_expired_invites(e, c.now);
             let invite = e.invite(&invite_id).filter(|i| c.now < i.expires_at);

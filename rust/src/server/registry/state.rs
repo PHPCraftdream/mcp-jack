@@ -181,6 +181,12 @@ pub trait StateStore: Send + Sync {
     /// Read-only copy of the invite with the given id, expired or not. The
     /// verifier uses it before authentication, so it must never modify state.
     fn lookup_invite(&self, invite_id: &str) -> Option<InviteRecord>;
+    /// Whether any invite is valid at `now`. The verifier asks before it
+    /// parses the body of an unknown key; a store that cannot tell cheaply
+    /// keeps this default.
+    fn has_live_invite(&self, _now: i64) -> bool {
+        true
+    }
     /// Runs the callback on a deep copy of the state; commits only if it
     /// returns `Ok`, otherwise nothing is applied (atomic with rollback).
     fn update(
@@ -227,6 +233,11 @@ impl StateData {
             .iter()
             .find(|i| i.invite_id == invite_id)
             .cloned()
+    }
+
+    /// Whether any invite is still valid at `now`.
+    pub(crate) fn has_live_invite(&self, now: i64) -> bool {
+        self.invites.iter().any(|i| now < i.expires_at)
     }
 
     /// Deep copy handed to an update callback.
@@ -291,6 +302,10 @@ impl StateStore for MemoryState {
 
     fn lookup_invite(&self, invite_id: &str) -> Option<InviteRecord> {
         self.lock_data().lookup_invite(invite_id)
+    }
+
+    fn has_live_invite(&self, now: i64) -> bool {
+        self.lock_data().has_live_invite(now)
     }
 
     fn update(

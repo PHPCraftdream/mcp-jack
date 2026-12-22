@@ -248,6 +248,13 @@ function purgeExpiredInvites(edit: StateEdit, now: number): void {
   }
 }
 
+/** An administrator that lost its rights must not return through an invite it kept (spec 03 section 4). */
+function removeInvitesOf(edit: StateEdit, kid: string): void {
+  for (const invite of edit.invites()) {
+    if (invite.createdBy === kid) edit.removeInvite(invite.inviteId);
+  }
+}
+
 /** Re-reads the calling administrator inside the transaction (spec 03 section 9). */
 function currentAdmin(edit: StateEdit, c: NativeCall): RegistryEntry {
   const caller = edit.key(c.caller?.kid ?? "");
@@ -449,6 +456,10 @@ export class Native implements NativeTools {
       if (current.notAfter !== undefined) moved.notAfter = current.notAfter;
       edit.removeKey(current.kid);
       edit.putKey(moved);
+      // createdBy follows the key, so a later revoke still finds the invites.
+      for (const invite of edit.invites()) {
+        if (invite.createdBy === current.kid) edit.putInvite({ ...invite, createdBy: newKid });
+      }
     });
     return { structured: { kid: newKid } };
   }
@@ -570,6 +581,7 @@ export class Native implements NativeTools {
       if (target.notBefore !== undefined) updated.notBefore = target.notBefore;
       if (target.notAfter !== undefined) updated.notAfter = target.notAfter;
       edit.putKey(updated);
+      if (!admin) removeInvitesOf(edit, kid);
       out.view = entryView(updated);
     });
     if (out.view === undefined) {
@@ -596,6 +608,7 @@ export class Native implements NativeTools {
         throw new JackError(409, Code.LAST_ADMIN, "the change would leave no active administrator");
       }
       edit.removeKey(kid);
+      removeInvitesOf(edit, kid);
     });
     return { structured: { kid } };
   }

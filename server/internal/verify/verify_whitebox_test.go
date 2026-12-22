@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/invite"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/rpcbody"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/state"
 	"github.com/PHPCraftdream/mcp-jack/spec"
 )
 
@@ -494,5 +496,60 @@ func TestDoneWaitsForClaimedDispatchLease(t *testing.T) {
 	}
 	if got := lease.releases.Load(); got != 1 {
 		t.Fatalf("lease releases = %d after Done returned, want 1", got)
+	}
+}
+
+// noLiveInvites answers the cheap check with "none" and counts the lookups
+// that only happen after the body was parsed.
+type noLiveInvites struct {
+	*MemoryState
+	lookups int
+}
+
+func (*noLiveInvites) HasLiveInvite(int64) bool { return false }
+
+func (s *noLiveInvites) LookupInvite(id string) (state.InviteRecord, bool) {
+	s.lookups++
+	return s.MemoryState.LookupInvite(id)
+}
+
+// TestUnknownKeyBodyIsNotParsedWithoutLiveInvite sends a valid enrollment to a
+// store that reports no live invite: reaching the invite lookup means the body
+// of an unauthenticated caller was parsed.
+func TestUnknownKeyBodyIsNotParsedWithoutLiveInvite(t *testing.T) {
+	const now = int64(1767225600)
+	memory := NewMemoryState()
+	code := bytes.Repeat([]byte{7}, 32)
+	if err := memory.Update(func(e *state.StateEdit) error {
+		e.PutInvite(state.InviteRecord{InviteID: invite.InviteIDOf(code), CreatedBy: "bootstrap", CreatedAt: now, ExpiresAt: now + 60})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for at, want := range map[int64]bool{now: true, now + 59: true, now + 60: false} {
+		if got := memory.HasLiveInvite(at); got != want {
+			t.Errorf("HasLiveInvite(%d) = %v, want %v", at, got, want)
+		}
+	}
+	key := testPrivateKey(t, "newbie")
+	pub := jack.EncodeBase64URL(key.Public().(ed25519.PublicKey))
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.enroll","arguments":{"code":"` + jack.EncodeBase64URL(code) + `","name":"new","public_key":"` + pub + `"}}}`)
+	request := signedVerifierRequest(t, key, "aud", "POST", "/mcp", now, 1, body)
+	verifierOf := func(store StateStore) *Verifier {
+		v, err := NewVerifier(Config{Aud: "aud", State: store, Nonces: NewNonceStore(), Now: func() int64 { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if res := verifierOf(memory).Verify(request); res.Code == jack.CodeUnknownKey {
+		t.Fatal("the control request does not reach the enrollment exception")
+	}
+	store := &noLiveInvites{MemoryState: memory}
+	if res := verifierOf(store).Verify(request); res.HTTPStatus != 401 || res.Code != jack.CodeUnknownKey || res.NonceRecorded {
+		t.Fatalf("result = %+v, want an unrecorded unknown_key", res)
+	}
+	if store.lookups != 0 {
+		t.Fatal("the body was parsed although no invite is live")
 	}
 }

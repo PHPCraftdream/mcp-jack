@@ -32,6 +32,12 @@ type boundedState struct{ server.AdmissionStateStore }
 
 var _ server.AdmissionStateStore = boundedState{}
 
+// HasLiveInvite keeps the optional check of the wrapped store reachable.
+func (s boundedState) HasLiveInvite(now int64) bool {
+	store, ok := s.AdmissionStateStore.(interface{ HasLiveInvite(int64) bool })
+	return !ok || store.HasLiveInvite(now)
+}
+
 func (s boundedState) Update(update server.StateUpdate) error {
 	return s.AdmissionStateStore.Update(func(e *server.StateEdit) error {
 		if err := update(e); err != nil {

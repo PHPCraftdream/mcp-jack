@@ -276,6 +276,10 @@ impl StateStore for FileState {
         self.lock_data().lookup_invite(invite_id)
     }
 
+    fn has_live_invite(&self, now: i64) -> bool {
+        self.lock_data().has_live_invite(now)
+    }
+
     fn update(
         &self,
         f: &mut dyn FnMut(&mut StateEdit) -> Result<(), JackError>,

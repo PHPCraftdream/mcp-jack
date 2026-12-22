@@ -341,6 +341,11 @@ export class FileState implements StateStore {
     return lookupInviteRecord(this.invites, inviteId);
   }
 
+  /** Whether any invite is still valid at now. */
+  hasLiveInvite(now: number): boolean {
+    return this.invites.some((invite) => now < invite.expiresAt);
+  }
+
   /**
    * Runs fn on a deep copy; on a throw nothing is written or swapped in and
    * the error propagates unchanged. On success the file is written atomically

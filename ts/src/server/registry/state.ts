@@ -93,6 +93,8 @@ export interface StateStore {
   lookup(kid: string): RegistryEntry | undefined;
   /** Read-only deep copy of the invite with the given id, or undefined; never consumes it. */
   lookupInvite(inviteId: string): InviteRecord | undefined;
+  /** Optional: whether any invite is valid at now; asked before the body of an unknown key is parsed. */
+  hasLiveInvite?(now: number): boolean;
   /** Runs fn on a deep copy of the state and swaps it in only if fn returned normally; if fn throws, nothing is applied and the error propagates unchanged. */
   update(fn: (edit: StateEdit) => void): void;
 }
@@ -293,6 +295,11 @@ export class MemoryState implements StateStore {
   /** Deep copy of the invite with the given id, without copying all invites. */
   lookupInvite(inviteId: string): InviteRecord | undefined {
     return lookupInviteRecord(this.invites, inviteId);
+  }
+
+  /** Whether any invite is still valid at now. */
+  hasLiveInvite(now: number): boolean {
+    return this.invites.some((invite) => now < invite.expiresAt);
   }
 
   /**

@@ -478,3 +478,30 @@ async fn tools_call_message_follows_request_era() {
     );
     assert_eq!(modern_seen.calls(), 0, "the refusal never forwards");
 }
+
+/// A legacy-era request under `Both` keeps the 0.1.x method gate (spec 04
+/// section 3): the wrapped handler never sees a body that skipped the rules.
+#[tokio::test]
+async fn both_profile_keeps_the_legacy_method_gate() {
+    let alice = harness::signer_by_name("alice");
+    let body = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"jack.whoami","name":"x"}}"#;
+    for method in ["PUT", "DELETE", "PATCH", "HEAD"] {
+        let signed = signed_request(&alice, method, "/mcp", body);
+        for modern in [false, true] {
+            let version =
+                HeaderValue::from_static(if modern { "2026-07-28" } else { "2025-11-25" });
+            let mut request = build_request(&signed, &[("MCP-Protocol-Version", version)], body);
+            *request.method_mut() = method.parse().expect("method");
+            let seen = Arc::new(Seen::default());
+            let service = new_harness(Profile::Both, Arc::clone(&seen));
+            let response = send(&service, request).await.expect("no inner error");
+            assert_eq!(response.status(), 405, "{method}, modern {modern}");
+            assert_eq!(
+                response.headers().contains_key("Jack-Auth"),
+                modern,
+                "{method}: only the modern era signs its 405"
+            );
+            assert_eq!(seen.calls(), 0, "{method}, modern {modern}");
+        }
+    }
+}
