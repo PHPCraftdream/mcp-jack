@@ -99,7 +99,7 @@ const packagedManifest = await readFile(path.join(packageRoot, "Cargo.toml"), "u
 if (!/^version\s*=\s*"0\.1\.0"$/m.test(packagedManifest)) throw new Error('packaged Cargo.toml lost version "0.1.0"');
 if (!/^rust-version\s*=\s*"1\.88"$/m.test(packagedManifest)) throw new Error('packaged Cargo.toml lost rust-version "1.88"');
 if (!/^license\s*=\s*"MIT OR Apache-2\.0"$/m.test(packagedManifest)) throw new Error('packaged Cargo.toml lost license "MIT OR Apache-2.0"');
-for (const feature of ["default", "http", "client-http"]) {
+for (const feature of ["default", "http", "client-http", "commands"]) {
   if (!new RegExp(`^${feature}\\s*=`, "mu").test(packagedManifest)) throw new Error(`packaged Cargo.toml lost feature ${feature}`);
 }
 if (/^interop\s*=/mu.test(packagedManifest)) throw new Error("packaged Cargo.toml must not define the interop feature");
@@ -137,6 +137,7 @@ function cargo(args) {
 cargo(["run"]);
 cargo(["run", "--features", "client-http"]);
 cargo(["run", "--features", "server-http"]);
+cargo(["run", "--features", "commands"]);
 
 const consumerLock = await readFile(path.join(consumerDir, "Cargo.lock"));
 const productLock = await readFile(path.join(rustRoot, "Cargo.lock"));

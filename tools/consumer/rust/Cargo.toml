@@ -33,6 +33,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 [features]
 default = []
 client-http = ["mcp-jack/client-http", "dep:tokio"]
+commands = ["mcp-jack/commands"]
 server-http = ["mcp-jack/http", "dep:ed25519-dalek", "dep:getrandom", "dep:http", "dep:bytes", "dep:http-body-util", "dep:tower", "dep:futures"]
 
 # Profile: keep cargo defaults (no [profile] section).
