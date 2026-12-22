@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/webhook/internal/card"
 	"github.com/PHPCraftdream/mcp-jack/webhook/internal/dsig"
@@ -46,6 +47,9 @@ type EnqueueFunc func(Message) error
 
 // Config configures the receiver. Zero limits use the profile defaults, a nil
 // Jack disables w1, and a nil Keys provides no verification keys. Enqueue is required.
+//
+// New refuses limits weaker than spec 06: Window is 1 to 300 seconds, MaxBody
+// 1 to 262144 bytes, DedupRetention at least 1200 seconds.
 type Config struct {
 	Window, MaxBody, DedupRetention  int64
 	EnforceServerIdentity            bool
@@ -56,6 +60,9 @@ type Config struct {
 	Jack                             *JackConfig
 	WebhookKey                       WebhookKeyCheck
 	Enqueue                          EnqueueFunc
+	// Clock measures how long Enqueue ran, so retention counts from the
+	// successful enqueue: Delivery.Now plus that duration. Nil means time.Now.
+	Clock func() time.Time
 	// PreviouslyAccepted seeds authenticated duplicate detection from durable
 	// receipts. These IDs are acknowledged as duplicates after verification.
 	PreviouslyAccepted []string
@@ -120,6 +127,18 @@ func New(cfg Config) (*Receiver, error) {
 	cfg.Window = defaultIfZero(cfg.Window, wire.DefaultWindowSeconds)
 	cfg.MaxBody = defaultIfZero(cfg.MaxBody, wire.MaxBodyBytes)
 	cfg.DedupRetention = defaultIfZero(cfg.DedupRetention, wire.DedupRetentionSeconds)
+	if cfg.Window < 1 || cfg.Window > wire.DefaultWindowSeconds {
+		return nil, errors.New("receiver: the window must be 1 to 300 seconds")
+	}
+	if cfg.MaxBody < 1 || cfg.MaxBody > wire.MaxBodyBytes {
+		return nil, errors.New("receiver: the body limit must be 1 to 262144 bytes")
+	}
+	if cfg.DedupRetention < wire.DedupRetentionSeconds {
+		return nil, errors.New("receiver: the dedup retention must be at least 1200 seconds")
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = time.Now
+	}
 	if cfg.Jack != nil {
 		jack := *cfg.Jack
 		jack.Window = defaultIfZero(jack.Window, wire.DefaultJackWindowSeconds)
@@ -257,6 +276,22 @@ func validDeclaredLength(value string, maxBody int64) bool {
 	}
 	length, err := strconv.ParseInt(value, 10, 64)
 	return err == nil && length <= maxBody
+}
+
+// enqueuedAt adds the enqueue duration to now, rounded up to whole seconds so
+// retention is never short, saturating instead of overflowing.
+func enqueuedAt(now int64, took time.Duration) int64 {
+	if took <= 0 {
+		return now
+	}
+	seconds := int64(took / time.Second)
+	if took%time.Second != 0 {
+		seconds++
+	}
+	if now > math.MaxInt64-seconds {
+		return math.MaxInt64
+	}
+	return now + seconds
 }
 
 // differenceExceeds compares a-b to a signed limit without int64 overflow.
@@ -406,19 +441,21 @@ func (r *Receiver) Handle(d Delivery) Result {
 		// a message that this answer reports as unrouted.
 		return reject("subscription_not_routed")
 	}
+	start := r.cfg.Clock()
 	if err := r.cfg.Enqueue(queued); err != nil {
 		return reject("enqueue_failed")
 	}
+	now := enqueuedAt(d.Now, r.cfg.Clock().Sub(start))
 
-	if differenceExceeds(d.Now, r.sweptAt, sweepSeconds) || differenceExceeds(r.sweptAt, d.Now, sweepSeconds) {
-		r.sweptAt = d.Now
+	if differenceExceeds(now, r.sweptAt, sweepSeconds) || differenceExceeds(r.sweptAt, now, sweepSeconds) {
+		r.sweptAt = now
 		for id, at := range r.accepted {
-			if differenceExceeds(d.Now, at, r.cfg.DedupRetention) {
+			if differenceExceeds(now, at, r.cfg.DedupRetention) {
 				delete(r.accepted, id)
 			}
 		}
 	}
-	r.accepted[id] = d.Now
+	r.accepted[id] = now
 	if message.Kind == wire.KindVerification {
 		if deferred {
 			candidates[matched].SubscriptionID = sub

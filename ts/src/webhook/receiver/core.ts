@@ -1,5 +1,6 @@
 import { encodeBase64URL, keyId } from "../../core/encoding.js";
 import { crossCheckWebhookKey } from "../card/crosscheck.js";
+import { acceptJwkSet } from "../card/jwk.js";
 import { decodeBase64UrlStrict, parseWhsec, secretLengthOk, sha256Bytes } from "../crypto/primitives.js";
 import {
   asymVerify,
@@ -80,16 +81,24 @@ export type EnqueueDelivered = (delivered: readonly Record<string, unknown>[]) =
 
 /** Initial receiver limits, authentication settings, secrets and routing. */
 export interface WebhookReceiverConfig {
+  /** Freshness window in whole seconds, 1 to 300 (spec 06 R3.9). */
   readonly window?: number;
+  /** Body limit in whole bytes, 0 to 262144 (spec 06 R1.2). */
   readonly maxBodyBytes?: number;
+  /** Retention of accepted ids in whole seconds, at least 1200, counted from the successful enqueue (R3.16). */
   readonly dedupRetentionSeconds?: number;
+  /** Monotonic milliseconds, used to measure how long `enqueue` ran; defaults to `performance.now`. */
+  readonly monotonicMs?: () => number;
   readonly enforceServerIdentity?: boolean;
   readonly mcpServerKid?: string | null;
   readonly mcpServerPublicKey?: string | null;
   readonly keys?: readonly AcceptedWebhookKey[];
   readonly webhookKeyCheck?: "require" | "ignore";
   readonly webhookKeyToolResult?: unknown;
-  /** Supplies raw Server Card JWK entries, including rejected entries, for the R7.6 cross-check. */
+  /**
+   * Raw Server Card JWK entries, including rejected ones, for the R7.6 cross-check. When the check is required,
+   * `keys` must be exactly the accepted keys of these entries, from the same card snapshot.
+   */
   readonly webhookKeyCardEntries?: readonly unknown[];
   readonly jack?: ReceiverJackConfig | null;
   readonly secrets: readonly ReceiverSecret[];
@@ -139,8 +148,12 @@ function reject(code: keyof typeof ERRORS): ReceiverStepResult {
   return { status, body: { error: { code, message } }, delivered: [], code, recorded: false };
 }
 
-function num(value: unknown, fallback: number): number {
-  return typeof value === "number" ? value : fallback;
+function limit(value: unknown, fallback: number, min: number, max: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be an integer from ${min} through ${max}`);
+  }
+  return value;
 }
 
 function arrayOrEmpty<T>(value: readonly T[] | undefined): readonly T[] {
@@ -213,9 +226,26 @@ function acceptedKeys(
     const { kty, crv, x, raw } = key;
     // The verifying bytes must be the published ones, or the R7.6 check compares another key.
     if (!(raw instanceof Uint8Array) || encodeBase64URL(raw) !== x || publicKey !== x || kid !== keyId(raw)) continue;
-    out.push({ kid, kty, crv, x, publicKey, raw });
+    out.push({ kid, kty, crv, x, publicKey, raw: Uint8Array.from(raw) });
   }
   return out;
+}
+
+/** Copies the card entries and refuses verification keys of another snapshot (R7.6). */
+function cardSnapshot(
+  keys: readonly AcceptedWebhookKey[],
+  cardEntries: readonly unknown[],
+  serverKid: string | null,
+  serverPublicKey: string | null,
+): readonly unknown[] {
+  const entries = structuredClone(cardEntries);
+  const card = acceptJwkSet({ keys: entries }, { mcpServerKid: serverKid, mcpServerPublicKey: serverPublicKey });
+  // A kid is the digest of its key, so equal kid sets are equal key sets.
+  const kids = (list: readonly AcceptedWebhookKey[]): string => [...new Set(list.map((key) => key.kid))].sort().join();
+  if (kids(card.accepted) !== kids(keys)) {
+    throw new Error("webhook keys and webhookKeyCardEntries are not one Server Card snapshot");
+  }
+  return entries;
 }
 
 /** The least time between two sweeps of expired accepted ids, in seconds. */
@@ -239,6 +269,7 @@ export class WebhookReceiver {
   private readonly entries: readonly SecretEntry[];
   private readonly routed: Set<string>;
   private readonly enqueue: EnqueueDelivered;
+  private readonly monotonicMs: () => number;
   private readonly terminated = new Set<string>();
   private readonly accepted = new Map<string, number>();
   private sweptAt = -Infinity;
@@ -247,9 +278,12 @@ export class WebhookReceiver {
   /** Builds a receiver with its original callback URLs and initial routing. */
   constructor(config: WebhookReceiverConfig) {
     if (typeof config.enqueue !== "function") throw new Error("WebhookReceiver requires an enqueue callback");
-    this.window = num(config.window, DEFAULT_WINDOW);
-    this.maxBody = num(config.maxBodyBytes, DEFAULT_MAX_BODY);
-    this.retention = num(config.dedupRetentionSeconds, DEFAULT_DEDUP);
+    this.window = limit(config.window, DEFAULT_WINDOW, 1, DEFAULT_WINDOW, "window");
+    this.maxBody = limit(config.maxBodyBytes, DEFAULT_MAX_BODY, 0, DEFAULT_MAX_BODY, "maxBodyBytes");
+    this.retention = limit(
+      config.dedupRetentionSeconds, DEFAULT_DEDUP, DEFAULT_DEDUP, Number.MAX_SAFE_INTEGER, "dedupRetentionSeconds",
+    );
+    this.monotonicMs = config.monotonicMs ?? (() => performance.now());
     this.enforce = config.enforceServerIdentity === true;
     const serverKid = typeof config.mcpServerKid === "string" ? config.mcpServerKid : null;
     const serverPublicKey = typeof config.mcpServerPublicKey === "string" ? config.mcpServerPublicKey : null;
@@ -259,7 +293,7 @@ export class WebhookReceiver {
     this.keys = acceptedKeys(config.keys, serverKid, serverPublicKey);
     this.webhookKeyCheck = config.webhookKeyCheck === "require" ? "require" : "ignore";
     this.webhookKeyTool = config.webhookKeyToolResult ?? null;
-    this.webhookKeyCardEntries = config.webhookKeyCardEntries;
+    this.webhookKeyCardEntries = this.cardEntriesFor(this.keys, config.webhookKeyCardEntries);
     this.jack = config.jack ?? null;
     const jackWindow = this.jack?.window;
     if (jackWindow !== undefined && (!Number.isInteger(jackWindow) || jackWindow < 1 || jackWindow > 120)) {
@@ -369,22 +403,26 @@ export class WebhookReceiver {
     const { type, message } = parsed.envelope;
     if (this.terminated.has(subscriptionId)) return reject("subscription_terminated");
     if (deferred && type !== "verification") return reject("subscription_not_routed");
+    let acceptedAt = now;
     if (type !== "verification") {
+      const start = this.monotonicMs();
       const delivery = (async () => { await this.enqueue([message]); })();
       this.inFlight.set(webhookId, delivery);
       try {
         await delivery;
+        // R3.16: retention counts from the successful enqueue, rounded up to whole seconds.
+        acceptedAt = now + Math.ceil(Math.max(0, this.monotonicMs() - start) / 1000);
       } catch {
         return reject("enqueue_failed");
       } finally {
         if (this.inFlight.get(webhookId) === delivery) this.inFlight.delete(webhookId);
       }
     }
-    if (Math.abs(now - this.sweptAt) >= SWEEP_SECONDS) {
-      this.sweptAt = now;
-      for (const [id, at] of this.accepted) if (now - at > this.retention) this.accepted.delete(id);
+    if (Math.abs(acceptedAt - this.sweptAt) >= SWEEP_SECONDS) {
+      this.sweptAt = acceptedAt;
+      for (const [id, at] of this.accepted) if (acceptedAt - at > this.retention) this.accepted.delete(id);
     }
-    this.accepted.set(webhookId, now);
+    this.accepted.set(webhookId, acceptedAt);
     if (type === "verification") {
       if (deferred) {
         matched.subscriptionId = subscriptionId;
@@ -417,11 +455,22 @@ export class WebhookReceiver {
 
   /**
    * Replaces the accepted Server Card keys, so a key rotation reaches a running receiver (R7.4): a key that is no
-   * longer in the card stops verifying. `cardEntries` replaces the raw entries of the R7.6 cross-check.
+   * longer in the card stops verifying. `cardEntries` replaces the raw entries of the R7.6 cross-check. Both change
+   * together, or neither: it throws when the cross-check is required and they are not one snapshot.
    */
   setKeys(keys: readonly AcceptedWebhookKey[], cardEntries?: readonly unknown[]): void {
-    this.keys = acceptedKeys(keys, this.serverKid, this.serverPublicKey);
-    this.webhookKeyCardEntries = cardEntries;
+    const accepted = acceptedKeys(keys, this.serverKid, this.serverPublicKey);
+    const entries = this.cardEntriesFor(accepted, cardEntries);
+    this.keys = accepted;
+    this.webhookKeyCardEntries = entries;
+  }
+
+  private cardEntriesFor(
+    keys: readonly AcceptedWebhookKey[],
+    cardEntries: readonly unknown[] | undefined,
+  ): readonly unknown[] | undefined {
+    if (this.webhookKeyCheck !== "require" || cardEntries === undefined) return cardEntries;
+    return cardSnapshot(keys, cardEntries, this.serverKid, this.serverPublicKey);
   }
 
   /** Replaces the `jack.server.webhook_key` result of the R7.6 cross-check. */

@@ -22,11 +22,11 @@ function receiverWith(enqueue: EnqueueDelivered): WebhookReceiver {
   });
 }
 
-function signedRequest(message: Record<string, unknown>, webhookId = WEBHOOK_ID): ReceiverRequest {
+function signedRequest(message: Record<string, unknown>, webhookId = WEBHOOK_ID, now = NOW): ReceiverRequest {
   const body = utf8(JSON.stringify(message));
-  const timestamp = String(NOW);
+  const timestamp = String(now);
   return {
-    now: NOW,
+    now,
     headers: [
       ["webhook-id", webhookId],
       ["webhook-timestamp", timestamp],
@@ -312,17 +312,73 @@ test("a terminated subscription returns only when the application reinstates it"
 
 test("expired accepted ids are swept", async () => {
   const receiver = new WebhookReceiver({
-    window: 10_000,
-    dedupRetentionSeconds: 100,
+    monotonicMs: () => 0,
     secrets: [{ secret: SECRET, subscriptionId: SUBSCRIPTION_ID }],
     routed: [SUBSCRIPTION_ID],
     enqueue: async () => {},
   });
   const other = "msg_gap_1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1U";
   assert.equal((await receiver.handle(signedRequest(GAP))).recorded, true);
-  assert.equal((await receiver.handle({ ...signedRequest(GAP), now: NOW + 100 })).recorded, false);
-  assert.equal((await receiver.handle({ ...signedRequest(GAP, other), now: NOW + 101 })).recorded, true);
+  assert.equal((await receiver.handle(signedRequest(GAP, WEBHOOK_ID, NOW + 1200))).recorded, false);
+  assert.equal((await receiver.handle(signedRequest(GAP, other, NOW + 1201))).recorded, true);
   assert.deepEqual(receiver.snapshot().accepted, [other]);
+});
+
+test("retention starts when the enqueue succeeds, not when the delivery arrives", async () => {
+  let millis = 0;
+  const receiver = new WebhookReceiver({
+    monotonicMs: () => millis,
+    secrets: [{ secret: SECRET, subscriptionId: SUBSCRIPTION_ID }],
+    routed: [SUBSCRIPTION_ID],
+    // Rounds up to 100 s.
+    enqueue: async () => { millis += 99_001; },
+  });
+  assert.equal((await receiver.handle(signedRequest(GAP))).recorded, true);
+  assert.equal((await receiver.handle(signedRequest(GAP, WEBHOOK_ID, NOW + 1300))).recorded, false);
+  assert.equal((await receiver.handle(signedRequest(GAP, WEBHOOK_ID, NOW + 1301))).recorded, true);
+});
+
+test("the core refuses limits weaker than the profile", () => {
+  const build = (limits: Partial<WebhookReceiverConfig>) => () =>
+    new WebhookReceiver({ secrets: [], enqueue: async () => {}, ...limits });
+  for (const window of [1, 300]) assert.doesNotThrow(build({ window }));
+  for (const window of [0, 301, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(build({ window }), /window must be an integer/);
+  }
+  assert.doesNotThrow(build({ dedupRetentionSeconds: 1200 }));
+  for (const dedupRetentionSeconds of [1199, 1200.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(build({ dedupRetentionSeconds }), /dedupRetentionSeconds must be an integer/);
+  }
+  assert.doesNotThrow(build({ maxBodyBytes: 262144 }));
+  for (const maxBodyBytes of [-1, 262145, 1024.5, Number.NaN]) {
+    assert.throws(build({ maxBodyBytes }), /maxBodyBytes must be an integer/);
+  }
+});
+
+test("verification keys and card entries must be one Server Card snapshot", async () => {
+  const oldKey = webhookKey(1);
+  const newKey = webhookKey(2);
+  const jwk = ({ record }: typeof oldKey) => ({ kid: record.kid, kty: record.kty, crv: record.crv, x: record.x });
+  const config: WebhookReceiverConfig = {
+    secrets: [{ secret: SECRET, subscriptionId: SUBSCRIPTION_ID }],
+    routed: [SUBSCRIPTION_ID],
+    keys: [oldKey.record],
+    webhookKeyCardEntries: [jwk(oldKey)],
+    webhookKeyCheck: "require",
+    webhookKeyToolResult: { webhook_key: { signing_keys: { keys: [jwk(oldKey)] } } },
+    enqueue: async () => {},
+  };
+  const mismatch = /not one Server Card snapshot/;
+  assert.throws(() => new WebhookReceiver({ ...config, webhookKeyCardEntries: [jwk(newKey)] }), mismatch);
+  assert.throws(() => new WebhookReceiver({ ...config, webhookKeyCardEntries: [jwk(oldKey), jwk(newKey)] }), mismatch);
+  assert.throws(() => new WebhookReceiver({ ...config, keys: [oldKey.record, newKey.record] }), mismatch);
+  const receiver = new WebhookReceiver(config);
+  assert.throws(() => receiver.setKeys([newKey.record], [jwk(oldKey)]), mismatch);
+  // The refused call changed neither list: the old snapshot still passes the cross-check.
+  assert.equal((await receiver.handle(signedRequest(GAP))).status, 200);
+  receiver.setKeys([newKey.record], [jwk(newKey)]);
+  const next = "msg_gap_1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1U";
+  assert.equal((await receiver.handle(signedRequest(GAP, next))).code, "webhook_key_mismatch");
 });
 
 test("a challenge-bound secret verifies the next event, and key rotation reaches a running receiver", async () => {

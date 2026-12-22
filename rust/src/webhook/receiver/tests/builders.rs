@@ -92,9 +92,9 @@ fn jack_builder_setters_configure_audience_window_and_callbacks() {
 fn receiver_builder_setters_affect_delivery_behavior() {
     let fixture_secret = secret();
     let receiver = ReceiverBuilder::new()
-        .window(0)
+        .window(1)
         .max_body(1)
-        .dedup_retention(0)
+        .dedup_retention(1200)
         .enforce_server_identity(true)
         .mcp_server_kid(Some("server-key".into()))
         .mcp_server_public_key(Some("invalid-public-key".into()))
@@ -169,7 +169,7 @@ fn receiver_builder_jack_config_makes_jack_auth_required() {
 #[test]
 fn receiver_builder_window_and_dedup_setters_affect_delivery_behavior() {
     let window_receiver = ReceiverBuilder::new()
-        .window(0)
+        .window(1)
         .secrets(vec![ReceiverSecret {
             secret: secret(),
             subscription_id: Some(SUBSCRIPTION_ID.into()),
@@ -216,6 +216,28 @@ fn receiver_config_debug_hides_the_tool_result_and_the_secret() {
     assert!(text.contains("ToolResult"), "{text}");
     assert!(!text.contains("private-marker"), "{text}");
     assert!(text.contains("<redacted>"), "{text}");
+}
+
+/// The window is at most 300 s and the retention at least 1200 s
+/// (spec 06 R3.9, R3.16).
+#[test]
+fn limits_weaker_than_the_profile_are_refused() {
+    for (window, valid) in [
+        (-1, false),
+        (0, false),
+        (1, true),
+        (300, true),
+        (301, false),
+    ] {
+        let built = ReceiverBuilder::new().window(window).try_build();
+        assert_eq!(built.is_ok(), valid, "window {window}");
+    }
+    for (retention, valid) in [(-1, false), (1199, false), (1200, true), (i64::MAX, true)] {
+        let built = ReceiverBuilder::new()
+            .dedup_retention(retention)
+            .try_build();
+        assert_eq!(built.is_ok(), valid, "retention {retention}");
+    }
 }
 
 /// The Jack window is never more than 120 s (spec 06 R4.4).
