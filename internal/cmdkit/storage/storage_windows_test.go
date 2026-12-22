@@ -32,7 +32,7 @@ func TestWindowsPathGrammar(t *testing.T) {
 	}
 }
 
-func TestWindowsPrivateFilesAreNewAndNotReparsePoints(t *testing.T) {
+func TestWindowsPrivateFilesAreNewAndNotLinks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "secret")
 	if err := storage.Exclusive(path, []byte("secret")); err != nil {
@@ -56,7 +56,7 @@ func TestWindowsPrivateFilesAreNewAndNotReparsePoints(t *testing.T) {
 		t.Skip("symbolic links are not permitted for this account")
 	}
 	if _, err := storage.ReadPrivate(link, 6); err == nil {
-		t.Fatal("reparse point accepted")
+		t.Fatal("symbolic link accepted")
 	}
 }
 

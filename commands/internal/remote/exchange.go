@@ -46,6 +46,8 @@ func call(ctx context.Context, conn *transport.Connection, tool string, argument
 		return nil, command.ErrConfig
 	}
 	request.Header.Set("Jack-Auth", header)
+	// An empty value keeps net/http from adding its own.
+	request.Header.Set("User-Agent", "")
 
 	// A failed exchange is a cancellation only when the host cancelled.
 	failed := func() error {
@@ -64,6 +66,10 @@ func call(ctx context.Context, conn *transport.Connection, tool string, argument
 	// An unsigned 401 is all a server says to an enrollment without an invite.
 	if tool == server.ToolEnroll && response.StatusCode == http.StatusUnauthorized {
 		return nil, command.ErrEnrollRejected
+	}
+	switch response.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return nil, command.ErrRemote
 	}
 	answer, err := io.ReadAll(io.LimitReader(response.Body, wire.MaxBody+1))
 	defer clear(answer)
@@ -94,9 +100,29 @@ func acceptedHeaders(h http.Header, version string) bool {
 	return len(versions) == 0 || (len(versions) == 1 && versions[0] == version)
 }
 
+// maxNesting counts objects and arrays, the outer object included.
+const maxNesting = 64
+
+func nesting(value any) int {
+	deepest := 0
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			deepest = max(deepest, nesting(item))
+		}
+	case []any:
+		for _, item := range v {
+			deepest = max(deepest, nesting(item))
+		}
+	default:
+		return 0
+	}
+	return deepest + 1
+}
+
 func structuredContent(answer []byte) (any, error) {
 	value, err := strictjson.Scan(answer)
-	if err != nil {
+	if err != nil || nesting(value) > maxNesting {
 		return nil, command.ErrRemote
 	}
 	message, _ := value.(map[string]any)

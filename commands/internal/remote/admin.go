@@ -148,7 +148,7 @@ func InviteCreate(ctx context.Context, configPath, invitePath string, adminInvit
 	}
 	f := strictjson.Object(structured)
 	id, code, expires := f.String("invite_id"), f.String("code"), f.Int("expires_at")
-	if !f.OK() {
+	if !f.OK() || expires <= 0 {
 		return nil, command.ErrRemote
 	}
 	key, err := jack.InviteKey(code)

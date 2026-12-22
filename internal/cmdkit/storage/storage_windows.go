@@ -50,9 +50,12 @@ func Owned(os.FileInfo) bool { return false }
 // Permissions are the operator's responsibility on Windows.
 func checkDirectories(string) error { return nil }
 
+// A junction is a directory that os does not report as one, hence the
+// attribute. Other reparse points are not checked.
 func readable(info os.FileInfo) bool {
 	data, ok := info.Sys().(*syscall.Win32FileAttributeData)
-	return ok && info.Mode().IsRegular() && data.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT == 0
+	return ok && data.FileAttributes&syscall.FILE_ATTRIBUTE_DIRECTORY == 0 &&
+		info.Mode()&(os.ModeDir|os.ModeSymlink|os.ModeDevice|os.ModeNamedPipe|os.ModeSocket) == 0
 }
 
 func private(*os.File) error { return nil }

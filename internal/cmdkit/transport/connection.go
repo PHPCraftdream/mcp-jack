@@ -179,6 +179,8 @@ func (o OneShot) RoundTrip(r *http.Request) (*http.Response, error) {
 	clone := r.Clone(r.Context())
 	clone.GetBody = nil
 	clone.Close = true
+	// Without the header net/http writes "Connection: close" twice.
+	clone.Header.Set("Connection", "close")
 	clone.Header.Del("Idempotency-Key")
 	clone.Header.Del("X-Idempotency-Key")
 	return o.base.RoundTrip(clone)
