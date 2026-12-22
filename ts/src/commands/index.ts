@@ -3,15 +3,10 @@
  * host program. It never exits the process, reads stdin or the environment, or rejects.
  */
 import { COMMANDS, commandsFor, parseArguments } from "./grammar.js";
-import type { CommandGroup, Invocation } from "./grammar.js";
+import type { CommandGroup } from "./grammar.js";
 import { CommandError, diagnostic, helpText } from "./messages.js";
 import { compactJson } from "./output.js";
-import type { Json } from "./output.js";
-import { bootstrap, keygen } from "./local/keys.js";
-import { nonceInitialize, nonceInspect, nonceReconcile } from "./local/nonce.js";
-import { serverKeyAnnounce, serverKeyInitialize, serverKeyStatus } from "./local/server-key.js";
-import { inviteCreate, inviteList, inviteRevoke, userCreate, userGet, userList, userRevoke, userSetAdmin } from "./remote/admin.js";
-import { enroll, keyRotate, whoami } from "./remote/identity.js";
+import { HANDLERS } from "./handlers.js";
 
 export type { CommandGroup } from "./grammar.js";
 
@@ -39,31 +34,6 @@ export function commandNamesFor(groups?: readonly CommandGroup[]): readonly stri
 
 const LABEL = /^[!-~]([ -~]{0,62}[!-~])?$/;
 
-type Handler = (call: Invocation) => Json | void | Promise<Json | void>;
-
-const HANDLERS: ReadonlyMap<string, Handler> = new Map<string, Handler>([
-  ["keygen", keygen],
-  ["bootstrap", bootstrap],
-  ["enroll", enroll],
-  ["whoami", whoami],
-  ["key-rotate", keyRotate],
-  ["user-list", userList],
-  ["user-get", userGet],
-  ["user-create", userCreate],
-  ["user-set-admin", userSetAdmin],
-  ["user-revoke", userRevoke],
-  ["invite-create", inviteCreate],
-  ["invite-list", inviteList],
-  ["invite-list-used", inviteList],
-  ["invite-revoke", inviteRevoke],
-  ["nonce-init-unused", nonceInitialize],
-  ["nonce-inspect", nonceInspect],
-  ["nonce-reconcile-terminal", nonceReconcile],
-  ["server-key-init-unused", serverKeyInitialize],
-  ["server-key-status", serverKeyStatus],
-  ["server-key-announce", serverKeyAnnounce],
-]);
-
 /** Runs one command; `args` follow the host's program name and prefix. Resolves to the exit status 0 or 1. */
 export async function runCommand(args: readonly string[], options: CommandOptions): Promise<number> {
   let program = "jack";
@@ -78,7 +48,7 @@ export async function runCommand(args: readonly string[], options: CommandOption
       return 0;
     }
     const call = parseArguments(args, commands);
-    const result = await (HANDLERS.get(call.command) as Handler)(call);
+    const result = await HANDLERS[call.command](call);
     if (result !== undefined) options.stdout.write(compactJson(result) + "\n");
     return 0;
   } catch (error) {

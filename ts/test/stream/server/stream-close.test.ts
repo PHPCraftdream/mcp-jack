@@ -162,7 +162,7 @@ test("stream server: the maximum duration closes with the final response and the
   assert.equal(lastFrame?.kind, "jack-end", "the last parsed frame is the end frame (2.16)");
   assert.equal(frames.filter((frame) => frame.kind === "jack-end").length, 1, "6.3: no frame follows the end frame");
 
-  const result = verifyBody(bytes, signed.requestSig, { jackAuth, requestId: 1 });
+  const result = verifyBody(bytes, signed.requestSig, { jackAuth, requestIdText: "1" });
   assert.deepEqual(result.messages, [NOTIFICATION, COMPLETION], "the duration close writes the final response last");
   assert.deepEqual(result.terminal, { state: "ok" }, "3.4: the duration close is a complete Jack stream");
 });

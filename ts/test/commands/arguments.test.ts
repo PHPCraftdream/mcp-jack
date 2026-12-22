@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { COMMANDS, parseArguments } from "../../src/commands/grammar.js";
 import { commandNames, commandNamesFor, runCommand } from "../../src/commands/index.js";
+import { HANDLERS } from "../../src/commands/handlers.js";
 import type { CommandGroup } from "../../src/commands/index.js";
 import { HELP, MESSAGES } from "../../src/commands/messages.js";
 import { fixture } from "../support/fixtures/index.js";
@@ -35,6 +36,11 @@ test("command list and option grammar equal the contract", () => {
     contract.commands.map(({ name, role, options }) => ({ name, roles: role,
       options: options.map((o) => ({ name: o.name, kind: o.kind, required: o.required,
         ...(o.min === undefined ? {} : { min: o.min, max: o.max }) })) })));
+});
+
+test("every command of the contract has a handler and no handler is left over", () => {
+  assert.deepEqual(Object.keys(HANDLERS).sort(), contract.commands.map((command) => command.name).sort());
+  for (const handler of Object.values(HANDLERS)) assert.equal(typeof handler, "function");
 });
 
 test("help and messages equal the contract", async () => {

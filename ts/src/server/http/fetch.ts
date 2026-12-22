@@ -726,6 +726,12 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
       // token, the legacy era, a body that is not a request, or any status but
       // 200.
       if (streamPath !== undefined && resp.status === 200) {
+        // 3.7: the client left while the handler ran: cancel the late body, take
+        // no slot and no key. Nobody reads the answer, so it is empty and unsigned.
+        if (streamPath.abort.signal.aborted) {
+          void resp.body?.cancel().catch((): void => {});
+          return new Response(null, { status: 503 });
+        }
         const rpcId = streamPath.rpcId;
         // 3.1/5.1: one key signs the open header and every frame, and the open
         // timestamp is that key's. The static profile uses the static key and

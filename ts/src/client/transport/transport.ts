@@ -1,4 +1,5 @@
 /** Signing, response-verifying fetch wrapper (spec 01 sections 4 and 5; port of Go client/transport.go). */
+import { rememberVerifiedBody } from "./verified-body.js";
 import { parseRequestAuth } from "../../core/auth-header.js";
 import { Code, JackError } from "../../core/errors.js";
 import { STREAM_ACCEPT_HEADER, STREAM_SCHEME } from "../../stream/codes.js";
@@ -506,7 +507,9 @@ export function createSigningFetch(config: SigningFetchConfig, fetchImpl: typeof
       // Hand the caller the verified bytes as a fresh Response. A null body is
       // required for statuses 204/205/304 (any body, even zero-length, throws
       // there), and carries no meaning for empty bodies otherwise.
-      return new Response(respBody.length > 0 ? respBody : null, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+      const verifiedResponse = new Response(respBody.length > 0 ? respBody : null, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+      rememberVerifiedBody(verifiedResponse, respBody);
+      return verifiedResponse;
     } finally {
       // The link lives as long as the returned stream, else it ends with this call.
       if (!keepLink) {
