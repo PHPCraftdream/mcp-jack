@@ -185,6 +185,8 @@ func TestAnswerChecksInOrder(t *testing.T) {
 		{"repeated-version", answer{body: good, header: header("MCP-Protocol-Version", "2025-11-25", "2025-11-25")}, protocolLine},
 		{"not-json", answer{body: "{"}, remoteLine},
 		{"trailing", answer{body: good + "{}"}, remoteLine},
+		{"negative-zero", answer{body: success(`{"kid":"k","name":"n","admin":true,"not_before":-0,"not_after":null}`)}, remoteLine},
+		{"extra-method", answer{body: strings.Replace(good, `"id":1`, `"id":1,"method":"x"`, 1)}, ""},
 		{"duplicate", answer{body: success(`{"kid":"k","name":"n","admin":true,"not_before":null,"not_after":7,"deep":{"a":1,"a":2}}`)}, remoteLine},
 		{"surrogate", answer{body: success(`{"kid":"\ud800","name":"n","admin":true,"not_before":null,"not_after":null}`)}, remoteLine},
 		{"no-jsonrpc", answer{body: strings.Replace(good, `"jsonrpc":"2.0",`, "", 1)}, remoteLine},

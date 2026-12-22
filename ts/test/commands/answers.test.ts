@@ -92,19 +92,21 @@ test("the body must be an exact JSON-RPC result", async (context) => {
   const good = rpc(ME);
   const bad = ["", "[]", "not json", `\ufeff${good}`, `${good}{}`, good.replace('"id":1', '"id":"1"'), good.replace('"id":1', '"id":1.0'),
     good.replace('"id":1', '"id":2'), good.replace('"2.0"', '"1.0"'), good.replace('"id":1', '"id":1,"id":1'),
-    good.replace('"id":1', '"id":1,"error":null'), good.replace('"id":1', '"id":1,"method":"x"'),
+    good.replace('"id":1', '"id":1,"error":null'),
     good.replace('"result":{', '"result":{"isError":true,'), good.replace('"result":{', '"result":{"isError":null,'),
     good.replace('"result":{', '"result":{"x":{"a":1,"a":2},'), good.replace('"name":"n"', '"name":"\\ud800"'),
     rpc("null"), rpc("[]"), rpc(ME.replace('"kid":"k",', "")), rpc(ME.replace('"admin":true', '"admin":"true"')),
     rpc(ME.replace('"not_before":null,', "")), rpc(ME.replace('"not_after":5', '"not_after":5.0')),
-    rpc(ME.replace('"not_after":5', '"not_after":9223372036854775808')),
+    rpc(ME.replace('"not_after":5', '"not_after":9223372036854775808')), rpc(ME.replace('"not_after":5', '"not_after":-0')),
     Buffer.concat([Buffer.from(good.slice(0, -1)), Buffer.from(',"x":"'), Buffer.from([0xff]), Buffer.from('"}')])];
   for (const body of bad) await expect({ body }, REMOTE);
   // Unknown members are ignored; integers stay exact; only the required escapes are written.
-  const rich = rpc('{"extra":[1],"not_after":9223372036854775807,"not_before":-0,"admin":false,"name":"\\u003c\\u2028\\"\\\\\\n\\u001F","kid":"k"}')
+  const rich = rpc('{"extra":[1],"not_after":9223372036854775807,"not_before":0,"admin":false,"name":"\\u003c\\u2028\\"\\\\\\n\\u001F","kid":"k"}')
     .replace('"result":{', '"x":1,"result":{"isError":false,');
   assert.equal(await expect({ body: rich }, null),
     '{"kid":"k","name":"<\u2028\\"\\\\\\n\\u001f","admin":false,"not_before":0,"not_after":9223372036854775807}\n');
+  // An unknown member of the envelope is ignored, `method` included.
+  await expect({ body: good.replace('"id":1', '"id":1,"method":"x"') }, null);
   const padded = (size: number): string => good + " ".repeat(size - good.length);
   await expect({ body: padded(1 << 20) }, null);
   await expect({ body: padded((1 << 20) + 1) }, REMOTE);

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
@@ -32,7 +33,7 @@ func Receipt(r server.NonceReceipt) map[string]any {
 func RecoveryFixture(t *testing.T) (string, string, string, durable.Options, durable.RecoverySnapshot) {
 	t.Helper()
 	directory := PrivateDir(t)
-	path := directory + "/nonces.db"
+	path := filepath.Join(directory, "nonces.db")
 	options := durable.Options{DeploymentID: "public-terminal-cli", Window: 30, Now: func() int64 { return 100 }}
 	config := NonceConfig(t, directory, path, options.DeploymentID, options.Window)
 	if err := durable.InitializeUnused(path, options); err != nil {

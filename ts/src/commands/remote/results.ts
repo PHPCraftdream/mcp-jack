@@ -22,7 +22,7 @@ export function flag(members: Members, name: string): boolean {
 /** A signed 64-bit integer, kept exact. */
 export function integer(members: Members, name: string): bigint {
   const node = members.get(name);
-  if (node === undefined || node.text.length > 20 || !/^-?(0|[1-9][0-9]*)$/.test(node.text)) return refuseAnswer();
+  if (node === undefined || node.text.length > 20 || !/^(0|-?[1-9][0-9]*)$/.test(node.text)) return refuseAnswer();
   const value = BigInt(node.text);
   return value === BigInt.asIntN(64, value) ? value : refuseAnswer();
 }

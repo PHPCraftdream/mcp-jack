@@ -105,6 +105,11 @@ fn rejected_answers() {
             REMOTE,
         ),
         (
+            "negative zero",
+            member("\"not_after\":5", "\"not_after\":-0"),
+            REMOTE,
+        ),
+        (
             "surrogate",
             member("\"name\":\"n\"", "\"name\":\"\\ud800\""),
             REMOTE,

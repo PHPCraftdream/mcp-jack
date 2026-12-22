@@ -56,11 +56,12 @@ func (f *Fields) Array(name string) []any {
 	return value
 }
 
-// Int accepts an integer literal: no fraction and no exponent.
+// Int accepts an integer literal: no fraction, no exponent and no -0, which
+// other JSON libraries read as a floating-point number.
 func (f *Fields) Int(name string) int64 {
 	number, ok := f.Value(name).(json.Number)
 	value, err := strconv.ParseInt(string(number), 10, 64)
-	f.failed = f.failed || !ok || err != nil || strings.ContainsAny(string(number), ".eE")
+	f.failed = f.failed || !ok || err != nil || string(number) == "-0" || strings.ContainsAny(string(number), ".eE")
 	return value
 }
 
