@@ -1,6 +1,8 @@
 //! Blocking HTTP/HTTPS transport using Hyper HTTP/1, Tokio, Hickory DNS and rustls.
 //! System DNS configuration, hosts, and trust roots are snapshotted at build
-//! time. Each round trip creates a private runtime on an owned worker thread;
+//! time, and with them the one TLS configuration every exchange shares; it
+//! keeps no session cache, so each connection does a full handshake.
+//! Each round trip creates a private runtime on an owned worker thread;
 //! the worker joins its resolver and HTTP-driver tasks before returning.
 
 use crate::client::{
@@ -32,7 +34,7 @@ const MAX_OWNED_TASKS: usize = 64;
 /// Blocking HTTP/HTTPS transport. No redirects, proxy, insecure TLS, or retries.
 pub struct HttpTransport {
     timeout: Duration,
-    roots: Arc<RootCertStore>,
+    tls: Arc<ClientConfig>,
     dns: DnsSnapshot,
     refuse_event_stream: bool,
 }
@@ -115,7 +117,7 @@ impl HttpTransportBuilder {
         Ok(HttpTransport {
             refuse_event_stream: self.refuse_event_stream,
             timeout: self.timeout,
-            roots: Arc::new(roots),
+            tls: tls_config(roots)?,
             dns: DnsSnapshot {
                 config,
                 options,
@@ -123,6 +125,19 @@ impl HttpTransportBuilder {
             },
         })
     }
+}
+/// The TLS configuration of one trust snapshot.
+fn tls_config(roots: RootCertStore) -> Result<Arc<ClientConfig>, ClientError> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+        .map_err(|e| ClientError::Client(format!("jack client: http transport: TLS config: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    // A shared config must not start resuming sessions across exchanges.
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(Arc::new(config))
 }
 impl HttpTransport {
     /// Creates a transport with the 15-second default deadline.
@@ -368,7 +383,7 @@ impl Transport for HttpTransport {
                 })?,
             );
         }
-        let roots = self.roots.clone();
+        let tls = self.tls.clone();
         let dns = self.dns.clone();
         let refuse_event_stream = self.refuse_event_stream;
         let worker = std::thread::Builder::new()
@@ -386,7 +401,7 @@ impl Transport for HttpTransport {
                     request,
                     absolute,
                     deadline,
-                    roots,
+                    tls,
                     dns,
                     refuse_event_stream,
                 ))
@@ -455,7 +470,7 @@ async fn run(
     request: http::Request<Full<Bytes>>,
     destination: http::Uri,
     deadline: Instant,
-    roots: Arc<RootCertStore>,
+    tls: Arc<ClientConfig>,
     dns: DnsSnapshot,
     refuse_event_stream: bool,
 ) -> Result<HttpResponse, TransportError> {
@@ -479,7 +494,7 @@ async fn run(
         perform(
             request,
             destination,
-            roots,
+            tls,
             resolver,
             operation_owner,
             refuse_event_stream,
@@ -492,7 +507,7 @@ async fn run(
 async fn perform(
     request: http::Request<Full<Bytes>>,
     destination: http::Uri,
-    roots: Arc<RootCertStore>,
+    tls: Arc<ClientConfig>,
     resolver: hickory_resolver::Resolver<OwnedRuntime>,
     owner: Arc<Mutex<TaskState>>,
     refuse_event_stream: bool,
@@ -550,20 +565,11 @@ async fn perform(
         ))
     })?;
     let io: Box<dyn Io> = if destination.scheme_str() == Some("https") {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut config = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-            .map_err(|e| {
-                TransportError::Transport(format!("jack client: http transport: TLS config: {e}"))
-            })?
-            .with_root_certificates((*roots).clone())
-            .with_no_client_auth();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
         let name = ServerName::try_from(host.to_owned()).map_err(|e| {
             TransportError::Transport(format!("jack client: http transport: TLS server name: {e}"))
         })?;
         Box::new(
-            tokio_rustls::TlsConnector::from(Arc::new(config))
+            tokio_rustls::TlsConnector::from(tls)
                 .connect(name, stream)
                 .await
                 .map_err(|e| {

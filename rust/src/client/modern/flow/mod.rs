@@ -17,8 +17,12 @@
 //!
 //! Every request is built by [`send_rpc`], signed and verified by
 //! `SigningTransport::round_trip_as`, and every era decision reads a verified
-//! response only. The one `-32022` version retry, the single-flight handshake
-//! and the legacy `404` recovery live here too.
+//! response only. The `-32022` fallback, the single-flight handshake and the
+//! legacy `404` recovery live here too.
+//!
+//! The one modern version this client implements is [`MODERN_MIN`], so the only
+//! version a `-32022` reply can offer instead is a legacy one: an `Auto` client
+//! takes it through the `initialize` handshake, never as a modern request.
 
 use std::sync::atomic::Ordering;
 use std::sync::MutexGuard;
@@ -38,9 +42,8 @@ use crate::modern::{Era, IMPLEMENTATION_NAME, IMPLEMENTATION_VERSION, MODERN_MIN
 pub(crate) const LEGACY_VERSION: &str = "2025-11-25";
 
 /// Every legacy protocol version this client implements. `initialize` may
-/// negotiate only one of them, and a `-32022` `supported` list may name only
-/// one of them as the retry candidate (the retry additionally skips the
-/// version just attempted).
+/// negotiate only one of them, and only one of them in a `-32022` `supported`
+/// list leads to the handshake.
 const IMPLEMENTED_VERSIONS: [&str; 1] = [LEGACY_VERSION];
 
 /// The JSON-RPC code of a version mismatch (spec 04 section 5.2).
@@ -51,19 +54,13 @@ const HEADER_MISMATCH: i64 = -32020;
 
 /// The era flow state of one client (spec 04 `C9`).
 ///
-/// Held behind a [`std::sync::Mutex`]: the resolved era, the version modern
-/// requests carry, the one `-32022` retry budget and the legacy negotiated
-/// version plus session.
+/// Held behind a [`std::sync::Mutex`]: the resolved era and the legacy
+/// negotiated version plus session. Only verified answers are stored.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct FlowState {
     /// The era a verified response proved; `None` means unresolved, so the
     /// next call of an `Auto` client probes.
     pub(crate) era: Option<Era>,
-    /// The protocol version modern requests carry: [`MODERN_MIN`], or the
-    /// version a `-32022` retry adopted.
-    pub(crate) modern_version: Option<String>,
-    /// Whether the one `-32022` retry budget has been spent.
-    pub(crate) retried: bool,
     /// The legacy version negotiated by `initialize`.
     pub(crate) version: Option<String>,
     /// The `Mcp-Session-Id` response header of a successful `initialize`.
@@ -71,8 +68,8 @@ pub(crate) struct FlowState {
 }
 
 impl FlowState {
-    /// Forgets the resolved era, both versions and the session, so the next
-    /// call of an `Auto` client probes again.
+    /// Forgets the resolved era, the negotiated version and the session, so
+    /// the next call of an `Auto` client probes again.
     fn clear(&mut self) {
         *self = FlowState::default();
     }
@@ -115,9 +112,15 @@ pub(crate) fn tool_call(
             client, signer, pinned_ts, tool, args_json,
         )?),
         ClientEra::Auto => match resolve_auto_era(client, signer, pinned_ts)? {
-            Era::Modern => map_tool_reply(modern_tool_call(
-                client, signer, pinned_ts, tool, args_json,
-            )?),
+            Era::Modern => {
+                let mut resp = modern_tool_call(client, signer, pinned_ts, tool, args_json)?;
+                if offers_legacy(&resp) {
+                    // A verified version refusal: the call did not run.
+                    renegotiate_legacy(client, signer, pinned_ts)?;
+                    resp = legacy_tool_call(client, signer, pinned_ts, tool, args_json)?;
+                }
+                map_tool_reply(resp)
+            }
             Era::Legacy => map_tool_reply(legacy_tool_call(
                 client, signer, pinned_ts, tool, args_json,
             )?),
@@ -172,44 +175,49 @@ fn probe(
     if let Some(era) = cached_era(client) {
         return Ok(era);
     }
-    let mut version = current_modern_version(client);
-    loop {
-        let resp = send_modern(
-            client,
-            signer,
-            pinned_ts,
-            "server/discover",
-            &json!({}),
-            &version,
-        )?;
-        let detection = detect(&resp);
-        match detection.action {
-            EraAction::StayModern => {
-                cache_modern(client, &version);
-                return Ok(Era::Modern);
+    let resp = send_modern(client, signer, pinned_ts, "server/discover", &json!({}))?;
+    let detection = detect(&resp);
+    match detection.action {
+        EraAction::StayModern => {
+            cache_modern(client);
+            return Ok(Era::Modern);
+        }
+        EraAction::FallbackInitialize => {}
+        EraAction::RetryWithSupported | EraAction::Abort => {
+            if detection.action == EraAction::Abort
+                && detection.reason != Some(EraReason::UnsupportedVersionNoOverlap)
+            {
+                return Err(no_signal_error(detection.reason));
             }
-            EraAction::FallbackInitialize => {
-                let negotiated = handshake(client, signer, pinned_ts)?;
-                store_legacy(client, negotiated);
-                return Ok(Era::Legacy);
-            }
-            EraAction::RetryWithSupported | EraAction::Abort => {
-                if detection.action == EraAction::Abort
-                    && detection.reason != Some(EraReason::UnsupportedVersionNoOverlap)
-                {
-                    return Err(no_signal_error(detection.reason));
-                }
-                match adopt_retry(client, &resp, &version)? {
-                    Some(next) => version = next,
-                    None => return Err(no_overlap_error()),
-                }
+            if !offers_legacy(&resp) {
+                return Err(no_overlap_error());
             }
         }
     }
+    let negotiated = handshake(client, signer, pinned_ts)?;
+    store_legacy(client, negotiated);
+    Ok(Era::Legacy)
+}
+
+/// Replaces a modern decision a verified `-32022` disproved with the legacy
+/// handshake. A failed handshake leaves nothing cached.
+fn renegotiate_legacy(
+    client: &Client,
+    signer: Option<&dyn Signer>,
+    pinned_ts: Option<i64>,
+) -> Result<(), ClientError> {
+    let _guard = lock_era(client);
+    if cached_era(client) == Some(Era::Legacy) {
+        return Ok(());
+    }
+    clear(client);
+    let negotiated = handshake(client, signer, pinned_ts)?;
+    store_legacy(client, negotiated);
+    Ok(())
 }
 
 /// One `tools/call` in the modern era, with the projected `Mcp-Param-*`
-/// headers of `C6`, the `C10` header resync and the one `-32022` retry.
+/// headers of `C6` and the `C10` header resync.
 fn modern_tool_call(
     client: &Client,
     signer: Option<&dyn Signer>,
@@ -223,54 +231,15 @@ fn modern_tool_call(
     // `C10` needs a catalog to re-project: with an empty one nothing was
     // projected and the request stays exactly what it was before.
     let resync = has_tool_catalog(client);
-    let mut version = current_modern_version(client);
-    let resp = send_modern_with(
-        client,
-        signer,
-        pinned_ts,
-        "tools/call",
-        &params,
-        &version,
-        &projected,
-    )?;
+    let resp = send_modern_with(client, signer, pinned_ts, "tools/call", &params, &projected)?;
     if resync && is_header_mismatch(&resp) {
         // `C10`: the server's `inputSchema` may have changed. Refresh the tool
-        // catalog once, project again and resend once. This budget is per call
-        // and separate from the `-32022` version retry below.
+        // catalog once, project again and resend once per call.
         let headers = refresh_projection(client, tool, &arguments)?;
-        let retried = send_modern_with(
-            client,
-            signer,
-            pinned_ts,
-            "tools/call",
-            &params,
-            &version,
-            &headers,
-        )?;
+        let retried = send_modern_with(client, signer, pinned_ts, "tools/call", &params, &headers)?;
         check_era(client, &retried, Era::Modern);
         return Ok(retried);
     }
-    let resp = match adopt_retry(client, &resp, &version)? {
-        Some(next) => {
-            version = next;
-            let retried = send_modern_with(
-                client,
-                signer,
-                pinned_ts,
-                "tools/call",
-                &params,
-                &version,
-                &projected,
-            )?;
-            // A second retry verdict aborts (`adopt_retry` spends the budget
-            // once); anything else is the reply.
-            match adopt_retry(client, &retried, &version) {
-                Ok(_) => retried,
-                Err(e) => return Err(e),
-            }
-        }
-        None => resp,
-    };
     check_era(client, &resp, Era::Modern);
     Ok(resp)
 }
@@ -354,7 +323,6 @@ fn recover_session(
                 flow.era = Some(Era::Legacy);
                 flow.version = Some(negotiated.version);
                 flow.session = negotiated.session;
-                flow.modern_version = None;
             }
             Ok(())
         }
@@ -557,24 +525,21 @@ fn send_modern(
     pinned_ts: Option<i64>,
     method: &str,
     params: &Value,
-    version: &str,
 ) -> Result<HttpResponse, ClientError> {
-    send_modern_with(client, signer, pinned_ts, method, params, version, &[])
+    send_modern_with(client, signer, pinned_ts, method, params, &[])
 }
 
 /// Sends one modern request: the `C2` mirror headers, then `extra_headers` —
 /// the projected `Mcp-Param-*` headers of `C6` — after them.
-#[allow(clippy::too_many_arguments)]
 fn send_modern_with(
     client: &Client,
     signer: Option<&dyn Signer>,
     pinned_ts: Option<i64>,
     method: &str,
     params: &Value,
-    version: &str,
     extra_headers: &[(String, String)],
 ) -> Result<HttpResponse, ClientError> {
-    let (params_text, mut headers) = build_modern_parts(method, params, version)?;
+    let (params_text, mut headers) = build_modern_parts(method, params, MODERN_MIN)?;
     headers.extend(extra_headers.iter().cloned());
     let id = next_id(client);
     send_rpc(
@@ -607,7 +572,7 @@ fn call_params(tool: &str, arguments: &Value) -> Value {
 /// projected `Mcp-Param-*` headers of `C6` — sent, signed and verified through
 /// the client's own transport, and its verified body parsed.
 struct TransportExchange<'a> {
-    /// The client whose transport, signer, version and id counter are used.
+    /// The client whose transport, signer and id counter are used.
     client: &'a Client,
 }
 
@@ -619,8 +584,7 @@ impl ModernExchange for TransportExchange<'_> {
         extra_headers: &[(String, String)],
     ) -> Result<ExchangeResponse, ClientError> {
         let client = self.client;
-        let version = current_modern_version(client);
-        let (params_text, mut headers) = build_modern_parts(method, params, &version)?;
+        let (params_text, mut headers) = build_modern_parts(method, params, MODERN_MIN)?;
         headers.extend(extra_headers.iter().cloned());
         let resp = send_rpc(
             client,
@@ -757,29 +721,15 @@ fn detect(resp: &HttpResponse) -> EraDetection {
     )
 }
 
-/// Applies the one `-32022` retry budget to a verified reply. `Ok(Some(v))`
-/// adopted `v` (the caller resends with it), `Ok(None)` means the reply is not
-/// a `-32022` with a usable supported list, and `Err` means the budget is
-/// spent (the version is never adopted).
-fn adopt_retry(
-    client: &Client,
-    resp: &HttpResponse,
-    attempted: &str,
-) -> Result<Option<String>, ClientError> {
-    let Some(supported) = supported_versions(resp) else {
-        return Ok(None);
-    };
-    let mut flow = lock_flow(client);
-    if flow.retried {
-        return Err(budget_spent_error());
-    }
-    let Some(next) = first_implemented(&supported, attempted) else {
-        return Ok(None);
-    };
-    // Budget checked and spent BEFORE the version is adopted.
-    flow.retried = true;
-    flow.modern_version = Some(next.clone());
-    Ok(Some(next))
+/// Whether a verified reply is a `400` `-32022` whose `supported` list names a
+/// legacy version this client implements.
+fn offers_legacy(resp: &HttpResponse) -> bool {
+    resp.status == 400
+        && supported_versions(resp).is_some_and(|versions| {
+            versions
+                .iter()
+                .any(|version| IMPLEMENTED_VERSIONS.contains(&version.as_str()))
+        })
 }
 
 /// The `error.data.supported` list of a verified `-32022` reply: usable only
@@ -802,17 +752,6 @@ fn supported_versions(resp: &HttpResponse) -> Option<Vec<String>> {
     )
 }
 
-/// The first version of a `supported` list that this client implements and
-/// that differs from the version just attempted, in the server's order.
-fn first_implemented(supported: &[String], attempted: &str) -> Option<String> {
-    supported
-        .iter()
-        .find(|version| {
-            version.as_str() != attempted && IMPLEMENTED_VERSIONS.contains(&version.as_str())
-        })
-        .cloned()
-}
-
 /// Clears the cached era when a reply of `expected` era proves the other one
 /// (spec 04 `C9`: the cached assumption failed, so the next call probes).
 fn check_era(client: &Client, resp: &HttpResponse, expected: Era) {
@@ -826,11 +765,9 @@ fn check_era(client: &Client, resp: &HttpResponse, expected: Era) {
     }
 }
 
-/// Caches the modern decision with the version that proved it.
-fn cache_modern(client: &Client, version: &str) {
-    let mut flow = lock_flow(client);
-    flow.era = Some(Era::Modern);
-    flow.modern_version = Some(version.to_owned());
+/// Caches the modern decision.
+fn cache_modern(client: &Client) {
+    lock_flow(client).era = Some(Era::Modern);
 }
 
 /// Caches the legacy decision, its negotiated version and session atomically.
@@ -839,7 +776,6 @@ fn store_legacy(client: &Client, negotiated: Negotiated) {
     flow.era = Some(Era::Legacy);
     flow.version = Some(negotiated.version);
     flow.session = negotiated.session;
-    flow.modern_version = None;
 }
 
 /// Drops the whole flow state.
@@ -864,14 +800,6 @@ fn legacy_state(client: &Client) -> Option<(String, Option<String>)> {
         (Some(Era::Legacy), Some(version)) => Some((version, flow.session.clone())),
         _ => None,
     }
-}
-
-/// The version modern requests carry.
-fn current_modern_version(client: &Client) -> String {
-    lock_flow(client)
-        .modern_version
-        .clone()
-        .unwrap_or_else(|| MODERN_MIN.to_owned())
 }
 
 /// The next JSON-RPC request id (starting at 1).
@@ -911,13 +839,6 @@ fn json_string(text: &str) -> String {
 fn no_overlap_error() -> ClientError {
     ClientError::Client(
         "jack client: era: unsupported_version_no_overlap (the server implements no protocol version this client can use)".to_owned(),
-    )
-}
-
-/// The clear failure of a second `-32022` verdict: the budget is one.
-fn budget_spent_error() -> ClientError {
-    ClientError::Client(
-        "jack client: era: unsupported_version_no_overlap (the single -32022 version retry is already spent)".to_owned(),
     )
 }
 

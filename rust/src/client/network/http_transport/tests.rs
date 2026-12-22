@@ -58,7 +58,7 @@ async fn stalled_dns_obeys_deadline_and_releases_socket() {
     let transport = HttpTransport {
         refuse_event_stream: true,
         timeout: Duration::from_millis(200),
-        roots: Arc::new(RootCertStore::empty()),
+        tls: tls_config(RootCertStore::empty()).unwrap(),
         dns: DnsSnapshot {
             config,
             options,
@@ -520,7 +520,7 @@ async fn private_dns_resolves_and_trusted_tls_round_trip_succeeds() {
     let transport = HttpTransport {
         refuse_event_stream: true,
         timeout: Duration::from_secs(3),
-        roots: Arc::new(roots),
+        tls: tls_config(roots).unwrap(),
         dns: DnsSnapshot {
             config,
             options,
@@ -594,4 +594,70 @@ fn a_late_stream_worker_is_cancelled_before_it_is_joined() {
         error,
         Some(TransportError::Transport(message)) if message.contains("stream-open timeout")
     ));
+}
+
+/// The transport shares one TLS configuration; sharing it must not share sessions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exchanges_of_one_transport_do_not_resume_tls_sessions() {
+    use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio_rustls::rustls::{HandshakeKind, ServerConfig};
+    let params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let cert_der = params.self_signed(&key).unwrap().der().as_ref().to_vec();
+    let server_config = ServerConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::ring::default_provider().into(),
+    )
+    .with_protocol_versions(tokio_rustls::rustls::ALL_VERSIONS)
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from(cert_der.clone())],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", listener.local_addr().unwrap());
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+    let server = tokio::spawn(async move {
+        let mut kinds = Vec::new();
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.unwrap();
+            let stream = acceptor.accept(stream).await.unwrap();
+            kinds.push(stream.get_ref().1.handshake_kind());
+            let service =
+                hyper::service::service_fn(|_: hyper::Request<hyper::body::Incoming>| async {
+                    Ok::<_, std::convert::Infallible>(hyper::Response::new(Full::new(
+                        Bytes::from_static(b"ok"),
+                    )))
+                });
+            // The client closing first is not a failure of the exchange.
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        }
+        kinds
+    });
+    let transport = HttpTransport::builder()
+        .trusted_certificates_der(vec![cert_der])
+        .build()
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        for _ in 0..2 {
+            let request = HttpRequest {
+                method: "GET".into(),
+                url: url.clone(),
+                headers: vec![],
+                body: vec![],
+            };
+            assert_eq!(transport.round_trip(request).unwrap().body, b"ok");
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        server.await.unwrap(),
+        [Some(HandshakeKind::Full), Some(HandshakeKind::Full)]
+    );
 }

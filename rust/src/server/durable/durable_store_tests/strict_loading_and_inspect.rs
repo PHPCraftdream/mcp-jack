@@ -540,3 +540,61 @@ fn poisoned_lock_fences_the_store() {
     // A fenced store preserves recovery-required status on close (durable_store.rs:861-869; Go: durable/store.go:219-227).
     assert_eq!(store.close(), Err(DurableStoreError::RecoveryRequired));
 }
+
+#[test]
+fn snapshot_bytes_match_the_field_by_field_layout() {
+    let mut state = DurableState::fresh(
+        "candidate-test-deployment".into(),
+        [9; 16],
+        3,
+        5,
+        WINDOW,
+        100,
+    );
+    let records: Vec<DurableRecord> = [RecordKind::Live, RecordKind::Intent, RecordKind::Tombstone]
+        .into_iter()
+        .zip(1u8..)
+        .map(|(kind, seed)| {
+            record_of(
+                &state.metadata,
+                kind,
+                &b64(seed, 32),
+                &b64(seed, 16),
+                [seed; 16],
+                100,
+                100,
+            )
+        })
+        .collect();
+    state.metadata.live = 1;
+    state.metadata.intents = 1;
+    state.metadata.tombstones = 1;
+    let mut blocks = Vec::new();
+    for record in &records {
+        let rows = match record.kind {
+            RecordKind::Live => &mut state.live,
+            RecordKind::Intent => &mut state.intents,
+            RecordKind::Tombstone => &mut state.tombstones,
+        };
+        rows.insert(record.key, record.receipt.clone());
+        state
+            .operations
+            .insert(record.receipt.operation_id, record.key);
+        let mut block = record.key.to_vec();
+        block.extend_from_slice(&seal_payload(&payload_of_record(record)));
+        blocks.push(vec![block]);
+    }
+    let expiry = expiry_key(records[0].receipt.retain_until, &records[0].key);
+    state.expiry.insert(expiry);
+    let operations: Vec<_> = state.operations.iter().map(|(o, k)| (*o, *k)).collect();
+
+    let expected = build_file(
+        &encode_metadata(&state.metadata).unwrap(),
+        &blocks[0],
+        &blocks[1],
+        &blocks[2],
+        &[expiry],
+        &operations,
+    );
+    assert_eq!(encode_state(&state).unwrap(), expected);
+}

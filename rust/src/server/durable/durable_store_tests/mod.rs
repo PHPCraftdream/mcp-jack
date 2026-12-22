@@ -5,9 +5,9 @@
 
 use crate::encoding::{decode_b64url, encode_b64url};
 use crate::server::durable_format::{
-    decode_state, encode_metadata, expiry_key, intent_id, seal_payload, DurableMetadata,
-    DurableReceipt, DurableRecord, DurableStoreError, HighWater, RecordKind, FORMAT_VERSION,
-    MAX_FILE_BYTES,
+    decode_state, encode_metadata, encode_state, expiry_key, intent_id, seal_payload,
+    DurableMetadata, DurableReceipt, DurableRecord, DurableState, DurableStoreError, HighWater,
+    RecordKind, FORMAT_VERSION, MAX_FILE_BYTES,
 };
 use crate::server::durable_recovery::{inspect_recovery, reconcile_unknown};
 use crate::server::durable_store::{DurableAdmission, DurableNonceStore, DurableStoreOptions};
