@@ -19,6 +19,7 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/mcpversion"
 	"github.com/PHPCraftdream/mcp-jack/internal/strictjson"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
@@ -200,7 +201,8 @@ func (c *Connection) OpenEraProbe(ctx context.Context, body []byte) (*clientstre
 func (c *Connection) openStream(ctx context.Context, body []byte, probe bool) (*clientstream.Stream, *clientstream.VerifiedResponse, error) {
 	base := DirectTransport(c.Timeout)
 	t := client.NewTransport(OneShot{base}, c.Aud, c.Signer, c.Pin)
-	t.Stream = &clientstream.ClientConfig{Consumer: clientstream.ConsumerStdio}
+	// The bridge rejects raw CR/LF itself, to tell it from other bad frames.
+	t.Stream = &clientstream.ClientConfig{Consumer: clientstream.ConsumerMCP}
 	defer base.CloseIdleConnections()
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -209,7 +211,7 @@ func (c *Connection) openStream(ctx context.Context, body []byte, probe bool) (*
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
 	if probe {
-		r.Header.Set("MCP-Protocol-Version", modern.ModernMin)
+		r.Header.Set("MCP-Protocol-Version", mcpversion.Modern)
 	} else {
 		r.Header.Set("MCP-Protocol-Version", c.ProtocolVersion())
 	}
@@ -232,7 +234,7 @@ func (c *Connection) openStream(ctx context.Context, body []byte, probe bool) (*
 // ProtocolVersion is the MCP-Protocol-Version the connection sends.
 func (c *Connection) ProtocolVersion() string {
 	if c.Era == "modern" {
-		return "2026-07-28"
+		return mcpversion.Modern
 	}
 	return wire.ProtocolVersion
 }
@@ -264,10 +266,10 @@ func (c *Connection) buildModernMirrors(header http.Header, body []byte) error {
 		return command.ErrProtocol
 	}
 	meta, ok := params["_meta"].(map[string]any)
-	if !ok || meta[modern.MetaVersionKey] != modern.ModernMin {
+	if !ok || meta[modern.MetaVersionKey] != mcpversion.Modern {
 		return command.ErrProtocol
 	}
-	mirrors, err := modern.BuildRequestMirrors(modern.ModernMin, method, params, nil)
+	mirrors, err := modern.BuildRequestMirrors(mcpversion.Modern, method, params, nil)
 	if err != nil {
 		return command.ErrProtocol
 	}
@@ -314,7 +316,7 @@ func (c *Connection) Post(ctx context.Context, body []byte) ([]byte, int, error)
 	if (c.Era != "modern" && UnsupportedMetadata(resp.Header)) || len(resp.Header.Values("Content-Encoding")) != 0 {
 		return nil, 0, command.ErrProtocol
 	}
-	if vs := resp.Header.Values("MCP-Protocol-Version"); len(vs) > 1 || (len(vs) == 1 && ((c.Era == "modern" && vs[0] != "2026-07-28") || (c.Era != "modern" && vs[0] != wire.ProtocolVersion))) {
+	if vs := resp.Header.Values("MCP-Protocol-Version"); len(vs) > 1 || (len(vs) == 1 && ((c.Era == "modern" && vs[0] != mcpversion.Modern) || (c.Era != "modern" && vs[0] != wire.ProtocolVersion))) {
 		return nil, 0, command.ErrProtocol
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, wire.MaxBody+1))
