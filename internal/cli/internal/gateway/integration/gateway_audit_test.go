@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdrun"
 	"io"
 	"net"
 	"net/http"
@@ -22,9 +23,8 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gateway"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/keys"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
 	"github.com/PHPCraftdream/mcp-jack/server"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
@@ -94,7 +94,7 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 	_ = port.Close()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	state, invite := filepath.Join(d, "state.json"), filepath.Join(d, "invite")
-	if keys.Bootstrap(state, invite) != nil {
+	if cmdrun.Bootstrap(state, invite) != nil {
 		t.Fatal("bootstrap failed")
 	}
 	cfg := gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", priv.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4}
@@ -192,7 +192,7 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 	}
 
 	// A successful jack.enroll: exactly one success line.
-	if err := keys.Enroll(context.Background(), clientPath, invite, "first-admin"); err != nil {
+	if err := cmdrun.Enroll(context.Background(), clientPath, invite, "first-admin"); err != nil {
 		t.Fatal(err)
 	}
 	events := auditEvents(t, &audit)
@@ -212,7 +212,7 @@ func TestGatewayAuditEventsOnStderr(t *testing.T) {
 	// the tool, so no new audit line is written.
 	reuse, _, _ := userkey.IssueLocalPair()
 	reusePath := clitest.SaveJSON(t, d, "reuse.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(pub), ServerKID: jack.KeyID(pub), KeyFile: clitest.Save(t, d, "reuse.seed", reuse.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000})
-	if err := keys.Enroll(context.Background(), reusePath, invite, "again"); err == nil {
+	if err := cmdrun.Enroll(context.Background(), reusePath, invite, "again"); err == nil {
 		t.Fatal("invite reused")
 	}
 	events = auditEvents(t, &audit)

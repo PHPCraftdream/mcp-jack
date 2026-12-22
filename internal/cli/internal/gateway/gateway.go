@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
 

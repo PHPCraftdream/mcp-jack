@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdrun"
 	"io"
 	"net"
 	"net/http"
@@ -22,10 +23,9 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gateway"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/keys"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 	"github.com/PHPCraftdream/mcp-jack/server"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
@@ -79,6 +79,19 @@ func testGatewayNativeAdminLifecycle(t *testing.T, config string) {
 		t.Fatal("gateway lost explicit admin=false")
 	}
 	invoke("user-list", "--config", config)
+	// Every registered caller may describe itself and replace its own key.
+	nextPath := filepath.Join(clitest.PrivateDir(t), "member.next")
+	invoke("whoami", "--config", memberPath)
+	rotated := invoke("key-rotate", "--config", memberPath, "--new-key-file", nextPath)
+	if json.Unmarshal(rotated, &ack) != nil || ack.KID == public.KID() {
+		t.Fatal("gateway did not rotate the member key")
+	}
+	memberConfig.KeyFile = nextPath
+	nextConfig := clitest.SaveJSON(t, clitest.PrivateDir(t), "member-next.json", memberConfig)
+	var me client.WhoAmIResult
+	if json.Unmarshal(invoke("whoami", "--config", nextConfig), &me) != nil || me.KID != ack.KID || me.Name != "member" || me.Admin {
+		t.Fatal("gateway lost the rotated identity")
+	}
 	invitePath := filepath.Join(clitest.PrivateDir(t), "issued.invite")
 	var invitation client.InviteCreateResult
 	if json.Unmarshal(invoke("invite-create", "--config", config, "--invite-file", invitePath, "--admin", "false"), &invitation) != nil || invitation.InviteID == "" || invitation.Code != "" {
@@ -96,8 +109,8 @@ func testGatewayNativeAdminLifecycle(t *testing.T, config string) {
 	if cli.Run(context.Background(), []string{"user-revoke", "--config", config, "--kid", conn.Signer.KID()}, cli.IO{Out: &refused, Err: &diagnostics}) == 0 || refused.Len() != 0 || diagnostics.String() != "jack: authenticated HTTP 409; no retry performed\n" {
 		t.Fatal("gateway bypassed last-admin guard")
 	}
-	for _, tool := range []string{"jack.whoami", "jack.key.rotate", "jack.server.key", "jack.admin.future"} {
-		if _, err := conn.NativeResult(context.Background(), tool, map[string]string{}); err == nil {
+	for _, tool := range []string{"jack.server.key", "jack.admin.future"} {
+		if _, err := cmdrun.NativeResult(context.Background(), conn, tool, map[string]any{}); err == nil {
 			t.Fatal("native admin opt-in expanded unrelated tools")
 		}
 	}
@@ -116,7 +129,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, invite := filepath.Join(d, "state.json"), filepath.Join(d, "invite")
-	if err := keys.Bootstrap(state, invite); err != nil {
+	if err := cmdrun.Bootstrap(state, invite); err != nil {
 		t.Fatal(err)
 	}
 	path := clitest.SaveJSON(t, d, "gateway-modern.json", gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", serverKey.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4, Profile: "modern", NativeAdmin: true})
@@ -141,7 +154,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientPath := clitest.SaveJSON(t, d, "client-modern.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(gatewayPublic), ServerKID: jack.KeyID(gatewayPublic), KeyFile: clitest.Save(t, d, "client.seed", issued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000, Era: "modern"})
-	if err := keys.Enroll(ctx, clientPath, invite, "first-admin"); err != nil {
+	if err := cmdrun.Enroll(ctx, clientPath, invite, "first-admin"); err != nil {
 		t.Fatal(err)
 	}
 	store, err := server.OpenFileState(state)
@@ -156,7 +169,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := conn.NativeResult(ctx, server.ToolAdminInviteList, map[string]string{})
+	result, err := cmdrun.NativeResult(ctx, conn, server.ToolAdminInviteList, map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +184,7 @@ func TestGatewayModernNativeEnrollAndAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	freshPath := clitest.SaveJSON(t, d, "client-modern-fresh.json", transport.Config{Version: 1, Endpoint: "http://" + listen + "/mcp", Aud: "svc", ServerPublicKey: jack.EncodeBase64URL(gatewayPublic), ServerKID: jack.KeyID(gatewayPublic), KeyFile: clitest.Save(t, d, "fresh.seed", freshIssued.Secret()), KeyFormat: "raw-seed", CallTimeoutMS: 1000, Era: "modern"})
-	if err := keys.Enroll(ctx, freshPath, invite, "again"); err == nil {
+	if err := cmdrun.Enroll(ctx, freshPath, invite, "again"); err == nil {
 		t.Fatal("consumed invite accepted for a fresh key")
 	}
 	if upstreamCalls.Load() != 0 {
@@ -196,7 +209,7 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 	_ = port.Close()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	state, invite := filepath.Join(d, "state.json"), filepath.Join(d, "invite")
-	if keys.Bootstrap(state, invite) != nil {
+	if cmdrun.Bootstrap(state, invite) != nil {
 		t.Fatal("bootstrap failed")
 	}
 	cfg := gatewayconfig.Config{Version: 1, Aud: "svc", ServerSeedFile: clitest.Save(t, d, "server.seed", priv.Seed()), StateFile: state, Listen: listen, UpstreamSocket: socket, UpstreamURL: "http://upstream/mcp", CallTimeoutMS: 1000, MaxConcurrent: 4}
@@ -298,10 +311,10 @@ func testGatewayBootstrapEnrollNoNativeForward(t *testing.T, configure func(*gat
 			t.Fatal("invalid native version consumed invite or changed state")
 		}
 	}
-	if err := keys.Enroll(context.Background(), clientPath, invite, "first-admin"); err != nil {
+	if err := cmdrun.Enroll(context.Background(), clientPath, invite, "first-admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := keys.Enroll(context.Background(), clientPath, invite, "again"); err == nil {
+	if err := cmdrun.Enroll(context.Background(), clientPath, invite, "again"); err == nil {
 		t.Fatal("invite reused")
 	}
 	c, _ := transport.LoadConnection(clientPath)

@@ -8,6 +8,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdrun"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
 	"io"
 	"net"
 	"net/http"
@@ -23,12 +25,10 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/durable"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/keys"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/serverkey"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/serverkeytest"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/transport"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/wire"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/serverkey"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
@@ -66,7 +66,7 @@ func testGatewayBinaryDurableRestart(t *testing.T, rotationMode bool) {
 		t.Fatal(err)
 	}
 	statePath, invitePath := filepath.Join(directory, "state.json"), filepath.Join(directory, "bootstrap.invite")
-	if err := keys.Bootstrap(statePath, invitePath); err != nil {
+	if err := cmdrun.Bootstrap(statePath, invitePath); err != nil {
 		t.Fatal(err)
 	}
 	noncePath := filepath.Join(directory, "nonces.db")
@@ -108,10 +108,11 @@ func testGatewayBinaryDurableRestart(t *testing.T, rotationMode bool) {
 		}
 		return reply
 	}
-	invoke("nonce-init-unused", "--config", gatewayPath, "--confirm-unused-deployment", profile.DeploymentID)
+	nonceConfig := clitest.SaveJSON(t, directory, "nonce.json", map[string]any{"version": 1, "path": noncePath, "deployment_id": profile.DeploymentID, "window": profile.Window})
+	invoke("nonce-init-unused", "--config", nonceConfig, "--confirm-unused-deployment", profile.DeploymentID)
 	if rotationMode {
-		invoke(serverkeytest.InitArgs(serverProfilePath, serverProfile)...)
-		if json.Unmarshal(invoke(serverkeytest.AnnounceArgs(serverProfilePath, serverProfile.Signers[1])...), &publication) != nil || publication.Ordinal != 1 || publication.StateRevision != 2 || publication.Record == "" {
+		invoke(cmdtest.InitArgs(serverProfilePath, serverProfile)...)
+		if json.Unmarshal(invoke(cmdtest.AnnounceArgs(serverProfilePath, serverProfile.Signers[1])...), &publication) != nil || publication.Ordinal != 1 || publication.StateRevision != 2 || publication.Record == "" {
 			t.Fatal("shipping binary did not confirm exact offline publication")
 		}
 	}

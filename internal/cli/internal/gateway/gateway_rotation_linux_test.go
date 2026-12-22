@@ -14,10 +14,10 @@ import (
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/durable"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/clitest"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/serverkey"
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/serverkeytest"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/serverkey"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
 
@@ -35,7 +35,7 @@ func TestGatewayRotationSelectorRejectsNullAndWrongJSONTypes(t *testing.T) {
 }
 
 func TestGatewaySelectsExplicitRotationWithoutStaticOrNonceFallback(t *testing.T) {
-	path, profile := serverkeytest.SigningProfile(t)
+	path, profile := cmdtest.SigningProfile(t)
 	config := gatewayconfig.Config{Aud: profile.Aud, ServerRotationFile: gatewayconfig.RotationProfilePath(path), MaxConcurrent: 4,
 		DurableNonces: &gatewayconfig.DurableConfig{Path: filepath.Join(clitest.PrivateDir(t), "nonces.db"), DeploymentID: "public-gateway-rotation", Window: profile.Window}}
 	if selected, err := selectGatewaySigning(config); err == nil || selected != nil {
@@ -107,7 +107,7 @@ func TestGatewaySelectsExplicitRotationWithoutStaticOrNonceFallback(t *testing.T
 }
 
 func TestGatewayStaticSigningStillSelectedAndPrivateBufferClearedAfterClose(t *testing.T) {
-	_, profile := serverkeytest.SigningProfile(t)
+	_, profile := cmdtest.SigningProfile(t)
 	selected, err := selectGatewaySigning(gatewayconfig.Config{ServerSeedFile: profile.Signers[0].SeedFile})
 	if err != nil || selected.provider != nil || len(selected.key) != ed25519.PrivateKeySize || !selected.serverKIDs[profile.AnchorKID] {
 		t.Fatal("legacy static profile changed", err)
@@ -126,7 +126,7 @@ func (spy *gatewayServerKeySpy) Call(*server.NativeCall) (server.NativeResult, *
 }
 
 func TestGatewayNativeExcludesAllResponseIdentitiesOnBothRoutes(t *testing.T) {
-	_, profile := serverkeytest.SigningProfile(t)
+	_, profile := cmdtest.SigningProfile(t)
 	identities := make(map[string]bool)
 	for _, entry := range profile.Signers {
 		identities[entry.KID] = true

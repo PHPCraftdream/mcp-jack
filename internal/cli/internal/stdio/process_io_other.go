@@ -5,7 +5,7 @@ package stdio
 import (
 	"os"
 
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 )
 
 func PrepareProcessIO(_, _ *os.File) (IO, error) {

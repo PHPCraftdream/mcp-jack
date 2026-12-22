@@ -29,7 +29,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/storage"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
 )
 
 const processHelperEnv = "MCP_JACK_EVENTS_RECEIVER_PROCESS_HELPER"
