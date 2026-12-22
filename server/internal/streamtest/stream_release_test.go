@@ -82,16 +82,17 @@ func releaseHandlerUnderTest(t *testing.T, streams *transport.StreamOptions, tim
 	t.Helper()
 	key := testfixture.PrivateKey(t, "svc")
 	clk := &clock{ts: testfixture.Now}
-	handler, err := transport.NewHandler(transport.HandlerConfig{
+	config := transport.HandlerConfig{
 		Verifier: fixtureVerifier(t, clk),
 		ResponseKeys: responseKeysFunc(func(transport.ResponseKeyRequest) (transport.ResponseKeyAuthorization, error) {
 			return transport.ResponseKeyAuthorization{Signer: fixedSigner{key: key}, Timestamp: testfixture.Now,
 				Final: func() error { return nil }, Release: func() { releases.Add(1) }}, nil
 		}),
-		Profile:        modern.ProfileModern,
-		Streams:        streams,
-		TimerAfterFunc: timers.after,
-	}, next)
+		Profile: modern.ProfileModern,
+		Streams: streams,
+	}
+	transport.SetStreamTimers(&config, timers.after)
+	handler, err := transport.NewHandler(config, next)
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}

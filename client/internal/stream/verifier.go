@@ -15,6 +15,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/internal/streamhooks"
 )
 
 // Key is one server stream key the client trusts (4.2 step 4, 5.2).
@@ -58,16 +59,12 @@ type Expectation struct {
 	StreamIdle time.Duration
 	// Consumer is 6.1 or 6.2; empty means ConsumerMCP.
 	Consumer Consumer
-	// FrameNow is, when set, the clock sample used to verify frame index (0
-	// for the first frame). The live transport leaves it nil and samples Now
-	// per frame; the generated vectors pin one sample per frame (spec 05
-	// section 9).
-	FrameNow func(index int) time.Time
-	// Arrival is, when set, the arrival of the body byte at offset (0-based,
-	// after the BOM was stripped); the live transport leaves it nil and uses
-	// Now per feed. It makes the verified result independent of how the body
-	// is split into feeds (4.5).
-	Arrival func(offset int) time.Time
+	// frameNow and arrival pin the clock samples for the generated vectors
+	// (spec 05 section 9), see internal/streamhooks. frameNow samples the
+	// clock of frame index; arrival is that of the body byte at offset, which
+	// makes the result independent of how the body is split into feeds (4.5).
+	frameNow func(index int) time.Time
+	arrival  func(offset int) time.Time
 }
 
 // Result is the outcome of a stream that ended without a terminal code.
@@ -79,6 +76,13 @@ type Result struct {
 	FramesVerified int
 	// Complete reports whether the end frame was verified.
 	Complete bool
+}
+
+func init() {
+	streamhooks.Pin = func(expectation any, frameNow, arrival func(int) time.Time) {
+		exp := expectation.(*Expectation)
+		exp.frameNow, exp.arrival = frameNow, arrival
+	}
 }
 
 // ErrNotStream reports a response that is not an s1 stream (1.4).
@@ -220,9 +224,9 @@ func (v *Verifier) Feed(chunk []byte) error {
 	// Feed first: stripped must already include this chunk's bytes so the
 	// last received byte maps to the right arrival offset (4.5).
 	if len(chunk) > 0 {
-		if v.exp.Arrival != nil {
+		if v.exp.arrival != nil {
 			if n := v.parser.stripped(); n > 0 {
-				v.lastByte = v.exp.Arrival(n - 1)
+				v.lastByte = v.exp.arrival(n - 1)
 			}
 		} else {
 			v.lastByte = at
@@ -246,8 +250,8 @@ func (v *Verifier) onEvent(ev event) error {
 	// ev.end is the stripped index of the byte that completed the event, so it
 	// maps straight to an arrival offset (4.5).
 	at := v.exp.Now()
-	if v.exp.Arrival != nil {
-		at = v.exp.Arrival(ev.end)
+	if v.exp.arrival != nil {
+		at = v.exp.arrival(ev.end)
 	}
 	// 4.5: the deadline runs from the open header and restarts at every
 	// verified frame; silence exactly equal to StreamIdle is alive.
@@ -274,8 +278,8 @@ func (v *Verifier) onEvent(ev event) error {
 		return v.terminate(fail(OutOfOrder, v.frames, "frame sequence number is not the expected next value"))
 	}
 	now := at
-	if v.exp.FrameNow != nil {
-		now = v.exp.FrameNow(v.frames)
+	if v.exp.frameNow != nil {
+		now = v.exp.frameNow(v.frames)
 	}
 	if !withinWindow(now.Unix(), f.ts, v.windowSeconds) || (v.haveTS && f.ts < v.prevTS) {
 		return v.terminate(fail(StaleFrame, v.frames, "frame timestamp outside the window or below the previous frame"))

@@ -63,14 +63,6 @@ type OpenConfig struct {
 	Accept string
 }
 
-// NotStreamError reports an answer that is not an s1 stream (1.4); the caller
-// reads such an answer through the v1 response path instead.
-type NotStreamError struct{ Status int }
-
-func (e *NotStreamError) Error() string {
-	return fmt.Sprintf("jack stream: response is not an s1 stream: status %d", e.Status)
-}
-
 // ErrClosed is returned by Next after Close.
 var ErrClosed = errors.New("jack stream: stream closed by the caller")
 

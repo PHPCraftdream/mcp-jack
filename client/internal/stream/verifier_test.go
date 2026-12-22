@@ -464,7 +464,7 @@ func TestVerifierFrameSteps(t *testing.T) {
 				b.frame(now-31, "old")
 				b.frame(now, "")
 				exp := b.expectation(t, now)
-				exp.FrameNow = func(int) time.Time { return time.Unix(now, 0) }
+				exp.frameNow = func(int) time.Time { return time.Unix(now, 0) }
 				return exp, value
 			},
 			code:     StaleFrame,
@@ -602,8 +602,8 @@ func TestVerifierArrivalOffsets(t *testing.T) {
 			arrival[end] = tc.at
 			exp := b.expectation(t, base)
 			exp.StreamIdle = 90 * time.Second
-			exp.FrameNow = func(int) time.Time { return time.Unix(base, 0) }
-			exp.Arrival = func(offset int) time.Time {
+			exp.frameNow = func(int) time.Time { return time.Unix(base, 0) }
+			exp.arrival = func(offset int) time.Time {
 				if offset < 0 {
 					offset = 0
 				}

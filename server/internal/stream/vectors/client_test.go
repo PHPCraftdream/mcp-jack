@@ -10,6 +10,7 @@ import (
 	"time"
 
 	clientstream "github.com/PHPCraftdream/mcp-jack/client/stream"
+	"github.com/PHPCraftdream/mcp-jack/internal/streamhooks"
 )
 
 // bodyBOM is the byte order mark 2.14 ignores once at the start of the body.
@@ -149,7 +150,7 @@ func expandBody(t *testing.T, c clientCase) (body []byte, arrival []int64) {
 // event-terminating blank line. A single feed can carry only one arrival time,
 // so the frame split is cut at arrival boundaries as well: no feed ever mixes
 // two of the vector's arrival times. Every verified time comes from
-// Expectation.Arrival, so the split cannot change the result (4.5).
+// the pinned arrivals, so the split cannot change the result (4.5).
 func clientStrategies(body []byte, arrival []int64) []strategy {
 	return []strategy{
 		{name: "whole", feeds: feedsFromCuts([]int{0, len(body)}, len(body))},
@@ -220,7 +221,7 @@ func feedsFromCuts(cuts []int, size int) []feed {
 
 // runClientCase verifies one case under one feed split: the open header at the
 // case's now, then every feed, then Finish or ObserveLive. The clock stays
-// pinned at the case's now; every arrival comes from Expectation.Arrival, so
+// pinned at the case's now; every arrival comes from the pinned arrivals, so
 // the feed split cannot move a clock sample.
 func runClientCase(t *testing.T, c clientCase, body []byte, arrival []int64, st strategy) ([]string, error, *clientstream.Verifier) {
 	t.Helper()
@@ -246,22 +247,24 @@ func runClientCase(t *testing.T, c clientCase, body []byte, arrival []int64, st 
 		FrameMaxBytes: c.State.FrameMaxBytes,
 		StreamIdle:    time.Duration(c.State.StreamIdleMS) * time.Millisecond,
 		Consumer:      clientstream.Consumer(c.Consumer),
-		Arrival: func(offset int) time.Time {
-			if len(arrival) == 0 {
-				return base
-			}
-			if offset >= len(arrival) {
-				offset = len(arrival) - 1
-			}
-			return base.Add(time.Duration(arrival[offset]) * time.Millisecond)
-		},
 	}
+	arrivalAt := func(offset int) time.Time {
+		if len(arrival) == 0 {
+			return base
+		}
+		if offset >= len(arrival) {
+			offset = len(arrival) - 1
+		}
+		return base.Add(time.Duration(arrival[offset]) * time.Millisecond)
+	}
+	var frameNow func(int) time.Time
 	if len(c.State.FrameNows) > 0 {
 		frameNows := c.State.FrameNows
-		exp.FrameNow = func(index int) time.Time {
+		frameNow = func(index int) time.Time {
 			return time.Unix(frameNows[min(index, len(frameNows)-1)], 0)
 		}
 	}
+	streamhooks.Pin(&exp, frameNow, arrivalAt)
 	v, err := clientstream.NewVerifier(exp)
 	if err != nil {
 		t.Fatalf("case %s (%s): new verifier: %v", c.ID, st.name, err)
