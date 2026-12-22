@@ -438,3 +438,53 @@ fn body_error_after_a_verified_end_is_a_clean_end() {
     assert_eq!(stream.frames_verified(), 2);
     assert!(dropped.load(Ordering::SeqCst));
 }
+
+/// 4.5: bytes that verify no frame do not keep a stream alive, however fast they arrive.
+#[test]
+fn comments_that_never_pause_do_not_defeat_the_idle_deadline() {
+    let (mut builder, _) = open_builder(REQUEST_SIG, OPEN_TS);
+    let mut script = vec![Script::Data(frame_bytes(&mut builder, OPEN_TS, MSG_A))];
+    script.extend((0..50).map(|_| Script::Data(b":\n".to_vec())));
+    let samples: Vec<i64> = (0..100).map(|sample| sample * 10).collect();
+    let (mut stream, dropped, log) =
+        stream(script, config(&[OPEN_TS]).stream_idle_ms(100), &samples);
+    let outcomes: Vec<_> = stream.by_ref().collect();
+    assert_eq!(
+        outcomes,
+        vec![
+            Ok(MSG_A.to_string()),
+            Err(StreamFailure::new(StreamCode::Idle, 1)),
+        ]
+    );
+    assert!(data_reads(&log) < 20, "the flood was read to its end");
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+/// A proxy may hold the connection open after the verified end frame.
+#[test]
+fn silence_after_a_verified_end_is_a_clean_end() {
+    let (mut builder, _) = open_builder(REQUEST_SIG, OPEN_TS);
+    let mut bytes = frame_bytes(&mut builder, OPEN_TS, MSG_A);
+    bytes.extend_from_slice(&frame_bytes(&mut builder, OPEN_TS + 1, ""));
+    let (mut stream, dropped, _log) = stream(
+        vec![Script::Data(bytes), Script::Timeout, Script::Timeout],
+        config(&[OPEN_TS]).stream_idle_ms(100),
+        &[0, 0, 0, 0, 101],
+    );
+    let outcomes: Vec<_> = stream.by_ref().collect();
+    assert_eq!(outcomes, vec![Ok(MSG_A.to_string())]);
+    assert_eq!(stream.frames_verified(), 2);
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+/// 3.7: dropping an unfinished stream closes its body.
+#[test]
+fn dropping_an_unfinished_stream_closes_the_body() {
+    let (mut builder, _) = open_builder(REQUEST_SIG, OPEN_TS);
+    let bytes = frame_bytes(&mut builder, OPEN_TS, MSG_A);
+    let (mut stream, dropped, _log) = stream(vec![Script::Data(bytes)], config(&[OPEN_TS]), &[0]);
+    assert_eq!(stream.next(), Some(Ok(MSG_A.to_string())));
+    assert!(!dropped.load(Ordering::SeqCst));
+    drop(stream);
+    assert!(dropped.load(Ordering::SeqCst));
+}

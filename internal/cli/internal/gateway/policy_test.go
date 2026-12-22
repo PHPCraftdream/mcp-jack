@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -306,5 +308,61 @@ func TestGatewayAcceptsS1ExactTokenGrammar(t *testing.T) {
 		if got := acceptsS1([]string{tc.value}); got != tc.want {
 			t.Errorf("acceptsS1(%q) = %v, want %v", tc.value, got, tc.want)
 		}
+	}
+}
+
+func TestGatewayStreamsLeaveSlotsForOrdinaryRequests(t *testing.T) {
+	for _, tc := range []struct{ slots, streams int }{{1, 1}, {2, 1}, {4, 3}, {8, 6}, {64, 48}} {
+		if got := gatewayStreamSlots(tc.slots); got != tc.streams {
+			t.Fatalf("gatewayStreamSlots(%d) = %d, want %d", tc.slots, got, tc.streams)
+		}
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	config := gatewayconfig.Config{Profile: "modern", MaxConcurrent: 4}
+	handler := gatewayAdmissionHandler(config, time.Second, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values("Jack-Accept")) != 0 {
+			entered <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	call := func(stream bool) int {
+		request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		if stream {
+			request.Header.Set("Jack-Accept", "s1")
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+	var open sync.WaitGroup
+	for range 3 {
+		open.Go(func() { call(true) })
+		<-entered
+	}
+	if got := call(true); got != http.StatusServiceUnavailable {
+		t.Errorf("a stream beyond the stream share = %d, want 503", got)
+	}
+	if got := call(false); got != http.StatusOK {
+		t.Errorf("an ordinary request beside open streams = %d, want 200", got)
+	}
+	close(release)
+	open.Wait()
+}
+
+func TestBoundedGatewayStateKeepsTheLiveInviteCheck(t *testing.T) {
+	memory := server.NewMemoryState()
+	if (boundedState{memory}).HasLiveInvite(100) {
+		t.Fatal("an empty store reports a live invite")
+	}
+	if err := memory.Update(func(edit *server.StateEdit) error {
+		edit.PutInvite(server.InviteRecord{InviteID: "one", CreatedBy: "bootstrap", ExpiresAt: 101})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !(boundedState{memory}).HasLiveInvite(100) || (boundedState{memory}).HasLiveInvite(101) {
+		t.Fatal("the wrapper does not follow the expiry of the stored invite")
 	}
 }

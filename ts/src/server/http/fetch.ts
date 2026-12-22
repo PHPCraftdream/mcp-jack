@@ -478,16 +478,18 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
 
   // Spec 05 3.1/5.1: the rotation profile opens a stream through the same
   // pipeline and checks as writeAuthorized. The open header is the response
-  // gate's only consumer, so final() runs before any stream byte and
-  // release() follows immediately in the finally; every failure is the same
-  // undefined, which becomes the one unsigned 503.
-  function openRotationStream(provider: ResponseKeyProvider, tool: string, requestSig: string): { readonly key: StreamSigningKey; readonly openerTs: number } | undefined {
+  // gate's only consumer, so final() runs before any stream byte. The stream
+  // releases the lease when it closes, so the store cannot be marked clean
+  // while a frame can still be signed; every failure releases it here and is
+  // the same undefined, which becomes the one unsigned 503.
+  function openRotationStream(provider: ResponseKeyProvider, tool: string, requestSig: string): { readonly key: StreamSigningKey; readonly openerTs: number; readonly release: () => void } | undefined {
     let authorization: RotationResponseAuthorization;
     try {
       authorization = provider.authorizeResponse({ status: 200, tool, requestSignature: requestSig, body: new Uint8Array(0) });
     } catch {
       return undefined;
     }
+    let opened = false;
     try {
       const signer = authorization.signer;
       const publicKey = signer.publicKey();
@@ -502,11 +504,12 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
         publicKey: (): Uint8Array => signer.publicKey(),
       };
       authorization.final();
-      return { key, openerTs: authorization.timestamp };
+      opened = true;
+      return { key, openerTs: authorization.timestamp, release: () => authorization.release() };
     } catch {
       return undefined;
     } finally {
-      authorization.release();
+      if (!opened) authorization.release();
     }
   }
 
@@ -740,7 +743,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
           clock: (): number => config.verifier.clock(),
           requestSig: res.requestSig,
           tool: res.tool,
-          openKey: (): { key: StreamSigningKey; openerTs: number } | undefined => {
+          openKey: (): { key: StreamSigningKey; openerTs: number; release?: () => void } | undefined => {
             if (rotation !== undefined) return openRotationStream(rotation, res.tool, res.requestSig);
             if (priv === undefined || staticPublicKey === undefined) {
               // Unreachable: one response-signing profile is always configured.

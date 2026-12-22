@@ -171,38 +171,51 @@ impl StreamSource for HttpTransport {
             .map_err(|e| {
                 TransportError::Transport(format!("jack client: http transport: worker: {e}"))
             })?;
-        match head_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok((status, headers))) => {
-                // The worker owns the live connection. The body receiver's drop makes its send fail,
-                // causing the worker to leave the read loop, abort child tasks and close the socket.
-                drop(worker);
-                Ok(StreamResponse {
-                    status,
-                    headers,
-                    body: Box::new(ChannelBody {
-                        receiver: body_rx,
-                        cancel: Some(cancel_tx),
-                    }),
-                })
-            }
-            Ok(Err(error)) => {
-                let _ = worker.join();
-                Err(error)
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                drop(body_rx);
-                let _ = worker.join();
-                Err(TransportError::Transport(
-                    "jack client: http transport: absolute stream-open timeout exceeded".into(),
-                ))
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = worker.join();
-                Err(TransportError::Transport(
-                    "jack client: http transport: stream worker stopped before response headers"
-                        .into(),
-                ))
-            }
+        receive_head(head_rx, body_rx, cancel_tx, worker, deadline)
+    }
+}
+
+/// Waits for the response head within `deadline` and hands the live body over. A worker that
+/// missed the deadline is cancelled before it is joined: it may have just received the head and
+/// would otherwise keep waiting for body bytes.
+pub(super) fn receive_head(
+    head: Receiver<StreamHead>,
+    body: Receiver<Result<Option<Vec<u8>>, TransportError>>,
+    cancel: oneshot::Sender<()>,
+    worker: std::thread::JoinHandle<Result<(), TransportError>>,
+    deadline: Instant,
+) -> Result<StreamResponse, TransportError> {
+    match head.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok((status, headers))) => {
+            // The worker owns the live connection. The body receiver's drop makes its send fail,
+            // causing the worker to leave the read loop, abort child tasks and close the socket.
+            drop(worker);
+            Ok(StreamResponse {
+                status,
+                headers,
+                body: Box::new(ChannelBody {
+                    receiver: body,
+                    cancel: Some(cancel),
+                }),
+            })
+        }
+        Ok(Err(error)) => {
+            let _ = worker.join();
+            Err(error)
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            drop(cancel);
+            drop(body);
+            let _ = worker.join();
+            Err(TransportError::Transport(
+                "jack client: http transport: absolute stream-open timeout exceeded".into(),
+            ))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = worker.join();
+            Err(TransportError::Transport(
+                "jack client: http transport: stream worker stopped before response headers".into(),
+            ))
         }
     }
 }

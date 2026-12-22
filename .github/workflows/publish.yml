@@ -299,11 +299,14 @@ jobs:
             exit 1
           fi
           (cd rc && gh attestation verify "mcp-jack-$VERSION.crate" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yml@$GITHUB_REF")
+      # --no-verify: nothing is compiled in this job, so no build script or
+      # macro of a dependency runs next to the publishing credential. The
+      # release candidate has already built the same crate.
       - name: Repackage the crate
         working-directory: rust
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/publish-cargo-target
-        run: cargo package --locked --all-features
+        run: cargo package --locked --all-features --no-verify
       - name: Compare RC and repackaged crate contents
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/publish-cargo-target
@@ -341,7 +344,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/publish-cargo-target
         working-directory: rust
-        run: cargo publish --locked --all-features
+        run: cargo publish --locked --all-features --no-verify
       - name: Confirm crates.io visibility
         run: |
           for attempt in 1 2 3 4 5; do

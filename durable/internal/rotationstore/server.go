@@ -250,6 +250,7 @@ func (store *ServerStore) Snapshot() (rotation.ServerSnapshot, rotation.ClockTup
 	if store.fenced.Load() {
 		return rotation.ServerSnapshot{}, rotation.ClockTuple{}, ownedfile.ErrUnavailable
 	}
+	store.rememberCutoffs(snapshot.Public)
 	return snapshot, guard.Clock, nil
 }
 
@@ -262,6 +263,9 @@ func (store *ServerStore) CompareAndSwap(expected, desired rotation.ServerSnapsh
 	next, err := rotation.EncodeServerSnapshot(desired, store.options.Binding, store.options.Window, store.options.Checkpoint)
 	if err != nil {
 		return err
+	}
+	if len(next) > maxRingBytes {
+		return trustError("rotation_state_unavailable")
 	}
 	if desired.Public.Clock != clock {
 		return trustError("rotation_state_changed")
@@ -309,6 +313,7 @@ func (store *ServerStore) CompareAndSwap(expected, desired rotation.ServerSnapsh
 	if store.fenced.Load() {
 		return trustError("rotation_state_unknown")
 	}
+	store.rememberCutoffs(desired.Public)
 	return nil
 }
 
@@ -400,6 +405,56 @@ type ServerStore struct {
 	active    sync.WaitGroup
 	closeOnce sync.Once
 	closeErr  error
+	cutoffs   *knownCutoffs // guarded by mu
+}
+
+// maxRingBytes bounds the snapshot a publication may write. The bucket holds the
+// snapshot and an intent with the previous and the next one, and every write
+// copies all of it, so the file needs several times the snapshot; a commit that
+// hits the file limit would leave the ring fenced and dirty.
+var maxRingBytes = ownedfile.MaxFileBytes / 10
+
+// knownCutoffs is the part of the last validated ring that open streams read
+// before every frame. The store owns the file exclusively, so it stays exact.
+type knownCutoffs struct {
+	revision uint64
+	byKID    map[string]int64
+}
+
+func (store *ServerStore) rememberCutoffs(ring rotation.TrustSnapshot) {
+	cutoffs := make(map[string]int64, len(ring.Keys))
+	for _, key := range ring.Keys {
+		if key.KnownCutoff != nil {
+			cutoffs[key.KID] = *key.KnownCutoff
+		}
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.cutoffs == nil || ring.Revision >= store.cutoffs.revision {
+		store.cutoffs = &knownCutoffs{revision: ring.Revision, byKID: cutoffs}
+	}
+}
+
+// KnownCutoff returns the successor activation of kid without reading the
+// store again. A closing, closed or fenced store answers with an error: no
+// signature may be made with its keys any more.
+func (store *ServerStore) KnownCutoff(kid string) (int64, bool, error) {
+	store.mu.Lock()
+	unusable, cutoffs := store.closing || store.fenced.Load(), store.cutoffs
+	store.mu.Unlock()
+	if unusable {
+		return 0, false, ownedfile.ErrUnavailable
+	}
+	if cutoffs == nil {
+		if _, _, err := store.Snapshot(); err != nil {
+			return 0, false, err
+		}
+		store.mu.Lock()
+		cutoffs = store.cutoffs
+		store.mu.Unlock()
+	}
+	cutoff, known := cutoffs.byKID[kid]
+	return cutoff, known, nil
 }
 
 func normalizedServerOptions(options ServerOptions) (ServerOptions, []byte, [32]byte, error) {

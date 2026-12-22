@@ -603,6 +603,11 @@ func enrollmentKey(req Request, kid string, state StateStore, now int64) ([]byte
 	if req.Method != "POST" {
 		return nil, unknown, false
 	}
+	// Without a live invite the answer is known before the body is parsed, so
+	// an unauthenticated caller cannot make the server parse a large body.
+	if store, ok := state.(liveInviteStore); ok && !store.HasLiveInvite(now) {
+		return nil, unknown, false
+	}
 	msg, ok := rpcbody.Classify(req.Body)
 	if !ok || msg.Kind != rpcbody.KindRequest || msg.Method != "tools/call" || !msg.HasTool || msg.Tool != ToolEnroll {
 		return nil, unknown, false
@@ -626,6 +631,12 @@ func enrollmentKey(req Request, kid string, state StateStore, now int64) ([]byte
 		return nil, unknown, false
 	}
 	return key, Result{}, true
+}
+
+// liveInviteStore is an optional capability of a StateStore; both stores of the
+// SDK have it.
+type liveInviteStore interface {
+	HasLiveInvite(now int64) bool
 }
 
 // liveInvite reports whether rawCode is a JSON string holding a canonical

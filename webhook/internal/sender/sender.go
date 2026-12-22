@@ -131,6 +131,9 @@ func (s *Sender) ensureVerified(ctx context.Context, msg Message) *endpoint.Erro
 	res, deliveryErr := s.client.Do(req, endpoint.MaxChallengeBytes)
 	// A returned non-2xx status fails the echo even if its body could not be read.
 	if res != nil && (res.Status < 200 || res.Status > 299) {
+		if res.Status == http.StatusTooEarly || res.Status == http.StatusTooManyRequests || res.Status >= 500 {
+			return &endpoint.Error{Code: "challenge_failed", Reason: reasonUnavailable}
+		}
 		return endpoint.ChallengeEcho(res.Status, "", nonce)
 	}
 	if deliveryErr != nil {
@@ -148,6 +151,20 @@ func (s *Sender) ensureVerified(ctx context.Context, msg Message) *endpoint.Erro
 	}
 	// ChallengeEcho proves the decoded echo equals nonce, so no second parse is needed.
 	return s.verifier.Accept(msg.Principal, msg.CallbackURL, nonce, nonce, msg.TTL)
+}
+
+// reasonUnavailable marks a challenge answered with a retryable status (R1.7).
+const reasonUnavailable = "unavailable"
+
+// unavailable reports a challenge that could not be asked: the endpoint was
+// unreachable or answered a retryable status. Policy refusals of section 6 are
+// final although they share the connection_refused category (R1.9).
+func unavailable(refusal *endpoint.Error) bool {
+	switch refusal.Reason {
+	case reasonUnavailable, "connection_refused", "no_answer", "timeout", "tls_error":
+		return true
+	}
+	return false
 }
 
 // AttemptResult reports the HTTP status or an internal refusal code. LastError
@@ -226,13 +243,16 @@ type Result struct {
 }
 
 // Deliver verifies the endpoint before running the R1.8 schedule with the same
-// message ID and bytes each time. Verification is re-checked before every
-// attempt, so an expired pair ends the delivery unverified instead of receiving
-// a late retry.
+// message ID and bytes each time. An endpoint that could not be asked for its
+// challenge is asked again at the next slot, so a short outage does not lose the
+// message. Verification is re-checked before every attempt, so an expired pair
+// ends the delivery unverified instead of receiving a late retry.
 func (s *Sender) Deliver(ctx context.Context, msg Message) Result {
-	if refusal := s.ensureVerified(ctx, msg); refusal != nil {
+	refusal := s.ensureVerified(ctx, msg)
+	if refusal != nil && !unavailable(refusal) {
 		return Result{LastError: refusal.Code}
 	}
+	sent := 0
 	var result Result
 	start := s.now()
 	clock := scheduleClock{wall: start, active: start}
@@ -242,20 +262,37 @@ func (s *Sender) Deliver(ctx context.Context, msg Message) Result {
 		if !s.waitUntil(ctx, &clock, next) {
 			return result
 		}
-		// A verdict can expire while the sender waits; every attempt, including
-		// the first, needs a fresh one or the pair is no longer consented.
-		if !s.verifier.Fresh(msg.Principal, msg.CallbackURL) {
-			return Result{LastError: "challenge_failed"}
-		}
 		if attempt == 1 {
 			start = clock.active
 			capAt = addSeconds(start, wire.RetryCapSeconds)
 		} else if clock.active > capAt {
 			return result
 		}
+		if refusal != nil && attempt > 1 {
+			refusal = s.ensureVerified(ctx, msg)
+			clock.advance(s.now(), 0)
+			if refusal != nil && !unavailable(refusal) {
+				return Result{LastError: refusal.Code}
+			}
+		}
+		if refusal != nil {
+			result = Result{LastError: refusal.Code}
+			out := Decide(AttemptInput{Transport: refusal.Code, Attempt: attempt, T0: start, ResponseTime: clock.active})
+			if out.Action != "retry" {
+				return result
+			}
+			next = out.NextAt
+			continue
+		}
+		// A verdict can expire while the sender waits; every attempt, including
+		// the first, needs a fresh one or the pair is no longer consented.
+		if !s.verifier.Fresh(msg.Principal, msg.CallbackURL) {
+			return Result{LastError: "challenge_failed"}
+		}
 		res := s.attemptVerified(ctx, msg)
 		clock.advance(s.now(), 0)
-		result = Result{Attempts: attempt, Status: res.Status, LastError: res.LastError}
+		sent++
+		result = Result{Attempts: sent, Status: res.Status, LastError: res.LastError}
 		in := AttemptInput{
 			Status: res.Status, Attempt: attempt, T0: start, ResponseTime: clock.active,
 			RetryAfter: res.RetryAfter, HasRetryAfter: res.HasRetryAfter,

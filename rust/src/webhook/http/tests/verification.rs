@@ -282,9 +282,44 @@ fn r5_4_a_wrong_nonce_is_challenge_failed() {
     assert!(rig.clock.sleeps().is_empty());
 }
 
+/// An endpoint that is down is asked again on the R1.8 schedule, and the
+/// event itself is never sent to it (spec 06 R1.8, R5.1).
 #[test]
-fn r5_4_a_challenge_is_never_retried() {
+fn r1_8_an_unavailable_endpoint_is_challenged_on_the_schedule() {
     let rig = challenge_rig(503, Vec::new());
+    let outcome = rig.sender.deliver(&message(NAME_URL));
+    assert_eq!(
+        outcome.action,
+        SendAction::Abandoned {
+            last_error: LastError::ChallengeFailed
+        }
+    );
+    assert_eq!(outcome.attempts, 0);
+    assert_eq!(rig.transport.calls(), 4);
+    for request in rig.transport.requests() {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).expect("JSON");
+        assert_eq!(body["challenge"], NONCE);
+    }
+    assert_eq!(rig.clock.sleeps().len(), 3);
+}
+
+/// A short outage during the challenge does not lose the message.
+#[test]
+fn r1_8_a_message_survives_an_outage_during_its_challenge() {
+    let rig = challenge_rig_with(
+        FakeTransport::new(vec![(503, None), (200, None)]).with_body(echo_body()),
+    );
+    let outcome = rig.sender.deliver(&message(NAME_URL));
+    assert_eq!(outcome.action, SendAction::Accepted);
+    assert_eq!(outcome.attempts, 1);
+    assert_eq!(rig.transport.calls(), 3, "two challenges, then the message");
+    assert_eq!(rig.clock.sleeps().len(), 1);
+}
+
+/// A foreign peer is a refusal, not an outage (spec 06 R6.9).
+#[test]
+fn r6_9_a_peer_mismatch_during_the_challenge_is_final() {
+    let rig = challenge_rig_with(FakeTransport::new(vec![(200, None)]).with_peer_mismatch());
     let outcome = rig.sender.deliver(&message(NAME_URL));
     assert_eq!(
         outcome.action,
@@ -293,10 +328,6 @@ fn r5_4_a_challenge_is_never_retried() {
         }
     );
     assert_eq!(rig.transport.calls(), 1);
-    let verdicts = rig.gate.verdicts();
-    assert_eq!(verdicts[0].code, Some("challenge_failed"));
-    assert_eq!(verdicts[0].reason.as_deref(), Some("status"));
-    assert!(rig.clock.sleeps().is_empty());
 }
 
 /// Returns a valid echo of [`NONCE`] as the bytes the transport answers with

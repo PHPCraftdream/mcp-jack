@@ -424,3 +424,29 @@ test("arguments keep the exact raw JSON text (spec 03 section 3)", () => {
     "arguments null is the raw text",
   );
 });
+
+test("the body of an unknown key is not parsed while no invite is live", () => {
+  const h = harness();
+  const k = randomKey();
+  assert.equal(h.state.hasLiveInvite(NOW), false);
+  const code = seedInvite(h);
+  assert.equal(h.state.hasLiveInvite(NOW + 59), true);
+  assert.equal(h.state.hasLiveInvite(NOW + 60), false);
+
+  // The invite lookup runs only after the body was parsed.
+  let lookups = 0;
+  const lookupInvite = h.state.lookupInvite.bind(h.state);
+  h.state.lookupInvite = (id) => {
+    lookups += 1;
+    return lookupInvite(id);
+  };
+  const control = signed(k, { body: enrollBody(k, code) });
+  assert.notEqual(h.verifier.verify(control.req).code, Code.UNKNOWN_KEY);
+  assert.ok(lookups > 0, "the control request must reach the invite lookup");
+
+  lookups = 0;
+  h.state.hasLiveInvite = () => false;
+  const { req } = signed(k, { body: enrollBody(k, code) });
+  assertUnknownKey(h, req, k.kid, "no live invite");
+  assert.equal(lookups, 0);
+});

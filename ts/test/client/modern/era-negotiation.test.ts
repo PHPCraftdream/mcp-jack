@@ -479,3 +479,20 @@ test("era negotiation: an aborted retry restores the confirmed version", async (
   );
   assert.equal(requestsOf(server, "server/discover").length, 4, "era: only the direct negotiation probes, not the refused operation");
 });
+
+test("era negotiation: a tools/call that reads as a misread era is never sent twice", async () => {
+  for (const status of [404, 405, 400]) {
+    const server = newModernServer();
+    server.handle = (req) => {
+      const method = methodOf(req);
+      if (method === "server/discover") return server.sign(200, req.auth, rpcResult(idOf(req), { resultType: "complete" }));
+      if (method === "tools/list") return server.sign(200, req.auth, rpcResult(idOf(req), { tools: [] }));
+      if (method === "tools/call") return server.sign(status, req.auth, LEGACY_ENVELOPE); // the tool already ran
+      return unexpected(req);
+    };
+    const mc = new ModernClient(newModernClient(server, "auto"));
+    await assert.rejects(() => mc.call("tools/call", { name: "svc.pay", arguments: {} }));
+    assert.equal(requestsOf(server, "tools/call").length, 1, `status ${status}`);
+    assert.equal(mc.era, "auto", "the next operation negotiates the era again");
+  }
+});

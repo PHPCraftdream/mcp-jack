@@ -14,7 +14,7 @@ What is implemented now: bbolt-backed durable nonce reservation before authoriza
 - On Windows the CLI's private-file stores fail closed by design; the SDKs are tested on Windows in CI, and their durable stores run there without privacy checks: the operator runs the server under a dedicated user and protects the store directory.
 - Audit delivery is best effort.
 - Rust/TypeScript are covered by deterministic property/mutation tests plus a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign).
-- No human or third-party audit has been done; the only independent reviews are two source-only reviews by an AI reviewer ([record](docs/independent-review.md)).
+- No human or third-party audit has been done; the only independent reviews are source-only AI reviews, the last one an AI security audit on 2026-12-22 ([record](docs/independent-review.md)).
 
 ## Reporting a vulnerability
 

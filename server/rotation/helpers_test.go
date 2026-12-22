@@ -3,15 +3,24 @@ package rotationserver_test
 import (
 	"bytes"
 	"crypto/ed25519"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"sort"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	clientstream "github.com/PHPCraftdream/mcp-jack/client/stream"
 	"github.com/PHPCraftdream/mcp-jack/durable"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
+	"github.com/PHPCraftdream/mcp-jack/server"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/modern"
 	rotationserver "github.com/PHPCraftdream/mcp-jack/server/rotation"
 )
 
@@ -135,4 +144,100 @@ func privateDirectory(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return resolved
+}
+
+const streamRequestBody = `{"jsonrpc":"2.0","id":1,"method":"events/stream","params":{"name":"email.received","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`
+
+func rotationStreamHandler(t *testing.T, f fixture, provider *rotationserver.Provider, inner http.Handler) http.Handler {
+	t.Helper()
+	caller := makeSigner(35)
+	kid := jack.KeyID(caller.PublicKey())
+	state := server.NewMemoryState()
+	if err := state.Update(func(edit *server.StateEdit) error {
+		edit.PutKey(server.RegistryEntry{Kid: kid, PublicKey: jack.EncodeBase64URL(caller.PublicKey()), Name: "caller"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := server.NewVerifier(server.Config{Aud: "provider-test", State: state, Nonces: server.NewNonceStore(), Now: f.now.Load})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := server.NewHandler(server.HandlerConfig{Verifier: verifier, ResponseKeys: provider, Profile: modern.ProfileModern}, inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler
+}
+
+func rotationStreamRequest(t *testing.T, nonceByte byte) (*http.Request, string) {
+	t.Helper()
+	caller := makeSigner(35)
+	kid := jack.KeyID(caller.PublicKey())
+	nonce := jack.EncodeBase64URL(bytes.Repeat([]byte{nonceByte}, 16))
+	auth := jack.RequestAuth{Kid: kid, TS: 1000, Nonce: nonce}
+	auth.Sig = jack.EncodeBase64URL(ed25519.Sign(caller.key, []byte(jack.RequestSigningString("POST", "/mcp", "provider-test", kid, 1000, nonce, []byte(streamRequestBody)))))
+	request := httptest.NewRequest("POST", "/mcp", strings.NewReader(streamRequestBody))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Jack-Auth", jack.FormatRequestAuth(auth))
+	request.Header.Set("Jack-Accept", "s1")
+	request.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	request.Header.Set("Mcp-Method", "events/stream")
+	request.Header.Set("Mcp-Name", "email.received")
+	return request, auth.Sig
+}
+
+func rotationStreamTimestamps(body []byte) []int64 {
+	matches := regexp.MustCompile(`,ts=([0-9]+)`).FindAllStringSubmatch(string(body), -1)
+	timestamps := make([]int64, 0, len(matches))
+	for _, match := range matches {
+		var timestamp int64
+		for _, digit := range match[1] {
+			timestamp = timestamp*10 + int64(digit-'0')
+		}
+		timestamps = append(timestamps, timestamp)
+	}
+	return timestamps
+}
+
+func assertRotationStreamTimestamps(t *testing.T, body []byte, min, max int64) {
+	t.Helper()
+	timestamps := rotationStreamTimestamps(body)
+	if len(timestamps) == 0 {
+		t.Fatal("stream has no timestamps")
+	}
+	for index, timestamp := range timestamps {
+		if timestamp < min || timestamp > max {
+			t.Fatalf("stream timestamp[%d]=%d outside [%d,%d]", index, timestamp, min, max)
+		}
+		if index > 0 && timestamp < timestamps[index-1] {
+			t.Fatalf("stream timestamps decreased: %v", timestamps)
+		}
+	}
+}
+
+func rotationStreamHeaders(header http.Header) []clientstream.Header {
+	names := make([]string, 0, len(header))
+	for name := range header {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var headers []clientstream.Header
+	for _, name := range names {
+		for _, value := range header[name] {
+			headers = append(headers, clientstream.Header{Name: name, Value: value})
+		}
+	}
+	return headers
+}
+
+// releaseOnCleanup returns an idempotent release of a held stream handler and
+// also runs it on cleanup, so a failed test never leaves the handler holding
+// the serving lease that the store Close waits for.
+func releaseOnCleanup(t *testing.T, held chan struct{}) func() {
+	t.Helper()
+	var once sync.Once
+	release := func() { once.Do(func() { close(held) }) }
+	t.Cleanup(release)
+	return release
 }

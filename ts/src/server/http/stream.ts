@@ -252,7 +252,7 @@ export interface StreamHandoff {
   /** The request's tool name, reported to the rotation response gate. */
   readonly tool: string;
   /** 3.1/5.1: the one key of this stream and its open timestamp; undefined is the unsigned 503. */
-  readonly openKey: () => { readonly key: StreamSigningKey; readonly openerTs: number } | undefined;
+  readonly openKey: () => { readonly key: StreamSigningKey; readonly openerTs: number; readonly release?: () => void } | undefined;
   /** The signed v1 429 of an identity at its 3.3 limit. */
   readonly refuseLimit: () => Response;
   /** The unsigned 503 of a key that cannot be opened (writeAuthorized's refusal). */
@@ -308,6 +308,14 @@ export function startSignedStream(handoff: StreamHandoff): Response {
   if (opened === undefined) {
     return failedOpen();
   }
+  // The key lease and the slot are released together, whichever way the stream ends.
+  const releaseAll = (): void => {
+    try {
+      opened.release?.();
+    } finally {
+      release();
+    }
+  };
   try {
     // 2.5: the signer of this one stream, on the sid already drawn.
     const signer = new StreamSigner({
@@ -339,8 +347,8 @@ export function startSignedStream(handoff: StreamHandoff): Response {
       // 3.3/3.7: the pump closes once, releasing the slot and cancelling the
       // handler whichever way the stream ends.
       onClose: (): void => {
-        release();
         abort.abort();
+        releaseAll();
       },
     });
     // 2.1: a stream carries only its own headers; the open value is the single
@@ -354,8 +362,8 @@ export function startSignedStream(handoff: StreamHandoff): Response {
     headers.delete("content-length");
     return new Response(pump.pump(resp.body), { status: 200, headers });
   } catch (error) {
-    // A stream that cannot be built must not hold a slot or a handler.
-    release();
+    // A stream that cannot be built must not hold a slot, a key lease or a handler.
+    releaseAll();
     abort.abort();
     cancelHandler();
     throw error;

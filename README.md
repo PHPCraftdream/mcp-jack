@@ -144,7 +144,7 @@ The server can rotate its response-signing key without re-pinning clients. One `
 | 6 | On Windows the CLI stores fail closed by design; the SDKs are tested on Windows and macOS in CI, and their durable nonce and rotation stores run on Linux (strict profile), on Windows (Windows profile) and on every other platform (portable profile), with no privacy checks outside Linux (the operator protects the store directory). |
 | 7 | Audit delivery is best effort. |
 | 8 | Rust and TypeScript are covered by deterministic property/mutation tests and a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign). |
-| 9 | The release has had no human or third-party audit. It has had an internal pre-review ([docs/security-review-package.md](docs/security-review-package.md)) and an independent AI review that read the source without running it ([docs/independent-review.md](docs/independent-review.md)). |
+| 9 | The release has had no human or third-party audit. It has had an internal pre-review ([docs/security-review-package.md](docs/security-review-package.md)) and AI reviews and an AI security audit that read the source without running it ([docs/independent-review.md](docs/independent-review.md)). |
 | 10 | All three SDKs ship the durable nonce store (file-backed stores on Linux, Windows and, via the portable profile, macOS and every other platform; explicit opt-in; no privacy checks outside Linux). The operator recovery CLI commands exist only in the Go `jack` CLI; Rust and TypeScript expose library recovery functions only. |
 | 11 | A forward clock jump latches the durable stores unsafe for good and no command in any SDK clears the latch, and unauthenticated load is limited only by the gateway's global admission limits; see "Operational limits to plan for" in [docs/operations.md](docs/operations.md). |
 
@@ -158,7 +158,7 @@ See also [docs/operations.md](docs/operations.md) and [docs/threat-model.md](doc
 | [docs/compatibility.md](docs/compatibility.md) | supported MCP revisions, modern profile and interop evidence scope |
 | [docs/threat-model.md](docs/threat-model.md) | threat model |
 | [docs/security-review-package.md](docs/security-review-package.md) | internal pre-review findings, SDK divergences and questions for an external reviewer |
-| [docs/independent-review.md](docs/independent-review.md) | result of the independent AI review: findings, coverage, dispositions |
+| [docs/independent-review.md](docs/independent-review.md) | results of the AI reviews and the AI security audit: findings, coverage, dispositions |
 | [docs/cross-language-conformance.md](docs/cross-language-conformance.md) | audit of what proves that Go, Rust and TypeScript behave identically: rules, shared vectors, interop coverage, gaps |
 | [SECURITY.md](SECURITY.md) | security policy |
 | [CHANGELOG.md](CHANGELOG.md) | repository history and unreleased changes |

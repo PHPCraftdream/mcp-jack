@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/command"
@@ -196,7 +197,7 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 		return command.ErrConfig
 	}
 	previouslyAccepted, previouslyTerminated := restoreReceiverState(stateData)
-	f, e := os.OpenFile(c.StateFile, os.O_WRONLY|os.O_APPEND, 0600)
+	f, e := openReceiptLog(c.StateFile)
 	if e != nil {
 		return command.ErrConfig
 	}
@@ -245,45 +246,14 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 		cardSource = src
 		keys = src
 	}
+	sink := &receiptSink{log: f, out: out, receipts: receipts, failed: make(chan struct{})}
 	jackCfg := (*webhook.JackConfig)(nil)
 	if c.JackAudience != "" {
 		jackCfg = &webhook.JackConfig{Aud: c.JackAudience, CallbackURLs: callbacks}
 	}
 	r, e := webhook.NewReceiver(webhook.ReceiverConfig{Secrets: secrets, Routed: routed, PreviouslyAccepted: previouslyAccepted, PreviouslyTerminated: previouslyTerminated, Keys: keys, EnforceServerIdentity: c.EnforceServerIdentity, MCPServerKID: c.MCPServerKID, MCPServerPublicKey: c.MCPServerPublicKey, Jack: jackCfg, WebhookKey: webhook.WebhookKeyCheck{Required: len(c.WebhookKeyCheck) > 0, ToolResult: c.WebhookKeyCheck}, Enqueue: func(m webhook.ReceivedMessage) error {
 		// The SDK has authenticated and validated this receipt before Enqueue.
-		// Persist only previously unseen IDs; SDK ACK semantics remain its own.
-		key := receiptKey(m.SubscriptionID, m.WebhookID)
-		if receipts[key] {
-			return nil
-		}
-		line, er := json.Marshal(receipt{SubscriptionID: m.SubscriptionID, WebhookID: m.WebhookID, Kind: m.Kind, Message: m.Raw})
-		if er != nil || int64(fSize(f))+int64(len(line))+1 > stateLimit {
-			return errors.New("enqueue failed")
-		}
-		line = append(line, '\n')
-		n, er := f.Write(line)
-		if er != nil || n != len(line) || f.Sync() != nil {
-			return errors.New("enqueue failed")
-		}
-		receipts[key] = true
-		if m.Kind == "event" {
-			output, er := json.Marshal(struct {
-				SubscriptionID string          `json:"subscription_id"`
-				Event          json.RawMessage `json:"event"`
-			}{m.SubscriptionID, m.Raw})
-			if er != nil {
-				return errors.New("enqueue failed")
-			}
-			output = append(output, '\n')
-			n, er = out.Write(output)
-			if er != nil || n != len(output) {
-				return errors.New("enqueue failed")
-			}
-			if f, ok := out.(interface{ Flush() }); ok {
-				f.Flush()
-			}
-		}
-		return nil
+		return sink.record(m)
 	}})
 	if e != nil {
 		return command.ErrConfig
@@ -336,11 +306,108 @@ func eventsReceive(ctx context.Context, args []string, out io.Writer) error {
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
 		return nil
+	case <-sink.failed:
+		_ = server.Close()
+		return errOutput
 	case serveErr := <-serveErr:
 		if errors.Is(serveErr, http.ErrServerClosed) {
 			return nil
 		}
 		return command.ErrConfig
+	}
+}
+
+// errOutput ends the command: an event could not be handed over, or the
+// receipt log could not be restored after a failed write.
+var errOutput = errors.New("event output or receipt log failed")
+
+// openReceiptLog opens the existing log. It is written at explicit offsets
+// under the exclusive state lock: with O_APPEND a file cannot be truncated on
+// Windows, and a failed record could not be rolled back.
+func openReceiptLog(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY, 0600)
+}
+
+// receiptLog is the log file; records are only added at its end.
+type receiptLog interface {
+	io.WriterAt
+	Stat() (os.FileInfo, error)
+	Truncate(size int64) error
+	Sync() error
+}
+
+// receiptSink stores one accepted delivery and prints it. A delivery that was
+// not stored and printed leaves no record, so the sender's retry is processed.
+type receiptSink struct {
+	mu       sync.Mutex
+	log      receiptLog
+	out      io.Writer
+	receipts map[string]bool
+	broken   bool
+	failed   chan struct{}
+}
+
+func (s *receiptSink) record(m webhook.ReceivedMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refused := errors.New("enqueue failed")
+	key := receiptKey(m.SubscriptionID, m.WebhookID)
+	if s.broken {
+		return refused
+	}
+	if s.receipts[key] {
+		return nil
+	}
+	line, err := json.Marshal(receipt{SubscriptionID: m.SubscriptionID, WebhookID: m.WebhookID, Kind: m.Kind, Message: m.Raw})
+	if err != nil {
+		return refused
+	}
+	var output []byte
+	if m.Kind == "event" {
+		output, err = json.Marshal(struct {
+			SubscriptionID string          `json:"subscription_id"`
+			Event          json.RawMessage `json:"event"`
+		}{m.SubscriptionID, m.Raw})
+		if err != nil {
+			return refused
+		}
+		output = append(output, '\n')
+	}
+	info, err := s.log.Stat()
+	if err != nil || info.Size()+int64(len(line))+1 > stateLimit {
+		return refused
+	}
+	line = append(line, '\n')
+	if n, err := s.log.WriteAt(line, info.Size()); err != nil || n != len(line) || s.log.Sync() != nil {
+		if !s.rollback(info.Size()) {
+			s.fail()
+		}
+		return refused
+	}
+	if len(output) != 0 {
+		if n, err := s.out.Write(output); err != nil || n != len(output) {
+			s.rollback(info.Size())
+			s.fail()
+			return refused
+		}
+		if f, ok := s.out.(interface{ Flush() }); ok {
+			f.Flush()
+		}
+	}
+	s.receipts[key] = true
+	return nil
+}
+
+// rollback removes a record that was not completed.
+func (s *receiptSink) rollback(size int64) bool {
+	return s.log.Truncate(size) == nil && s.log.Sync() == nil
+}
+
+// fail stops the command; the caller holds the lock.
+func (s *receiptSink) fail() {
+	if !s.broken {
+		s.broken = true
+		close(s.failed)
 	}
 }
 
@@ -406,14 +473,6 @@ func restoreReceiverState(data []byte) (accepted, terminated []string) {
 
 func receiptKey(_, webhookID string) string {
 	return webhookID
-}
-
-func fSize(f *os.File) int64 {
-	info, err := f.Stat()
-	if err != nil {
-		return stateLimit
-	}
-	return info.Size()
 }
 
 func refreshServerCard(ctx context.Context, source *webhook.CardSource, done chan<- struct{}) {

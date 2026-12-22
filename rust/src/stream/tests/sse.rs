@@ -413,3 +413,56 @@ fn empty_pushes_do_not_create_chunks() {
     assert_eq!(reader.arrival_at(0), 7);
     assert_eq!(reader.total_bytes(), 9);
 }
+
+/// 2.17 bounds the data value, not the lines it is split into.
+#[test]
+fn capped_reader_accepts_many_short_data_lines() {
+    const LINES: usize = 20_000;
+    let mut reader = SseReader::with_max_pending_bytes(1024 * 1024);
+    let mut body = b"data: ab\n".repeat(LINES);
+    body.push(b'\n');
+    let events = reader.push(&body, 0);
+    assert!(!reader.too_large());
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].lines.len(),
+        1,
+        "the data lines are one joined value"
+    );
+    assert_eq!(
+        events[0].lines[0].value,
+        vec![b"ab".as_slice(); LINES].join(&b'\n')
+    );
+}
+
+/// Ignored and repeated fields cost no memory, and an event built only from them ends at the
+/// same framing bound as in Go and TypeScript.
+#[test]
+fn capped_reader_does_not_retain_ignored_fields() {
+    const CAP: usize = 4096;
+    let mut reader = SseReader::with_max_pending_bytes(CAP);
+    for line in ["x: 1\n", "id: 1\n", "event: message\n", "x: \u{e9}\n"] {
+        assert!(reader.push(line.repeat(1_000).as_bytes(), 0).is_empty());
+        assert!(
+            reader.buffered_bytes() < 4096,
+            "{}",
+            reader.buffered_bytes()
+        );
+    }
+    assert!(!reader.too_large());
+    let events = reader.push(b"data: d\n\n", 0);
+    let count = |name: &[u8]| {
+        events[0]
+            .lines
+            .iter()
+            .filter(|line| line.name == name)
+            .count()
+    };
+    assert_eq!((count(b"id"), count(b"event"), count(b"data")), (2, 2, 1));
+
+    assert!(reader.push(&b"x\n".repeat(4 * CAP + 2049), 0).is_empty());
+    assert!(
+        reader.too_large(),
+        "8 * cap + 4096 wire bytes bound one event"
+    );
+}

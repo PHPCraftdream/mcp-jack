@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/durable/internal/ownedfile"
 	"github.com/PHPCraftdream/mcp-jack/durable/internal/testfixture"
@@ -503,5 +504,93 @@ func TestServerStoreSnapshotCheckRacesWithCommit(t *testing.T) {
 	stop.Wait()
 	if store.fenced.Load() {
 		t.Fatal("healthy store fenced by concurrent Check")
+	}
+}
+
+// TestServerStoreKnownCutoffDoesNotReadTheStore pins the cost of an open
+// stream: the cutoff comes from memory, follows a publication and is an error
+// on an unusable store.
+func TestServerStoreKnownCutoffDoesNotReadTheStore(t *testing.T) {
+	store, _, _, _, signer := testServerOwner(t)
+	snapshot, _, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid := snapshot.Public.Keys[0].KID
+	if _, known, err := store.KnownCutoff(kid); known || err != nil {
+		t.Fatalf("before a publication: known=%v err=%v", known, err)
+	}
+	clock, err := store.CheckSnapshotClock(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := extendServer(t, snapshot, clock, signer)
+	if err := store.CompareAndSwap(snapshot, desired, clock); err != nil {
+		t.Fatal(err)
+	}
+	want := *desired.Public.Keys[0].KnownCutoff
+
+	// Every read of the store needs this lock.
+	store.check.Lock()
+	type answer struct {
+		cutoff int64
+		known  bool
+		err    error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		cutoff, known, err := store.KnownCutoff(kid)
+		answers <- answer{cutoff, known, err}
+	}()
+	select {
+	case got := <-answers:
+		store.check.Unlock()
+		if got != (answer{want, true, nil}) {
+			t.Fatalf("KnownCutoff = %+v, want %d", got, want)
+		}
+	case <-time.After(10 * time.Second):
+		store.check.Unlock()
+		t.Fatal("KnownCutoff reads the store")
+	}
+	store.Fence()
+	if _, _, err := store.KnownCutoff(kid); err == nil {
+		t.Fatal("a fenced store reports a cutoff")
+	}
+}
+
+// TestServerStoreRefusesARingThatWouldFillTheFile pins that the size limit is
+// checked before the commit: the store stays usable and reopens clean.
+func TestServerStoreRefusesARingThatWouldFillTheFile(t *testing.T) {
+	limit := maxRingBytes
+	t.Cleanup(func() { maxRingBytes = limit })
+	store, path, options, _, signer := testServerOwner(t)
+	snapshot, _, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock, err := store.CheckSnapshotClock(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := extendServer(t, snapshot, clock, signer)
+	encoded, err := rotation.EncodeServerSnapshot(desired, options.Binding, options.Window, options.Checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxRingBytes = len(encoded) - 1
+	requireServerCode(t, store.CompareAndSwap(snapshot, desired, clock), "rotation_state_unavailable")
+	maxRingBytes++
+	if err := store.CompareAndSwap(snapshot, desired, clock); err != nil {
+		t.Fatalf("a ring at the limit: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenServer(path, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

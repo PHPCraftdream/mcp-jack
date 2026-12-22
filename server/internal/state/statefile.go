@@ -324,6 +324,13 @@ func (s *FileState) LookupInvite(inviteID string) (InviteRecord, bool) {
 	return lookupInvite(s.invites, inviteID)
 }
 
+// HasLiveInvite reports whether any invite is still valid at now.
+func (s *FileState) HasLiveInvite(now int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return hasLiveInvite(s.invites, now)
+}
+
 // Update runs update on a deep copy of the state; on error nothing is
 // written and the error is returned unchanged. On success the new state is
 // written atomically to the file (temp file in the same directory, fsync,

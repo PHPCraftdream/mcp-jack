@@ -254,3 +254,61 @@ fn enrollment_with_duplicate_members_is_unknown_key() {
     assert_eq!(res.code, codes::UNKNOWN_KEY);
     assert!(!res.nonce_recorded);
 }
+
+/// Answers the cheap check with "none" and counts the lookups that only
+/// happen after the body was parsed.
+struct NoLiveInvites(Arc<dyn StateStore>, std::sync::atomic::AtomicUsize);
+
+impl StateStore for NoLiveInvites {
+    fn view(&self) -> crate::server::state::StateView {
+        self.0.view()
+    }
+    fn lookup(&self, kid: &str) -> Option<RegistryEntry> {
+        self.0.lookup(kid)
+    }
+    fn lookup_invite(&self, invite_id: &str) -> Option<InviteRecord> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.lookup_invite(invite_id)
+    }
+    fn has_live_invite(&self, _: i64) -> bool {
+        false
+    }
+    fn update(
+        &self,
+        f: &mut dyn FnMut(&mut crate::server::state::StateEdit) -> Result<(), JackError>,
+    ) -> Result<(), JackError> {
+        self.0.update(f)
+    }
+}
+
+/// Reaching the invite lookup would mean that the body of an unauthenticated
+/// caller was parsed although no invite is live.
+#[test]
+fn unknown_key_body_is_not_parsed_without_a_live_invite() {
+    let (key, entry) = test_key("carol");
+    let memory: Arc<dyn StateStore> = Arc::new(MemoryState::new());
+    assert!(!memory.has_live_invite(NOW));
+    add_invite(&memory, NOW + 60);
+    assert!(memory.has_live_invite(NOW + 59));
+    assert!(!memory.has_live_invite(NOW + 60));
+
+    let body = call_body(TOOL_ENROLL, Some(&enroll_args(&entry.public_key)));
+    let request = signed(
+        "POST",
+        "/mcp",
+        body.as_bytes(),
+        &key,
+        &entry.kid,
+        NOW,
+        &nonce(1),
+    );
+    let control = verifier(config(NOW, Arc::clone(&memory), Some(stub()))).verify(&request);
+    assert_ne!(control.code, codes::UNKNOWN_KEY, "the control must enroll");
+
+    let store = Arc::new(NoLiveInvites(memory, Default::default()));
+    let state: Arc<dyn StateStore> = Arc::clone(&store) as _;
+    let refused = verifier(config(NOW, state, Some(stub()))).verify(&request);
+    assert_eq!(refused.code, codes::UNKNOWN_KEY);
+    assert!(!refused.nonce_recorded);
+    assert_eq!(store.1.load(Ordering::SeqCst), 0, "the body was parsed");
+}

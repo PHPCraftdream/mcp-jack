@@ -419,7 +419,7 @@ The annotation is the `x-mcp-header` keyword of a property *schema*. A member wh
 
 The `tchar` set is ``! # $ % & ' * + - . ^ _ ` | ~``, DIGIT and ALPHA.
 
-- Chains of `properties` may be arbitrarily deep (`properties.a.properties.b` is valid).
+- Chains of `properties` may be deep (`properties.a.properties.b` is valid), up to 128 property names. A request body nests at most 128 levels ([02-authorization.md](02-authorization.md) section 4), so no request can carry an argument below that; an annotation there is `annotation_not_statically_reachable`.
 - Validation is positional: where the annotation sits, not whether a value is reachable at run time.
 - When one definition violates several constraints the tool is excluded either way and which token is reported is *informative*.
 The same validation applies to an event type descriptor's `inputSchema` in an `events/list` result (`C11`).

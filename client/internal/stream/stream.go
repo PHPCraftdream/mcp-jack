@@ -321,6 +321,9 @@ func (s *Stream) read() {
 		}
 		if err != nil {
 			switch {
+			case s.timedOut.Load() && s.v.Complete():
+				// A connection held open after a verified end frame is a
+				// complete stream, not an idle one.
 			case s.timedOut.Load():
 				s.err = s.v.ObserveLive(s.idle + time.Millisecond)
 			case s.closedFlag():

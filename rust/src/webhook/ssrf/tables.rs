@@ -45,11 +45,12 @@ pub const IPV4_BLOCKS: [(&str, &str, bool); 27] = [
 
 /// IPv6 special-purpose blocks (spec 06 R6.6): `(cidr, reason, globally
 /// reachable)`, with the same decision rule as `IPV4_BLOCKS`.
-pub const IPV6_BLOCKS: [(&str, &str, bool); 27] = [
+pub const IPV6_BLOCKS: [(&str, &str, bool); 29] = [
     ("::/128", "unspecified", false),
     ("::1/128", "loopback", false),
     ("::/96", "ipv4_compatible_deprecated", false),
     ("::ffff:0:0/96", "ipv4_mapped", false),
+    ("::ffff:0:0:0/96", "ipv4_translated", false),
     ("64:ff9b::/96", "nat64_well_known", true),
     ("64:ff9b:1::/48", "nat64_local_use", false),
     ("100::/64", "discard_only", false),
@@ -72,6 +73,7 @@ pub const IPV6_BLOCKS: [(&str, &str, bool); 27] = [
     ("5f00::/16", "srv6_sid", false),
     ("fc00::/7", "unique_local", false),
     ("fe80::/10", "link_local", false),
+    ("fec0::/10", "site_local_deprecated", false),
     ("ff00::/8", "multicast", false),
 ];
 

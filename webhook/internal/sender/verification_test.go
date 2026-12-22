@@ -289,14 +289,13 @@ func TestSenderChallengeRefusalsAreFinal(t *testing.T) {
 		accept *endpoint.Error
 		want   string
 	}{
-		{name: "status with failed body", res: &delivery.Response{Status: 500}, err: &delivery.Error{Code: "timeout"}, want: "challenge_failed"},
+		{name: "status with failed body", res: &delivery.Response{Status: 404}, err: &delivery.Error{Code: "timeout"}, want: "challenge_failed"},
 		{name: "returned redirect status", res: &delivery.Response{Status: 302}, want: "challenge_failed"},
 		{name: "wrong echo", res: &delivery.Response{Status: 200, Body: []byte(`{"challenge":"wrong"}`)}, want: "challenge_failed"},
 		{name: "invalid JSON", res: &delivery.Response{Status: 200, Body: []byte(`{"challenge":`)}, want: "challenge_failed"},
 		{name: "oversize", res: &delivery.Response{Status: 200}, err: &delivery.Error{Code: "too_large"}, want: "challenge_failed"},
-		{name: "connection refused", err: &delivery.Error{Code: "connection_refused"}, want: "connection_refused"},
-		{name: "timeout", err: &delivery.Error{Code: "timeout"}, want: "timeout"},
-		{name: "TLS failure", err: &delivery.Error{Code: "tls_error"}, want: "tls_error"},
+		{name: "blocked address", err: &delivery.Error{Code: "blocked_address"}, want: "connection_refused"},
+		{name: "rebinding", err: &delivery.Error{Code: "dns_rebinding"}, want: "connection_refused"},
 		{name: "refused redirect", err: &delivery.Error{Code: "redirect_refused", Reason: "status_302"}, want: "http_4xx"},
 		{name: "Accept refuses", res: &delivery.Response{Status: 200, Body: []byte(`{"challenge":"` + verificationNonce + `"}`)},
 			accept: &endpoint.Error{Code: "challenge_failed", Reason: "expired"}, want: "challenge_failed"},
@@ -340,6 +339,74 @@ func TestSenderChallengeRefusalsAreFinal(t *testing.T) {
 				t.Errorf("Attempt: total Covers = %d, POSTs = %d; want two of each", covers, posts)
 			}
 		})
+	}
+}
+
+// An endpoint that could not be asked for its challenge is asked again at the
+// next R1.8 slot: a short outage must not lose the message.
+func TestSenderRetriesAnUnavailableChallenge(t *testing.T) {
+	for name, outage := range map[string]struct {
+		res  *delivery.Response
+		err  *delivery.Error
+		want string
+	}{
+		"server error":       {res: &delivery.Response{Status: 503}, want: "challenge_failed"},
+		"rate limit":         {res: &delivery.Response{Status: 429}, want: "challenge_failed"},
+		"connection refused": {err: &delivery.Error{Code: "connection_refused"}, want: "connection_refused"},
+		"timeout":            {err: &delivery.Error{Code: "timeout"}, want: "timeout"},
+		"TLS failure":        {err: &delivery.Error{Code: "tls_error"}, want: "tls_error"},
+	} {
+		for _, recovers := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/recovers=%v", name, recovers), func(t *testing.T) {
+				now := int64(1_000_000)
+				verified := false
+				cfg := profileSenderConfig()
+				cfg.Now = func() int64 { return now }
+				var sleeps []time.Duration
+				cfg.Sleep = func(_ context.Context, d time.Duration) error {
+					sleeps = append(sleeps, d)
+					now += int64(d / time.Second)
+					return nil
+				}
+				cfg.Verifier = &stubGate{
+					covers: func(context.Context, string, string, time.Duration) *endpoint.Error {
+						return &endpoint.Error{Code: "challenge_failed", Reason: "no_route"}
+					},
+					accept: func(string, string, string, string, time.Duration) *endpoint.Error {
+						verified = true
+						return nil
+					},
+					fresh: func(string, string) bool { return verified },
+				}
+				s := newProfileSender(t, cfg)
+				msg := profileSenderMessage()
+				challenges, events := 0, 0
+				sender.UseDeliveryForTest(s, func(req *http.Request, _ int64) (*delivery.Response, *delivery.Error) {
+					if bytes.Equal(readSenderRequest(t, req), msg.Body) {
+						events++
+						return &delivery.Response{Status: 200}, nil
+					}
+					challenges++
+					if recovers && challenges == 2 {
+						return &delivery.Response{Status: 200, Body: []byte(`{"challenge":"` + verificationNonce + `"}`)}, nil
+					}
+					return outage.res, outage.err
+				})
+				got := s.Deliver(t.Context(), msg)
+				if recovers {
+					if want := (sender.Result{Accepted: true, Attempts: 1, Status: 200}); got != want || events != 1 || challenges != 2 {
+						t.Fatalf("Deliver = %+v, events = %d, challenges = %d; want %+v after two challenges", got, events, challenges, want)
+					}
+					if !slices.Equal(sleeps, []time.Duration{30 * time.Second}) {
+						t.Fatalf("sleeps = %v, want the R1.8 slot", sleeps)
+					}
+					return
+				}
+				if want := (sender.Result{LastError: outage.want}); got != want || events != 0 || challenges != 4 {
+					t.Fatalf("Deliver = %+v, events = %d, challenges = %d; want %+v after four challenges", got, events, challenges, want)
+				}
+			})
+		}
 	}
 }
 

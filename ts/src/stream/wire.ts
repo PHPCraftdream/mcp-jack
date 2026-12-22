@@ -178,6 +178,12 @@ export class StreamEventReader {
   private readonly bomPrefix: number[] = [];
   private finished = false;
   private heldCrBlankLine = false;
+  private invalidIgnored = false;
+  // The joined data value of a bounded event: `dataLen` live bytes of `data`,
+  // standing for the line at `dataIndex`.
+  private data: Uint8Array = EMPTY;
+  private dataLen = 0;
+  private dataIndex = -1;
 
   /** An absent `maxEventBytes` keeps the unbounded buffering a test helper relies on. */
   constructor(options?: { readonly maxEventBytes?: number }) {
@@ -306,6 +312,49 @@ export class StreamEventReader {
     this.len = need;
   }
 
+  /**
+   * Adds one field line to the event. A bounded reader keeps only as many
+   * lines other than `data` as `parseStreamFrame` needs to refuse a repeated
+   * or malformed one, and joins the `data` lines at once (2.10), so memory
+   * follows the data value and not the number of lines.
+   */
+  private retain(line: StreamLine): void {
+    if (this.maxEventBytes === Infinity) {
+      this.lines.push(line);
+      return;
+    }
+    if (line.name === "data") {
+      if (this.dataIndex < 0) {
+        this.dataIndex = this.lines.length;
+        this.lines.push(line);
+        this.data = line.value;
+        this.dataLen = line.value.length;
+        return;
+      }
+      const need = this.dataLen + 1 + line.value.length;
+      if (need > this.data.length) {
+        const grown = new Uint8Array(Math.max(need, this.data.length * 2, 64));
+        grown.set(this.data.subarray(0, this.dataLen));
+        this.data = grown;
+      }
+      this.data[this.dataLen] = LF;
+      this.data.set(line.value, this.dataLen + 1);
+      this.dataLen = need;
+      return;
+    }
+    if (this.lines.length > 0) {
+      const known = line.name === "event" || line.name === "jack" || line.name === "id" || line.name === "retry";
+      if (known) {
+        if (this.lines.filter((other) => other.name === line.name).length >= 2) return;
+      } else if (decodeUtf8Strict(line.value) !== null || this.invalidIgnored) {
+        return; // 2.13: ignored; 2.10: one invalid value is enough to refuse the frame.
+      } else {
+        this.invalidIgnored = true;
+      }
+    }
+    this.lines.push(line);
+  }
+
   private scan(): StreamLine[][] {
     const buf = this.buf;
     const len = this.len;
@@ -337,16 +386,22 @@ export class StreamEventReader {
       if (contentEnd === start) {
         // A blank line ends an event only after at least one field line (2.6).
         if (this.lines.length > 0) {
+          if (this.dataIndex >= 0) {
+            this.lines[this.dataIndex] = { name: "data", value: this.data.subarray(0, this.dataLen) };
+          }
           events.push(this.lines);
           this.lines = [];
+          this.dataIndex = -1;
+          this.data = EMPTY;
           this.eventBytes = 0;
+          this.invalidIgnored = false;
         }
       } else if (buf[start] === COLON) {
         // 2.12: a comment belongs to no event and is dropped unread, so its
         // bytes count towards neither the event nor the cap.
       } else {
         // A copy, not a view: compaction rewrites this buffer in place.
-        this.lines.push(splitField(buf.slice(start, contentEnd)));
+        this.retain(splitField(buf.slice(start, contentEnd)));
         this.eventBytes += termEnd - start;
       }
       i = termEnd;

@@ -427,6 +427,42 @@ fn hidden_nesting_is_refused_before_and_after_authentication() {
     }
 }
 
+// serde_json refuses its private name as the first member of any object it
+// captures raw. The modern rules parse the same bytes the same way, so a body
+// they could not read must never be accepted here.
+#[test]
+fn private_serde_json_name_is_refused_only_as_a_first_member() {
+    const NAME: &str = r#""$serde_json::private::RawValue":"{}""#;
+    let (key, alice) = test_key("alice");
+    let v = verifier(config(NOW, seeded_state(&[&alice]), None));
+    for (n, (params, accepted)) in (0u64..).zip([
+        (format!("{{{NAME}}}"), false),
+        (format!(r#"{{{NAME},"a":1}}"#), false),
+        (format!(r#"{{"a":[{{{NAME}}}]}}"#), false),
+        (format!(r#"{{"a":1,{NAME}}}"#), true),
+    ]) {
+        let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{params}}}"#);
+        let req = signed(
+            "POST",
+            "/mcp",
+            body.as_bytes(),
+            &key,
+            &alice.kid,
+            NOW,
+            &nonce(130 + n),
+        );
+        let res = v.verify(&req);
+        assert_eq!(res.accepted, accepted, "{params}");
+        if !accepted {
+            assert_eq!(
+                (res.http_status, res.code.as_str()),
+                (400, codes::INVALID_REQUEST),
+                "{params}"
+            );
+        }
+    }
+}
+
 // Later stages parse the whole body as `Value`; the locked serde_json must survive it.
 #[test]
 fn hidden_nesting_does_not_overflow_a_value_parse() {

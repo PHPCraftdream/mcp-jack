@@ -19,7 +19,7 @@ import { MemoryState } from "../../../src/server/registry/state.js";
 import { Verifier } from "../../../src/server/verify.js";
 import type { DurableAdmission } from "../../../src/server/durable/admission.js";
 import { jackFetchHandler } from "../../../src/server/http/fetch.js";
-import type { HandlerConfig } from "../../../src/server/http/fetch.js";
+import type { HandlerConfig, ResponseKeyProvider } from "../../../src/server/http/fetch.js";
 import type { StreamServerOptions } from "../../../src/server/http/stream.js";
 import { parseStreamFrame, StreamEventReader } from "../../../src/stream/wire.js";
 import type { StreamFrame } from "../../../src/stream/wire.js";
@@ -114,6 +114,8 @@ export interface StreamHarnessOptions {
    * set, the verifier reserves in this store and wires no volatile nonce store.
    */
   readonly durable?: DurableAdmission;
+  /** Signs with a rotation ring instead of the static `svc` key. */
+  readonly rotationKeys?: ResponseKeyProvider;
 }
 
 /** What `newStreamServer` exposes to a test. */
@@ -156,7 +158,7 @@ export function newStreamServer(options: StreamHarnessOptions = {}): StreamHarne
   const server = seedByName(SERVER_KEY_NAME);
   const config: HandlerConfig = {
     verifier,
-    serverKey: server.seed,
+    ...(options.rotationKeys === undefined ? { serverKey: server.seed } : { rotationKeys: options.rotationKeys }),
     profile: options.profile ?? "modern",
     streams: options.streams ?? {},
   };

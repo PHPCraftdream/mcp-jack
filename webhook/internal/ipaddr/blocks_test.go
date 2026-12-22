@@ -19,8 +19,11 @@ type wantRow struct {
 	reachable bool
 }
 
-// registryRowCount is the number of rows R6.5 and R6.6 each require.
-const registryRowCount = 27
+// The number of rows R6.5 and R6.6 require.
+const (
+	v4RowCount = 27
+	v6RowCount = 29
+)
 
 var wantV4Rows = []wantRow{
 	{"0.0.0.0/8", "this_network", false},
@@ -57,6 +60,7 @@ var wantV6Rows = []wantRow{
 	{"::1/128", "loopback", false},
 	{"::/96", "ipv4_compatible_deprecated", false},
 	{"::ffff:0:0/96", "ipv4_mapped", false},
+	{"::ffff:0:0:0/96", "ipv4_translated", false},
 	{"64:ff9b::/96", "nat64_well_known", true},
 	{"64:ff9b:1::/48", "nat64_local_use", false},
 	{"100::/64", "discard_only", false},
@@ -79,6 +83,7 @@ var wantV6Rows = []wantRow{
 	{"5f00::/16", "srv6_sid", false},
 	{"fc00::/7", "unique_local", false},
 	{"fe80::/10", "link_local", false},
+	{"fec0::/10", "site_local_deprecated", false},
 	{"ff00::/8", "multicast", false},
 }
 
@@ -243,15 +248,15 @@ func wantIPv6Array(t *testing.T, b []byte) [16]byte {
 // the first and last address of every row against the deepest expected row, the
 // two inheriting chains of R6.7 and the worked examples of R6.7.
 func TestIPAddrBlockTables(t *testing.T) {
-	if len(wantV4Rows) != registryRowCount || len(wantV6Rows) != registryRowCount {
-		t.Fatalf("test tables hold %d and %d rows, want %d each",
-			len(wantV4Rows), len(wantV6Rows), registryRowCount)
+	if len(wantV4Rows) != v4RowCount || len(wantV6Rows) != v6RowCount {
+		t.Fatalf("test tables hold %d and %d rows, want %d and %d",
+			len(wantV4Rows), len(wantV6Rows), v4RowCount, v6RowCount)
 	}
-	if len(ipaddr.V4Blocks) != registryRowCount {
-		t.Fatalf("V4Blocks has %d rows, want %d", len(ipaddr.V4Blocks), registryRowCount)
+	if len(ipaddr.V4Blocks) != v4RowCount {
+		t.Fatalf("V4Blocks has %d rows, want %d", len(ipaddr.V4Blocks), v4RowCount)
 	}
-	if len(ipaddr.V6Blocks) != registryRowCount {
-		t.Fatalf("V6Blocks has %d rows, want %d", len(ipaddr.V6Blocks), registryRowCount)
+	if len(ipaddr.V6Blocks) != v6RowCount {
+		t.Fatalf("V6Blocks has %d rows, want %d", len(ipaddr.V6Blocks), v6RowCount)
 	}
 
 	for i, want := range wantV4Rows {

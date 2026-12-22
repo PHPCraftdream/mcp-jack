@@ -110,6 +110,7 @@ The rules:
 
 1. **Any administrator may administer any entry.** An administrator may grant, revoke or change `admin` on any entry, including another administrator's and its own; self-demote and self-revoke are allowed. The only protection is the last-administrator rule.
 2. **Last administrator.** An operation that would leave no active entry with `admin` — revoking it, setting its `admin` to `false`, or otherwise demoting it — is `409 last_admin`. "Active" means within `not_before` / `not_after` at the time of the operation. Rotation preserves `admin` and therefore never trips this rule.
+3. **Invites of a removed administrator.** Revoking an entry, or setting its `admin` to `false`, deletes in the same atomic change every invite whose `created_by` is that entry's `kid`. `jack.key.rotate` rewrites `created_by` of the caller's invites to the new `kid`.
 
 ## 5. Bootstrap
 

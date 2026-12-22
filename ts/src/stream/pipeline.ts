@@ -51,6 +51,7 @@ export interface StreamPumpOptions {
    * The successor activation of the opening key (5.1), or undefined when none
    * is known. A callback because the activation can be learned or moved while
    * the stream runs: the pump re-reads it per frame, per armed timer and at close.
+   * A throw means the key is unusable: the stream ends at once and nothing more is signed.
    */
   readonly successorActivation?: () => number | undefined;
   /** Schedules `callback` after `delayMs`; defaults to `setTimeout` of `node:timers`. */
@@ -165,7 +166,13 @@ export class StreamPump {
     this.requestId = options.requestId;
     this.completion = options.completion;
     // Absent means no known cutoff (5.1): every frame is signable and no timer is armed.
-    this.cutoffOf = cutoffOf ?? ((): number | undefined => undefined);
+    this.cutoffOf = (): number | undefined => {
+      try {
+        return cutoffOf?.();
+      } catch {
+        return 0; // No timestamp is below it, so not even an end frame is signed.
+      }
+    };
     this.schedule = schedule;
     this.cancelSchedule = cancelSchedule;
     this.onClose = options.onClose;
@@ -561,15 +568,14 @@ export class StreamPump {
               await waitForRoom();
               if (!ended && !cancelled) endStream();
             } catch {
-              // A read error closes like the duration: completion when valid, then the end frame.
-              if (!cancelled) {
-                closeWithCompletion();
-              }
+              // 2.16: only a complete stream has an end frame. The client of a
+              // handler that failed must see a cut stream.
+              finish();
             }
           })();
         } catch {
-          // A body that cannot be read is an empty stream.
-          endStream();
+          // A body that cannot be read is a failed handler, not an empty stream.
+          finish();
         }
       },
       cancel: (): void => {

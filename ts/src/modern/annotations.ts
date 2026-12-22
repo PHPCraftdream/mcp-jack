@@ -60,8 +60,6 @@ type JsonObject = { [key: string]: JsonValue };
 
 /** One collected annotation: where it sits, the schema node that owns it, its value and its statically reachable property chain. */
 interface AnnotationEntry {
-  /** Member names from the schema root to the owning schema node (array indices as decimal strings). */
-  readonly path: readonly string[];
   /** The property names of the reachable chain in order, or null when the path is not statically reachable. */
   readonly propPath: readonly string[] | null;
   /** The schema node that carries the keyword. */
@@ -70,9 +68,16 @@ interface AnnotationEntry {
   readonly name: JsonValue | undefined;
 }
 
+/**
+ * Bounds a statically reachable property chain. A request body nests at most 128 levels (spec 02 section 4), so no
+ * legal request carries an argument below it, and the bound keeps a hostile schema from multiplying its depth by its
+ * number of annotations.
+ */
+const MAX_PROPERTY_DEPTH = 128;
+
 /** A path is statically reachable iff it alternates properties -> name pairs from the schema root (any other segment, an odd length or the root itself is not). An empty property name is legal. Returns the property names along that chain. */
 function staticPropertyPath(path: readonly string[]): readonly string[] | null {
-  if (path.length < 2 || path.length % 2 !== 0) return null;
+  if (path.length < 2 || path.length % 2 !== 0 || path.length / 2 > MAX_PROPERTY_DEPTH) return null;
   const names: string[] = [];
   for (let i = 0; i < path.length; i += 2) {
     if (path[i] !== "properties") return null;
@@ -146,49 +151,42 @@ function collectAnnotations(inputSchema: JsonValue | undefined): AnnotationEntry
     return true;
   };
 
-  const push = (node: JsonObject, path: readonly string[]): void => {
-    out.push({ path, propPath: staticPropertyPath(path), node, name: node[ANNOTATION_KEY] });
-  };
-
-  const walkValue = (node: JsonValue | undefined, path: readonly string[]): void => {
-    if (Array.isArray(node)) {
-      if (!firstVisit(node)) return;
-      for (let i = 0; i < node.length; i++) walkValue(node[i], [...path, String(i)]);
-      return;
-    }
-    if (!isJsonObject(node) || !firstVisit(node)) return;
-    for (const key of Object.keys(node)) {
-      if (key === ANNOTATION_KEY) push(node, path);
-      else walkValue(node[key], [...path, key]);
-    }
-  };
+  // One explicit stack and one shared path: recursion would overflow the call
+  // stack and a path copy per level would cost the square of the depth.
+  type Mode = "schema" | "names" | "schemas" | "value";
+  const path: string[] = [];
+  const stack: { readonly node: JsonObject | readonly JsonValue[]; readonly mode: Mode; readonly keys: readonly string[]; next: number }[] = [];
 
   // The value of an applicator keyword is a schema, or an array of schemas.
-  const walkSubschema = (node: JsonValue | undefined, path: readonly string[]): void => {
+  const enter = (node: JsonValue | undefined, mode: Mode, segment?: string): void => {
+    const listed = Array.isArray(node) && (mode === "schemas" || mode === "value");
+    if (!Array.isArray(node) && !isJsonObject(node)) return;
+    if ((Array.isArray(node) && !listed) || !firstVisit(node)) return;
+    if (segment !== undefined) path.push(segment);
+    stack.push({ node, mode: !listed && mode === "schemas" ? "schema" : mode, keys: Object.keys(node), next: 0 });
+  };
+
+  enter(inputSchema, "schema");
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    const key = frame.keys[frame.next++];
+    if (key === undefined) {
+      stack.pop();
+      path.pop();
+      continue;
+    }
+    const { node, mode } = frame;
     if (Array.isArray(node)) {
-      if (!firstVisit(node)) return;
-      for (let i = 0; i < node.length; i++) walkSubschema(node[i], [...path, String(i)]);
-      return;
+      enter(node[Number(key)], mode, key);
+      continue;
     }
-    walkSchema(node, path);
-  };
-
-  const walkNameMap = (node: JsonValue | undefined, path: readonly string[]): void => {
-    if (!isJsonObject(node) || !firstVisit(node)) return;
-    for (const name of Object.keys(node)) walkSchema(node[name], [...path, name]);
-  };
-
-  const walkSchema = (node: JsonValue | undefined, path: readonly string[]): void => {
-    if (!isJsonObject(node) || !firstVisit(node)) return;
-    for (const key of Object.keys(node)) {
-      if (key === ANNOTATION_KEY) push(node, path);
-      else if (NAME_MAP_KEYWORDS.has(key)) walkNameMap(node[key], [...path, key]);
-      else if (SCHEMA_KEYWORDS.has(key)) walkSubschema(node[key], [...path, key]);
-      else walkValue(node[key], [...path, key]);
-    }
-  };
-
-  walkSchema(inputSchema, []);
+    const members = node as JsonObject;
+    if (mode === "names") enter(members[key], "schema", key);
+    else if (key === ANNOTATION_KEY) out.push({ propPath: staticPropertyPath(path), node: members, name: members[key] });
+    else if (mode === "value") enter(members[key], "value", key);
+    else if (NAME_MAP_KEYWORDS.has(key)) enter(members[key], "names", key);
+    else enter(members[key], SCHEMA_KEYWORDS.has(key) ? "schemas" : "value", key);
+  }
   return out;
 }
 

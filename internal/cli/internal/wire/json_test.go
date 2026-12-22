@@ -39,6 +39,9 @@ func TestObjectRejectsCaseVariantDuplicateMembers(t *testing.T) {
 		{"case-variant params name", `{"method":"tools/call","params":{"name":"t","Name":"jack.enroll"}}`, false},
 		{"exact duplicate inside arguments", `{"params":{"arguments":{"a":1,"a":2}}}`, false},
 		{"case-variant escaped name", `{"meth\u006F\u0064":1,"Method":2}`, false},
+		{"lone case variant of method", `{"jsonrpc":"2.0","id":1,"result":{},"Method":"notifications/cancelled"}`, false},
+		{"lone case variant of params", `{"jsonrpc":"2.0","method":"tools/call","PARAMS":{}}`, false},
+		{"reserved word inside data", `{"result":{"Method":1,"ID":2}}`, true},
 		{"identical duplicate", `{"a":1,"a":2}`, false},
 		{"escaped identical duplicate", `{"a":1,"\u0061":2}`, false},
 	} {
@@ -48,5 +51,21 @@ func TestObjectRejectsCaseVariantDuplicateMembers(t *testing.T) {
 				t.Fatalf("object(%s) err = %v, want accepted = %v", tc.body, err, tc.allowed)
 			}
 		})
+	}
+}
+
+func TestMembersReadsDataOfAnAcceptedEnvelope(t *testing.T) {
+	envelope, err := Object([]byte(`{"params":{"name":"t","params":{"a":1,"A":1}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := Members(envelope["params"])
+	if err != nil || Text(params["name"]) != "t" {
+		t.Fatalf("params = %v, %v", params, err)
+	}
+	for _, raw := range []string{"", "null", "[]", `"text"`, "1"} {
+		if _, err := Members(json.RawMessage(raw)); err == nil {
+			t.Fatalf("Members(%q) accepted a value that is not an object", raw)
+		}
 	}
 }

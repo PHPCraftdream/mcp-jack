@@ -32,6 +32,12 @@ type boundedState struct{ server.AdmissionStateStore }
 
 var _ server.AdmissionStateStore = boundedState{}
 
+// HasLiveInvite keeps the optional check of the wrapped store reachable.
+func (s boundedState) HasLiveInvite(now int64) bool {
+	store, ok := s.AdmissionStateStore.(interface{ HasLiveInvite(int64) bool })
+	return !ok || store.HasLiveInvite(now)
+}
+
 func (s boundedState) Update(update server.StateUpdate) error {
 	return s.AdmissionStateStore.Update(func(e *server.StateEdit) error {
 		if err := update(e); err != nil {
@@ -265,10 +271,18 @@ func buildGatewayHandler(c gatewayconfig.Config, signing *gatewaySigning, state 
 	return nonces, closeNonces, h, nil
 }
 
+// gatewayStreamSlots bounds the requests that may turn into long streams. A
+// quarter of the slots, at least one, stays free for ordinary requests, so open
+// streams cannot shut out an administrator. A single slot leaves no reserve.
+func gatewayStreamSlots(maxConcurrent int) int {
+	return max(1, maxConcurrent-max(1, maxConcurrent/4))
+}
+
 // gatewayAdmissionHandler builds the outer handler applying the concurrency
 // slot, per-second admission, and nonce capacity limits before delegation.
 func gatewayAdmissionHandler(c gatewayconfig.Config, timeout time.Duration, nonces *server.NonceStore, h http.Handler) http.Handler {
 	slots := make(chan struct{}, c.MaxConcurrent)
+	streamSlots := make(chan struct{}, gatewayStreamSlots(c.MaxConcurrent))
 	// General transport limit applies before auth; the backend enforces durable capacity.
 	var rateMu sync.Mutex
 	var second int64
@@ -303,6 +317,13 @@ func gatewayAdmissionHandler(c gatewayconfig.Config, timeout time.Duration, nonc
 		requestTimeout := timeout
 		streamRequest := (c.Profile == "modern" || c.Profile == "both") && acceptsS1(r.Header.Values("Jack-Accept"))
 		if streamRequest {
+			select {
+			case streamSlots <- struct{}{}:
+				defer func() { <-streamSlots }()
+			default:
+				http.Error(w, "busy", 503)
+				return
+			}
 			streamTimeout := gatewayStreamDuration(c.Streams)
 			requestTimeout = streamTimeout + timeout
 		}
@@ -478,6 +499,21 @@ func validHeaderName(name string) bool {
 	return true
 }
 
+// failingSource remembers a read error, which io.Copy does not tell from a
+// write error.
+type failingSource struct {
+	io.Reader
+	err error
+}
+
+func (s *failingSource) Read(p []byte) (int, error) {
+	n, err := s.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		s.err = err
+	}
+	return n, err
+}
+
 func upstreamHandler(c gatewayconfig.Config, base *http.Transport) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -547,8 +583,13 @@ func upstreamHandler(c gatewayconfig.Config, base *http.Transport) http.Handler 
 				return
 			}
 			w.Header().Set("Content-Type", ct)
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.Copy(w, resp.Body)
+			w.WriteHeader(resp.StatusCode)
+			source := &failingSource{Reader: resp.Body}
+			_, _ = io.Copy(w, source)
+			if source.err != nil && r.Context().Err() == nil {
+				// The upstream broke off: the stream must not end as complete.
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 		if len(resp.Header.Values("Content-Type")) > 1 {

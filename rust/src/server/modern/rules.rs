@@ -7,7 +7,9 @@
 //! rule of section 5 (`S1` included) may refuse it; every other rule then runs
 //! only in the modern era, in table order, and the first failure decides.
 
-use serde_json::{Map, Value};
+use std::collections::HashMap;
+
+use serde_json::value::RawValue;
 
 use super::{
     decide_era, Era, HeaderField, ModernOutcome, ModernRequest, Profile, Refusal, RefusalReason,
@@ -39,90 +41,135 @@ enum BodyKind {
     Response,
 }
 
-/// The parsed body, borrowed from the parsed JSON object for the call.
-struct Body<'v> {
-    /// The JSON object the verified bytes decoded to.
-    root: &'v Map<String, Value>,
-    /// Which body shape it is, decided once.
-    kind: BodyKind,
+/// The members of one object as raw text. The verifier accepted the body in
+/// this form; a `Value` parse would refuse some of the bodies it accepts (a
+/// number outside `f64`, the deepest allowed nesting) and rewrite others.
+type Members = HashMap<String, Box<RawValue>>;
+
+fn members(raw: &RawValue) -> Option<Members> {
+    serde_json::from_str(raw.get()).ok()
 }
 
-impl<'v> Body<'v> {
+fn text(raw: &RawValue) -> Option<String> {
+    serde_json::from_str(raw.get()).ok()
+}
+
+/// The members of the verified body the rules read.
+struct Body {
+    /// Which body shape it is, decided once.
+    kind: BodyKind,
+    /// The body `method` when it is a JSON string.
+    method: Option<String>,
+    /// The body `params` when it is a JSON object.
+    params: Option<Members>,
+    /// The raw JSON text of the `id` member.
+    id: Option<String>,
+}
+
+impl Body {
     /// Classifies a parsed JSON object once (spec 02 section 2): no string
     /// `method` makes it a response object, a string `method` plus an `id`
-    /// member makes it a request, and a string `method` without one makes it a
-    /// notification.
-    fn new(root: &'v Map<String, Value>) -> Self {
-        let kind = match root.get("method").and_then(Value::as_str) {
-            None => BodyKind::Response,
-            Some(_) if has_id_member(root) => BodyKind::Request,
-            Some(_) => BodyKind::Notification,
+    /// member (of any type) makes it a request, and a string `method` without
+    /// one makes it a notification.
+    fn new(root: &Members) -> Self {
+        let method = root.get("method").and_then(|raw| text(raw));
+        let id = root.get("id").map(|raw| raw.get().to_owned());
+        let kind = match (&method, &id) {
+            (None, _) => BodyKind::Response,
+            (Some(_), Some(_)) => BodyKind::Request,
+            (Some(_), None) => BodyKind::Notification,
         };
-        Self { root, kind }
+        Self {
+            kind,
+            method,
+            params: root.get("params").and_then(|raw| members(raw)),
+            id,
+        }
     }
 
-    /// The body `method` when it is a JSON string.
-    fn method(&self) -> Option<&'v str> {
-        self.root.get("method").and_then(Value::as_str)
-    }
-
-    /// The body `params` when it is a JSON object.
-    fn params(&self) -> Option<&'v Map<String, Value>> {
-        self.root.get("params").and_then(Value::as_object)
+    /// The string member `name` of `params`.
+    fn param(&self, name: &str) -> Option<String> {
+        self.params.as_ref()?.get(name).and_then(|raw| text(raw))
     }
 
     /// The raw JSON text of the request id (the quoted literal for a string),
     /// and only for a request: a notification or response has no id to echo.
-    fn id_text(&self) -> Option<String> {
-        if self.kind == BodyKind::Request {
-            request_id(self.root)
-        } else {
-            None
-        }
+    /// `S10` echoes a string or an integer, and `null` for every other id.
+    fn id_text(&self) -> Option<&str> {
+        let id = self.id.as_deref()?;
+        let echoed = self.kind == BodyKind::Request && (id.starts_with('"') || exact_integer(id));
+        echoed.then_some(id)
     }
 
     /// The `_meta` protocol version `M` of a request or notification: the
     /// string `params["_meta"]["io.modelcontextprotocol/protocolVersion"]`. A
     /// root-level `_meta` and a response object never carry a mirror.
-    fn meta_version(&self) -> Option<&'v str> {
-        if !matches!(self.kind, BodyKind::Request | BodyKind::Notification) {
+    fn meta_version(&self) -> Option<String> {
+        if self.kind == BodyKind::Response {
             return None;
         }
-        self.params()?
-            .get("_meta")?
-            .as_object()?
-            .get(META_VERSION_KEY)?
-            .as_str()
+        let meta = members(self.params.as_ref()?.get("_meta")?)?;
+        meta.get(META_VERSION_KEY).and_then(|raw| text(raw))
     }
 }
 
-/// Whether the body carries an `id` member at all, which is what makes it a
-/// request rather than a notification (spec 04 `S11`: "body with `method`,
-/// no `id`"). A `null` or fractional `id` is still a member; `S10` only
-/// stops echoing it.
-fn has_id_member(root: &Map<String, Value>) -> bool {
-    root.contains_key("id")
-}
+/// Digits and exponent beyond which an id counts as out of range (Go:
+/// maxIDMantissa, maxIDExponent).
+const MAX_ID_SCALE: usize = 400;
 
-/// The raw JSON text of an acceptable JSON-RPC request `id`: a string or an
-/// integer, otherwise `None` (`S10` echoes `null` for every other id).
-fn request_id(root: &Map<String, Value>) -> Option<String> {
-    let id = root.get("id")?;
-    let acceptable = id.is_string() || id.as_i64().is_some() || id.as_u64().is_some();
-    acceptable.then(|| id.to_string())
+/// Whether a JSON number token denotes an integer within `i64`, decided from
+/// its text without rounding: `1e2` and `7.0` do, `1.5` and `1e400` do not
+/// (Go: exactInteger).
+fn exact_integer(token: &str) -> bool {
+    let (negative, token) = match token.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, token),
+    };
+    let (mantissa, exponent) = token.split_once(['e', 'E']).unwrap_or((token, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    if digits.is_empty()
+        || digits.len() > MAX_ID_SCALE
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    // A longer exponent text can still be small ("1e+0002"); an overflow of
+    // the parse is out of range anyway.
+    let Ok(exponent) = exponent.parse::<i64>() else {
+        return false;
+    };
+    if exponent.unsigned_abs() > MAX_ID_SCALE as u64 {
+        return false;
+    }
+    let mut digits = digits.trim_start_matches('0').to_owned();
+    if digits.is_empty() {
+        return true;
+    }
+    let mut scale = exponent - fraction.len() as i64;
+    while scale < 0 {
+        if digits.pop() != Some('0') {
+            return false;
+        }
+        scale += 1;
+    }
+    if digits.len() as i64 + scale > 19 {
+        return false;
+    }
+    digits.extend(std::iter::repeat_n('0', scale as usize));
+    let sign = if negative { "-" } else { "" };
+    format!("{sign}{digits}").parse::<i64>().is_ok()
 }
 
 /// Parses the verified body bytes once. A body exists only for a `POST` whose
 /// bytes decode to a JSON object; a `POST` with any other body has no body
 /// here and is refused below, and a non-`POST` request has none at all.
-fn parse_body(request: &ModernRequest<'_>) -> Option<Map<String, Value>> {
+fn parse_body(request: &ModernRequest<'_>) -> Option<Body> {
     if request.method != "POST" {
         return None;
     }
-    match serde_json::from_slice::<Value>(request.body) {
-        Ok(Value::Object(object)) => Some(object),
-        _ => None,
-    }
+    let root: Members = serde_json::from_slice(request.body).ok()?;
+    Some(Body::new(&root))
 }
 
 /// Builds a signed refusal (`S10`) and keeps the id rule in one place: the raw
@@ -156,13 +203,8 @@ fn header_values<'a>(headers: &'a [HeaderField], name: &str) -> Vec<&'a str> {
 /// for a request it forwards.
 #[cfg(feature = "http")]
 pub(crate) fn request_era(profile: Profile, request: &ModernRequest<'_>) -> Era {
-    let parsed = parse_body(request);
-    let meta_version = parsed
-        .as_ref()
-        .map(Body::new)
-        .as_ref()
-        .and_then(Body::meta_version);
-    decide_era(profile, request.headers, meta_version)
+    let meta_version = parse_body(request).and_then(|body| body.meta_version());
+    decide_era(profile, request.headers, meta_version.as_deref())
 }
 
 /// `S3`-`S12` of spec 04 section 5: classifies one already authenticated
@@ -174,19 +216,14 @@ pub(crate) fn request_era(profile: Profile, request: &ModernRequest<'_>) -> Era 
 /// unreachable through that caller and is kept only for parity with the
 /// reference implementation.
 pub fn classify_request(profile: Profile, request: &ModernRequest<'_>) -> ModernOutcome {
-    let parsed = parse_body(request);
-    let body = parsed.as_ref().map(Body::new);
+    let body = parse_body(request);
 
     // A `tools/call` request or notification without a string `params.name` is
     // refused at body classification, era-neutral and before `S3`, so it never
     // reaches the era decision.
     if let Some(body) = body.as_ref() {
         let is_rpc = matches!(body.kind, BodyKind::Request | BodyKind::Notification);
-        let name_is_string = body
-            .params()
-            .and_then(|params| params.get("name"))
-            .is_some_and(Value::is_string);
-        if is_rpc && body.method() == Some("tools/call") && !name_is_string {
+        if is_rpc && body.method.as_deref() == Some("tools/call") && body.param("name").is_none() {
             return ModernOutcome::ClassificationRefusal {
                 message: TOOLS_CALL_NAME_MESSAGE,
             };
@@ -195,8 +232,8 @@ pub fn classify_request(profile: Profile, request: &ModernRequest<'_>) -> Modern
 
     // `S3` runs first and never refuses: `meta_version` is the request or
     // notification mirror `M`, never a root-level `_meta` version.
-    let meta_version = body.as_ref().and_then(|body| body.meta_version());
-    let era = decide_era(profile, request.headers, meta_version);
+    let meta_version = body.as_ref().and_then(Body::meta_version);
+    let era = decide_era(profile, request.headers, meta_version.as_deref());
 
     // Legacy era: spec 01 and 02 apply byte-identically and no rule of section
     // 5 runs, `S1` included, so the header list is forwarded unfiltered.
@@ -216,7 +253,7 @@ pub fn classify_request(profile: Profile, request: &ModernRequest<'_>) -> Modern
     }
 
     let id = body.as_ref().and_then(Body::id_text);
-    let refuse = |reason: RefusalReason| refusal(reason, id.as_deref());
+    let refuse = |reason: RefusalReason| refusal(reason, id);
 
     // S1, first half: at most one instance of each mirror header, the second
     // one being `header_repeated` however its name is cased.
@@ -256,7 +293,7 @@ pub fn classify_request(profile: Profile, request: &ModernRequest<'_>) -> Modern
     // `S8` still apply to it.
     if let Some(body) = body.as_ref() {
         if body.kind != BodyKind::Response {
-            if let Some(outcome) = check_mirrors(request, body, id.as_deref()) {
+            if let Some(outcome) = check_mirrors(request, body, id) {
                 return outcome;
             }
         }
@@ -282,12 +319,12 @@ pub fn classify_request(profile: Profile, request: &ModernRequest<'_>) -> Modern
 /// first: returns the refusal, or `None` when every present mirror agrees.
 fn check_mirrors(
     request: &ModernRequest<'_>,
-    body: &Body<'_>,
+    body: &Body,
     id: Option<&str>,
 ) -> Option<ModernOutcome> {
     let is_request = body.kind == BodyKind::Request;
     // A request or notification body always carries a string `method`.
-    let method = body.method()?;
+    let method = body.method.as_deref()?;
 
     // S4: the `MCP-Protocol-Version` mirror; only the first value is compared.
     let versions = header_values(request.headers, "MCP-Protocol-Version");
@@ -329,11 +366,7 @@ fn check_mirrors(
         NameSource::Name => "name",
         NameSource::Uri => "uri",
     };
-    let Some(value) = body
-        .params()
-        .and_then(|params| params.get(field))
-        .and_then(Value::as_str)
-    else {
+    let Some(value) = body.param(field) else {
         return Some(refusal(RefusalReason::NameSourceMissing, id));
     };
     match names.first() {

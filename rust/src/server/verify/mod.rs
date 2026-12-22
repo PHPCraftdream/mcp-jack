@@ -899,6 +899,11 @@ fn enrollment_key(
     if req.method != "POST" {
         return Err(unknown());
     }
+    // Without a live invite the answer is known before the body is parsed, so
+    // an unauthenticated caller cannot make the server parse a large body.
+    if !state.has_live_invite(now) {
+        return Err(unknown());
+    }
     let Some(msg) = classify_body(&req.body) else {
         return Err(unknown());
     };

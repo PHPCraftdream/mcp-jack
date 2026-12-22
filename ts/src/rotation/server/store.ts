@@ -37,6 +37,8 @@ export class RotationServerStore {
   private closed = false;
   private busy = false;
   private leases = 0;
+  /** Successor activations of the last validated ring; open streams read them before every frame. */
+  private cutoffs: ReadonlyMap<string, number> | undefined;
 
   private constructor(private readonly file: RotationFileOwner, private readonly options: NormalizedOptions,
     private readonly profile: string, private readonly storeId: string, private readonly owner: number) {}
@@ -123,11 +125,28 @@ export class RotationServerStore {
     try {
       const state = this.load();
       if (!rotationTrustClockCompatible(state.snapshot.trust, state.clock)) invalidStore();
+      this.rememberCutoffs(state.snapshot);
       return Object.freeze({ snapshot: state.snapshot, clock: state.clock });
     } catch {
       this.fence();
       return invalidStore();
     } finally { this.busy = false; }
+  }
+
+  private rememberCutoffs(ring: RotationServerSnapshot): void {
+    const cutoffs = new Map<string, number>();
+    for (const key of ring.trust.keys) if (key.knownCutoff !== null) cutoffs.set(key.kid, key.knownCutoff);
+    this.cutoffs = cutoffs;
+  }
+
+  /**
+   * Successor activation of `kid` without reading the store again. A closing, closed or fenced store throws:
+   * no signature may be made with its keys any more.
+   */
+  knownCutoff(kid: string): number | undefined {
+    if (this.closed || this.closing || this.fenced) throw new RotationError("rotation_state_unavailable");
+    if (this.cutoffs === undefined) this.snapshot();
+    return this.cutoffs?.get(kid);
   }
 
   /** The only operation that changes authoritative H/revision/unsafe. */
@@ -184,6 +203,7 @@ export class RotationServerStore {
       if (state.clock.unsafe || state.bundle.snapshotBytes !== previous || state.bundle.clockBytes !== capturedClock) throw new RotationError("rotation_state_changed");
       this.file.replace(state.bytes, packServer({ ...state.bundle, snapshotBytes: next }));
       if (this.fenced) throw new Error("owner fenced after commit");
+      this.rememberCutoffs(nextValue);
     } catch (error) {
       if (error instanceof RotationError && error.code === "rotation_state_changed") throw error;
       this.fence();

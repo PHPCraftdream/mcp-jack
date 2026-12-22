@@ -507,7 +507,7 @@ func (h *handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 	defer hook.finish()
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			hook.finish()
+			hook.abort()
 			panic(recovered)
 		}
 	}()
@@ -664,7 +664,7 @@ func (b *bufferedWriter) commit() {
 	}
 	b.committed = true
 	if isEventStream(b.header.Get("Content-Type")) {
-		if b.stream != nil && b.stream.start() {
+		if b.stream != nil && b.stream.start(b.status) {
 			return
 		}
 		b.refused = true

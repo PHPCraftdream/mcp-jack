@@ -605,6 +605,13 @@ Cross-cutting acceptance for all: every clause ID in §2 has at least one kit ch
 
 ## 10. Owner questions
 
+**Decisions (2026-12-22, made by the maintainers on the owner's instruction to settle the open questions).**
+
+- Question 1 (G-1): option (a). The volatile nonce stores of Go and TypeScript stay concrete in 0.1.0. The durable slot is already an interface, and a volatile interface can be added later as a new option without changing the existing field.
+- Question 2 (G-2): option (a). The Rust durable backend is intentionally concrete in 0.1.0; a trait is considered when a consumer asks for one.
+- Questions 3 to 6 were settled by the implementation of phase 1 (section 11).
+- Phase 2 (section 3) is not part of 0.1.0. It starts when a third party has an implementation of one of its slots to check.
+
 1. **Should the Go volatile nonce store become pluggable (G-1)?**
    Context: `server.Config.Nonces` is a pointer to a concrete internal struct (`server/internal/verify/verify.go:120`), so third parties cannot supply a volatile nonce store; the durable seam already is an interface. Options: (a) keep concrete, kit tests the reference only; (b) add a `NonceCache` interface in a future SDK minor and kit it as an implementor slot. Recommendation: (a) for this kit cycle; file the interface extraction as a separate owner-approved API change.
 

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { Agent } from "node:https";
+import { connect, createServer } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { test } from "node:test";
 import {
   classifyAddress,
@@ -7,7 +10,7 @@ import {
   formatIPv6,
   parseHost,
 } from "../../../src/webhook/ssrf/address.js";
-import { HardenedTransport } from "../../../src/webhook/ssrf/client.js";
+import { defaultDialer, HardenedTransport } from "../../../src/webhook/ssrf/client.js";
 import type { HardenedDialTarget, HardenedRequest } from "../../../src/webhook/ssrf/client.js";
 import { checkDelivery } from "../../../src/webhook/ssrf/delivery.js";
 import { cidrContains, IPV4_BLOCKS, IPV6_BLOCKS, parseCidr } from "../../../src/webhook/ssrf/tables.js";
@@ -150,4 +153,46 @@ test("HardenedTransport never dials a blocked resolver answer", async () => {
 test("checkDelivery refuses redirects with the status reason", () => {
   const result = checkDelivery({ url: CALLBACK, answers: [PUBLIC_ADDRESS], redirect: 302 });
   assert.deepEqual(result, { decision: "reject", code: "redirect_refused", reason: "status_302" });
+});
+
+/** Runs `dial` with the pinned HTTPS dialer over plain TCP to a server that writes `wire`; no certificate is involved. */
+async function dialPlain(wire: string, stall: boolean, maxResponseBytes: number) {
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => { if (stall) socket.write(wire); else socket.end(wire); });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const prototype = Agent.prototype as unknown as { createConnection: (options: { host: string; port: number }) => Socket };
+  const original = prototype.createConnection;
+  prototype.createConnection = (options) => {
+    const socket = connect(options.port, options.host);
+    socket.once("connect", () => socket.emit("secureConnect"));
+    return socket;
+  };
+  try {
+    return await defaultDialer(
+      { address: "127.0.0.1", hostHeader: "hooks.example.test", sni: "hooks.example.test", port, ipv6: false },
+      { method: "POST", path: "/hook", headers: {}, body: new Uint8Array(1), responseTimeoutMs: 300, maxResponseBytes },
+    );
+  } finally {
+    prototype.createConnection = original;
+    server.close();
+  }
+}
+
+test("a received status decides the attempt whatever happens to the body", { timeout: 30_000 }, async () => {
+  const partial = 'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"a"';
+  for (const stall of [false, true]) {
+    const response = await dialPlain(partial, stall, 1024);
+    assert.deepEqual([response.status, response.body.length, response.tooLarge], [200, 0, undefined], `stall ${stall}`);
+  }
+  const oversized = await dialPlain(`HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n${"x".repeat(50)}`, false, 10);
+  assert.deepEqual([oversized.status, oversized.body.length, oversized.tooLarge], [200, 0, true]);
+});
+
+test("deprecated private IPv6 forms are refused", () => {
+  for (const address of ["fec0::1", "feff::1", "::ffff:0:10.0.0.1", "::ffff:0:808:808"]) {
+    assert.equal(classifyAddress(address).decision, "reject", address);
+  }
 });

@@ -217,3 +217,94 @@ fn receiver_config_debug_hides_the_tool_result_and_the_secret() {
     assert!(!text.contains("private-marker"), "{text}");
     assert!(text.contains("<redacted>"), "{text}");
 }
+
+/// The Jack window is never more than 120 s (spec 06 R4.4).
+#[test]
+fn a_jack_window_outside_1_to_120_seconds_is_refused() {
+    for (window, valid) in [
+        (0, false),
+        (1, true),
+        (120, true),
+        (121, false),
+        (-1, false),
+    ] {
+        let built = ReceiverBuilder::new()
+            .jack(
+                JackConfigBuilder::new()
+                    .audience("aud")
+                    .window(window)
+                    .build(),
+            )
+            .try_build();
+        assert_eq!(built.is_ok(), valid, "window {window}");
+    }
+}
+
+/// A secret bound by its challenge verifies the first event without a
+/// configured callback url, and a rotated tool result reaches the running
+/// receiver (spec 06 R4.3, R5.6, R7.4, R7.6).
+#[test]
+fn a_challenge_bound_secret_verifies_the_next_event_and_the_tool_result_is_live() {
+    use crate::encoding::{encode_b64url, key_id};
+    use crate::user_key::ServerSigningKey;
+    use crate::webhook::card::WebhookKeyRecord;
+    use crate::webhook::receiver::tests::{
+        headers, secret, verification_body, EVENT_BODY, NOW, OTHER_WEBHOOK_ID, SUBSCRIPTION_ID,
+        TIMESTAMP, WEBHOOK_ID,
+    };
+    use crate::webhook::w1::{self, JackSigningParts};
+
+    const CALLBACK: &str = "https://hooks.example.test/hooks/alice";
+    let key = ServerSigningKey::from_bytes(&[1; 32]);
+    let raw = key.verifying_key().to_bytes();
+    let record = WebhookKeyRecord {
+        kid: key_id(&raw),
+        kty: "OKP".to_owned(),
+        crv: "Ed25519".to_owned(),
+        x: encode_b64url(&raw),
+        public_key: encode_b64url(&raw),
+    };
+    let jwk = json!({"kty": record.kty, "crv": record.crv, "x": record.x, "kid": record.kid});
+    let tool =
+        |keys: serde_json::Value| Some(json!({"webhook_key": {"signing_keys": {"keys": keys}}}));
+    let receiver = ReceiverBuilder::new()
+        .keys(vec![record.clone()])
+        .jack(JackConfigBuilder::new().audience("aud").build())
+        .require_webhook_key_check(true)
+        .webhook_key_tool(tool(json!([jwk])))
+        .secrets(vec![crate::webhook::receiver::ReceiverSecret {
+            secret: secret(),
+            subscription_id: None,
+            callback_url: Some(CALLBACK.to_owned()),
+        }])
+        .try_build()
+        .expect("valid receiver");
+    let deliver = |id: &str, body: &[u8]| {
+        let mut signed = headers(id, body);
+        let parts = JackSigningParts {
+            aud: "aud",
+            subscription_id: SUBSCRIPTION_ID,
+            webhook_id: id,
+            timestamp: TIMESTAMP,
+            callback_url: CALLBACK,
+            body,
+        };
+        signed.push((
+            "Jack-Webhook-Auth".to_owned(),
+            w1::sign(&key, &record.kid, &parts),
+        ));
+        receiver.handle(NOW, &signed, body, |_| Ok(()))
+    };
+    let challenge = deliver(OTHER_WEBHOOK_ID, &verification_body());
+    assert_eq!(challenge.status, 200, "{:?}", challenge.code);
+
+    receiver.set_webhook_key_tool(tool(json!([])));
+    let refused = deliver(WEBHOOK_ID, EVENT_BODY);
+    assert_eq!(
+        refused.code.as_deref(),
+        Some(crate::webhook::codes::WEBHOOK_KEY_MISMATCH)
+    );
+    receiver.set_webhook_key_tool(tool(json!([jwk])));
+    let accepted = deliver(WEBHOOK_ID, EVENT_BODY);
+    assert_eq!(accepted.status, 200, "{:?}", accepted.code);
+}

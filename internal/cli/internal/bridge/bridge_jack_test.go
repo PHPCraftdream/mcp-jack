@@ -30,6 +30,9 @@ const jackTestAdminCall = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params
 
 const jackTestEnrollCall = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"jack.enroll","arguments":{"code":"QUI","name":"ghost","public_key":"AA"}}}`
 
+// A nested member that a second envelope check would refuse must not hide the tool name.
+const jackTestHiddenAdminCall = `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"jack.admin.user.create","arguments":{"name":"ghost-admin","public_key":"AA"},"params":{"a":1,"A":1}}}`
+
 const jackTestEchoCall = `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hello"}}}`
 
 const jackTestEchoReply = `{"jsonrpc":"2.0","id":4,"result":{"ok":true}}`
@@ -184,6 +187,7 @@ func TestRelayFrameRefusesNativeJackTools(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"admin-create", jackTestAdminCall},
 		{"enroll", jackTestEnrollCall},
+		{"hidden-admin-create", jackTestHiddenAdminCall},
 	} {
 		before := out.Len()
 		if err := RelayFrame(ctx, c, &out, []byte(tc.body), &state); err != nil || state != 2 {
@@ -205,5 +209,45 @@ func TestRelayFrameRefusesNativeJackTools(t *testing.T) {
 	calls = g.bodies()
 	if len(calls) != 3 || calls[2] != jackTestEchoCall {
 		t.Fatalf("gateway calls=%q; the ordinary call must be forwarded last", calls)
+	}
+}
+
+func TestRelayModernFrameRefusesNativeJackTools(t *testing.T) {
+	g, server, pub := jackTestServer(t)
+	c := jackTestConnection(t, server.URL+"/mcp", pub)
+	for _, body := range []string{jackTestAdminCall, jackTestEnrollCall, jackTestHiddenAdminCall} {
+		var out bytes.Buffer
+		if err := RelayModernFrame(context.Background(), c, &out, nil, []byte(body)); err != nil {
+			t.Fatalf("relay %s: %v", body, err)
+		}
+		assertLocalDenial(t, "modern", body, out.String())
+	}
+	if calls := g.bodies(); len(calls) != 0 {
+		t.Fatalf("gateway calls=%q; native jack tools must never be forwarded", calls)
+	}
+}
+
+// A tools/call whose name cannot be read is answered locally, never signed.
+func TestRelayRefusesToolCallWithoutReadableName(t *testing.T) {
+	g, server, pub := jackTestServer(t)
+	c := jackTestConnection(t, server.URL+"/mcp", pub)
+	for _, params := range []string{`{}`, `{"name":null}`, `{"name":["jack.enroll"]}`, `{"Name":"jack.enroll"}`, `[]`, `null`} {
+		body := `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":` + params + `}`
+		state := 2
+		var legacy, modern bytes.Buffer
+		if err := RelayFrame(context.Background(), c, &legacy, []byte(body), &state); err != nil {
+			t.Fatalf("legacy relay of %s: %v", params, err)
+		}
+		if err := RelayModernFrame(context.Background(), c, &modern, nil, []byte(body)); err != nil {
+			t.Fatalf("modern relay of %s: %v", params, err)
+		}
+		for _, got := range []string{legacy.String(), modern.String()} {
+			if !strings.Contains(got, `"id":6,`) || !strings.Contains(got, bridgeToolNameMessage) {
+				t.Fatalf("answer to %s = %q", params, got)
+			}
+		}
+	}
+	if calls := g.bodies(); len(calls) != 0 {
+		t.Fatalf("gateway calls=%q", calls)
 	}
 }

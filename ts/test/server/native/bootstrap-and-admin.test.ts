@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, sign } from "node:crypto";
 import { test } from "node:test";
 import { Code } from "../../../src/core/errors.js";
+import { rotateProofString } from "../../../src/core/signing.js";
 import { Native, bootstrapAdmin } from "../../../src/server/native.js";
-import { TOOL_ADMIN_INVITE_CREATE, TOOL_ADMIN_INVITE_LIST, TOOL_ADMIN_INVITE_REVOKE, TOOL_ADMIN_USER_CREATE, TOOL_ADMIN_USER_GET, TOOL_ADMIN_USER_LIST, TOOL_ADMIN_USER_REVOKE, TOOL_ADMIN_USER_SET_ADMIN, TOOL_ENROLL, TOOL_WHOAMI } from "../../../src/server/verify.js";
+import { TOOL_ADMIN_INVITE_CREATE, TOOL_ADMIN_INVITE_LIST, TOOL_ADMIN_INVITE_REVOKE, TOOL_ADMIN_USER_CREATE, TOOL_ADMIN_USER_GET, TOOL_ADMIN_USER_LIST, TOOL_ADMIN_USER_REVOKE, TOOL_ADMIN_USER_SET_ADMIN, TOOL_ENROLL, TOOL_ROTATE_KEY, TOOL_WHOAMI } from "../../../src/server/verify.js";
 import { MemoryState } from "../../../src/server/registry/state.js";
 import { encodeBase64URL } from "../../../src/core/encoding.js";
-import { NOW, native, key, entry, call, jackErrorOf, callError, ADMIN_TOOLS } from "./support.js";
+import { NOW, native, key, entry, call, jackErrorOf, callError, createInvite, newKeyMaterial, ADMIN_TOOLS } from "./support.js";
 
 test("bootstrapAdmin then enroll consumes the first-admin invite", () => {
   const st = new MemoryState();
@@ -472,4 +473,51 @@ test("non-admin callers get admin_required on every admin tool, before argument 
     not_before: null,
     not_after: null,
   });
+});
+
+test("a removed administrator cannot return through its own invite", () => {
+  for (const remove of ["revoke", "demote"] as const) {
+    for (const rotated of [false, true]) {
+      const st = new MemoryState();
+      let leaving = entry(key("alice"), "leaving", true);
+      const staying = entry(key("root"), "staying", true);
+      st.update((e) => {
+        e.putKey(leaving);
+        e.putKey(staying);
+      });
+      const { code } = createInvite(st, leaving, '{"admin":true}');
+      const kept = createInvite(st, staying, "{}").inviteId;
+      if (rotated) {
+        const next = newKeyMaterial("leaving-next");
+        const proof = encodeBase64URL(
+          new Uint8Array(sign(null, Buffer.from(rotateProofString("aud", leaving.kid, next.kid, NOW)), next.priv)),
+        );
+        native.call(
+          call({ tool: TOOL_ROTATE_KEY, arguments: JSON.stringify({ public_key: next.publicKey, proof }), caller: leaving, state: st }),
+        );
+        leaving = { ...leaving, kid: next.kid, publicKey: next.publicKey };
+      }
+      native.call(
+        call({
+          tool: remove === "revoke" ? TOOL_ADMIN_USER_REVOKE : TOOL_ADMIN_USER_SET_ADMIN,
+          arguments: JSON.stringify(remove === "revoke" ? { kid: leaving.kid } : { kid: leaving.kid, admin: false }),
+          caller: staying,
+          state: st,
+        }),
+      );
+      assert.deepEqual(st.view().invites.map((invite) => invite.inviteId), [kept], `${remove}, rotated ${rotated}`);
+      const newbie = key("newbie");
+      const err = jackErrorOf(() =>
+        native.call(
+          call({
+            tool: TOOL_ENROLL,
+            arguments: JSON.stringify({ code, name: "back", public_key: newbie.publicKey }),
+            kid: newbie.kid,
+            state: st,
+          }),
+        ),
+      );
+      assert.equal(err.code, Code.INVALID_INVITE);
+    }
+  }
 });

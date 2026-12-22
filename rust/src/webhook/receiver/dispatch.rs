@@ -52,6 +52,27 @@ pub(crate) struct ReceiverState {
     /// delivery of the same id waits instead of enqueueing twice
     /// (spec 06 R1.10, R3.16).
     pub(crate) in_flight: BTreeSet<String>,
+    /// The clock time of the last sweep of `accepted`.
+    pub(crate) swept_at: i64,
+}
+
+/// Expired ids are swept at most once per this many seconds, so the table
+/// follows the traffic of one retention window and not the process lifetime.
+const SWEEP_SECONDS: u64 = 60;
+
+/// Releases a reservation when the enqueue callback unwinds: without it every
+/// later delivery of the id would wait forever.
+pub(crate) struct AbandonOnUnwind<'a> {
+    pub(crate) dispatch: &'a Dispatch,
+    pub(crate) id: &'a str,
+}
+
+impl Drop for AbandonOnUnwind<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.dispatch.abandon(&mut self.dispatch.lock(), self.id);
+        }
+    }
 }
 
 /// The outcome of reserving one `webhook-id` before its enqueue
@@ -154,8 +175,14 @@ impl Dispatch {
 
     /// Records one id as answered with a `2xx` and releases its reservation
     /// (spec 06 R1.10, R3.16).
-    pub(crate) fn record(&self, guard: &mut ReceiverState, id: &str, now: i64) {
+    pub(crate) fn record(&self, guard: &mut ReceiverState, id: &str, now: i64, retention: i64) {
         guard.in_flight.remove(id);
+        if now.abs_diff(guard.swept_at) >= SWEEP_SECONDS {
+            guard.swept_at = now;
+            guard
+                .accepted
+                .retain(|_, seen_at| now.saturating_sub(*seen_at) <= retention);
+        }
         guard.accepted.insert(id.to_owned(), now);
         self.settled.notify_all();
     }

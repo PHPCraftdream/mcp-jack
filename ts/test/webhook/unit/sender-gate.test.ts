@@ -204,3 +204,50 @@ test("sender re-checks the pair before the first attempt", async () => {
   });
   assert.deepEqual(seen, []);
 });
+
+test("sender asks an unavailable endpoint for its challenge again and keeps the message", async () => {
+  for (const recovers of [true, false]) {
+    let clock = NOW;
+    const now = () => clock;
+    const sleeps: number[] = [];
+    let challenges = 0;
+    const message = sampleEvent();
+    const { transport, seen } = recordingTransport((request) => {
+      if (request.method === "GET") return { status: 404 };
+      if (request.body !== undefined && Buffer.from(request.body).equals(message.body)) return { status: 200 };
+      challenges += 1;
+      if (recovers && challenges === 2) return { status: 200, body: utf8(JSON.stringify({ challenge: NONCE })) };
+      return { status: 503 };
+    });
+    const verifier = new EndpointVerifier({ transport, now, nonceSource: () => NONCE });
+    const sender = new WebhookSender({
+      transport, verifier, now, randomBytes,
+      sleep: async (ms) => { sleeps.push(ms / 1000); clock += ms / 1000; },
+    });
+    const outcome = await sender.deliver(TARGET, message);
+    const events = seen.filter(({ body }) => body !== undefined && Buffer.from(body).equals(message.body)).length;
+    if (recovers) {
+      assert.deepEqual([outcome.accepted, outcome.attempts, events, challenges], [true, 1, 1, 2]);
+      assert.deepEqual(sleeps, [30]);
+    } else {
+      assert.deepEqual([outcome.accepted, outcome.attempts, events, challenges], [false, 0, 0, 4]);
+      assert.equal(outcome.lastError, "challenge_failed");
+    }
+  }
+});
+
+test("sender does not retry a challenge refused by the address policy", async () => {
+  let resolves = 0;
+  const transport = new HardenedTransport({
+    resolver: { async resolve() { resolves += 1; return ["10.0.0.5"]; } },
+    dialer: async () => { throw new Error("must not dial"); },
+  });
+  const verifier = new EndpointVerifier({ transport, now, nonceSource: () => NONCE });
+  const sender = new WebhookSender({
+    transport, verifier, now, randomBytes,
+    sleep: async () => { throw new Error("must not wait"); },
+  });
+  const outcome = await sender.deliver(TARGET, sampleEvent());
+  assert.equal(outcome.lastError, "challenge_failed");
+  assert.ok(resolves > 0);
+});

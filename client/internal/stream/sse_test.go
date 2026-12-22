@@ -3,6 +3,8 @@ package stream
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -394,5 +396,90 @@ func TestVerifierNextReleasesMessages(t *testing.T) {
 	}
 	if !res.Complete || res.FramesVerified != 3 {
 		t.Fatalf("result = %+v, want complete with 3 frames", res)
+	}
+}
+
+// TestVerifierAcceptsManyShortDataLines pins that 2.17 bounds the data value
+// and not the lines it is split into.
+func TestVerifierAcceptsManyShortDataLines(t *testing.T) {
+	const base = int64(1_700_000_000)
+	b := newStream(t, base)
+	value := b.open(base)
+	message := strings.TrimSuffix(strings.Repeat("ab\n", 20_000), "\n")
+	b.frame(base, message)
+	b.frame(base, "")
+	exp := b.expectation(t, base)
+	exp.FrameMaxBytes = int64(len(message))
+	res, err := runStream(t, exp, 200, openHeaders(value), b.bytes())
+	if err != nil || !res.Complete || len(res.Messages) != 1 || res.Messages[0] != message {
+		t.Fatalf("complete=%v messages=%d err=%v", res.Complete, len(res.Messages), err)
+	}
+	exp.FrameMaxBytes--
+	_, err = runStream(t, exp, 200, openHeaders(value), b.bytes())
+	wantCode(t, err, FrameTooLarge, 0)
+}
+
+// TestSSEParserRetainsNoIgnoredFields pins the memory of one event: ignored and
+// repeated fields are not kept, comments are free, and an event of nothing else
+// still ends at the framing bound.
+func TestSSEParserRetainsNoIgnoredFields(t *testing.T) {
+	const frameMax = 4096
+	p := newSSEParser(maxEventBytes(frameMax))
+	p.dataLimit = frameMax
+	var events []event
+	emit := func(ev event) error { events = append(events, ev); return nil }
+	feed := func(text string) {
+		t.Helper()
+		if err := p.feed([]byte(text), emit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	feed(strings.Repeat(": comment\n", 100_000))
+	for _, line := range []string{"x: 1\n", "id: 1\n", "event: message\n"} {
+		feed(strings.Repeat(line, 1000))
+	}
+	if p.exceeded || len(p.fields) > 6 {
+		t.Fatalf("exceeded=%v retained fields=%d", p.exceeded, len(p.fields))
+	}
+	feed("data: d\n\n")
+	if len(events) != 1 {
+		t.Fatalf("events = %d", len(events))
+	}
+	feed(strings.Repeat("x\n", 8*frameMax+4096))
+	if !p.exceeded {
+		t.Fatal("an event of ignored fields has no framing bound")
+	}
+}
+
+// TestStreamHeldOpenAfterTheEndIsComplete covers a proxy that keeps the
+// connection open after the verified end frame.
+func TestStreamHeldOpenAfterTheEndIsComplete(t *testing.T) {
+	for _, ended := range []bool{true, false} {
+		b := newStream(t, 1_700_000_000)
+		value := b.open(b.ts)
+		b.frame(b.ts, "hello")
+		if ended {
+			b.frame(b.ts, "")
+		}
+		exp := b.expectation(t, b.ts)
+		exp.StreamIdle = 50 * time.Millisecond
+		v := openVerifier(t, exp, openHeaders(value))
+		reader, writer := io.Pipe()
+		s := &Stream{v: v, body: reader, idle: 50 * time.Millisecond, messages: make(chan string),
+			progress: make(chan struct{}, 1), stopped: make(chan struct{}), closed: make(chan struct{})}
+		go s.watch()
+		go s.read()
+		go func() { _, _ = writer.Write(b.bytes()) }()
+		if msg, err := s.Next(); err != nil || msg != "hello" {
+			t.Fatalf("Next = %q, %v", msg, err)
+		}
+		_, err := s.Next()
+		if ended {
+			if err != io.EOF {
+				t.Fatalf("after the verified end = %v, want io.EOF", err)
+			}
+			continue
+		}
+		wantCode(t, err, Idle, 1)
 	}
 }

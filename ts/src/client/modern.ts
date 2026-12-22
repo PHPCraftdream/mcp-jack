@@ -588,6 +588,9 @@ export class ModernClient {
    * answered with a legacy signal, drops the cached verdict (`resetEra()`),
    * re-negotiates and retries the whole attempt EXACTLY ONCE. A second misread
    * is returned to the caller, so no operation is ever sent more than twice.
+   * `tools/call` is never sent again: a plain 404, 405 or 400 may come from the
+   * tool itself after it took effect. The era is still re-negotiated for the
+   * next operation.
    */
   async #request(
     method: string,
@@ -599,6 +602,7 @@ export class ModernClient {
     // Only the era the user configured as "auto" may re-probe, and only once.
     if (!first.misread || this.#configuredEra !== "auto") return settleAttempt(first);
     this.resetEra();
+    if (method === "tools/call") return settleAttempt(first);
     const again = await this.#eraOf();
     return settleAttempt(await this.#attempt(method, params, options, again));
   }

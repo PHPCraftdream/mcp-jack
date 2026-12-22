@@ -148,7 +148,10 @@ export class HardenedTransport {
   }
 }
 
-/** Dials the pinned address directly. Oversized responses become an empty synthetic HTTP 413. */
+/**
+ * Dials the pinned address directly. The status decides an attempt once it arrived (R1.7): an oversized body is
+ * dropped with `tooLarge`, and a body that breaks off or stalls becomes an empty one.
+ */
 export const defaultDialer: HardenedDialer = (target, request) => dialHttps(target, request, ATTEMPT_TIMEOUT_MS);
 
 function dialHttps(target: HardenedDialTarget, request: HardenedRequest, attemptTimeoutMs: number): Promise<HardenedResponse> {
@@ -166,6 +169,7 @@ function dialHttps(target: HardenedDialTarget, request: HardenedRequest, attempt
     headers["Host"] = target.hostHeader;
     const cap = request.maxResponseBytes ?? MAX_RESPONSE_BYTES;
     let done = false;
+    let head: { readonly status: number; readonly headers: Record<string, string> } | undefined;
     let responseTimer: ReturnType<typeof setTimeout> | undefined;
     const req = httpsRequest({
       host: target.address,
@@ -187,13 +191,19 @@ function dialHttps(target: HardenedDialTarget, request: HardenedRequest, attempt
         req.destroy();
         return;
       }
+      const responseHeaders: Record<string, string> = Object.create(null);
+      for (const [name, value] of Object.entries(res.headers)) {
+        if (typeof value === "string") responseHeaders[name] = value;
+        else if (Array.isArray(value)) responseHeaders[name] = value.join(", ");
+      }
+      head = { status, headers: responseHeaders };
       const chunks: Uint8Array[] = [];
       let size = 0;
       res.on("data", (chunk: Uint8Array) => {
         if (done) return;
         size += chunk.byteLength;
         if (size > cap) {
-          succeed({ status: 413, headers: {}, body: new Uint8Array(0), tooLarge: true });
+          succeed({ status, headers: responseHeaders, body: new Uint8Array(0), tooLarge: true });
           req.destroy();
           return;
         }
@@ -206,11 +216,6 @@ function dialHttps(target: HardenedDialTarget, request: HardenedRequest, attempt
         for (const chunk of chunks) {
           body.set(chunk, offset);
           offset += chunk.byteLength;
-        }
-        const responseHeaders: Record<string, string> = Object.create(null);
-        for (const [name, value] of Object.entries(res.headers)) {
-          if (typeof value === "string") responseHeaders[name] = value;
-          else if (Array.isArray(value)) responseHeaders[name] = value.join(", ");
         }
         succeed({ status, headers: responseHeaders, body });
       });
@@ -265,7 +270,9 @@ function dialHttps(target: HardenedDialTarget, request: HardenedRequest, attempt
     }
 
     function fail(error: unknown): void {
-      if (finish()) reject(error);
+      if (!finish()) return;
+      if (head !== undefined) resolve({ ...head, body: new Uint8Array(0) });
+      else reject(error);
     }
 
     function succeed(response: HardenedResponse): void {

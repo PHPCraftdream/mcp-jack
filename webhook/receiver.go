@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -69,6 +70,16 @@ func (r *Receiver) Handle(d Delivery) ReceiverResult { return r.inner.Handle(d) 
 
 // Route adds subscription IDs to the routed set.
 func (r *Receiver) Route(ids []string) { r.inner.Route(ids) }
+
+// Reinstate clears the terminated mark of the given subscription IDs and routes
+// them again, for a subscription the application created again.
+func (r *Receiver) Reinstate(ids []string) { r.inner.Reinstate(ids) }
+
+// SetWebhookKeyToolResult replaces the jack.server.webhook_key result of the
+// optional cross-check, for example after a key rotation.
+func (r *Receiver) SetWebhookKeyToolResult(result json.RawMessage) {
+	r.inner.SetWebhookKeyToolResult(result)
+}
 
 // State returns a snapshot of routing, termination, deduplication, and bindings.
 func (r *Receiver) State() ReceiverState { return r.inner.State() }

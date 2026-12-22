@@ -14,7 +14,7 @@ Kit contract version: **1.0** (Go `conformance.ContractVersion` = `"1.0"`, `conf
 | Client trust state (CTS clauses) | `RunClientTrustState` over `rotationclient.ClientTrustState` (No counterpart slot found in the surveyed client/rotation modules; absence elsewhere UNVERIFIED — design §2.3, gap G-5) | **not a pluggable slot** — the rotation client takes the concrete `RotationTrustStore` (`rust/src/rotation/trust_client/controller.rs:115-125`); absence of any trust storage elsewhere UNVERIFIED (design §2.3/G-5) | **not a pluggable slot** — the rotation controller takes the concrete `RotationTrustStore` class (`ts/src/rotation/trust-store/controller.ts:71-80`); absence elsewhere UNVERIFIED (design §2.3/G-5) |
 | Signer, response keys, audit sink | not covered | not covered | not covered |
 
-Where the table says "not a pluggable slot", the SDK uses concrete types at that wiring point, so there is no third-party seam to conform to — the kit either tests only the SDK's own reference behavior (Go volatile lane) or ships no lane at all.
+Where the table says "not a pluggable slot", the SDK uses concrete types at that wiring point, so there is no third-party seam to conform to — the kit either tests only the SDK's own reference behavior (Go volatile lane) or ships no lane at all. These wiring points stay concrete in 0.1.0 by decision (design section 10).
 
 ## Minimal usage
 

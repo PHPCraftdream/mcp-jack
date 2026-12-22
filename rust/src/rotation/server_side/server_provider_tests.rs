@@ -579,3 +579,36 @@ fn announce_refuses_ring_that_would_exceed_servable_keys() {
         .close()
         .expect("refused announce must release the lease");
 }
+
+/// The cutoff an open stream asks for before every frame: a late successor is seen, the store is
+/// not read again, and an unusable store is an error and never "no successor".
+#[test]
+fn successor_activation_follows_the_ring_and_the_store_state() {
+    for closing in [true, false] {
+        let sandbox = Sandbox::new();
+        let f = setup(&sandbox);
+        let provider = new_provider(&f, [None, None, None]);
+        let kid = f.keys[0].kid().to_owned();
+        assert_eq!(provider.successor_activation(&kid).unwrap(), None);
+        let first = provider.announce("next", f.keys[1].kid()).unwrap();
+        let known = Some(i64::try_from(first.record.activates_at).unwrap());
+        assert_eq!(provider.successor_activation(&kid).unwrap(), known);
+
+        // Any store operation would fence a busy store.
+        lock(&f).busy = true;
+        assert_eq!(provider.successor_activation(&kid).unwrap(), known);
+        lock(&f).busy = false;
+
+        let authorization = provider.authorize_response(&selector_request()).unwrap();
+        if closing {
+            lock(&f).close().expect_err("a lease holds the store open");
+        } else {
+            lock(&f).fence();
+        }
+        assert_eq!(
+            provider.successor_activation(&kid).unwrap_err().code,
+            "rotation_state_unavailable"
+        );
+        (authorization.release)();
+    }
+}

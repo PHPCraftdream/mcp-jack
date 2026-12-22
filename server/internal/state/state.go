@@ -219,6 +219,23 @@ func (s *MemoryState) LookupInvite(inviteID string) (InviteRecord, bool) {
 	return lookupInvite(s.invites, inviteID)
 }
 
+// HasLiveInvite reports whether any invite is still valid at now. The verifier
+// asks a store that has this method before it parses the body of an unknown key.
+func (s *MemoryState) HasLiveInvite(now int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return hasLiveInvite(s.invites, now)
+}
+
+func hasLiveInvite(invites []InviteRecord, now int64) bool {
+	for i := range invites {
+		if now < invites[i].ExpiresAt {
+			return true
+		}
+	}
+	return false
+}
+
 // lookupInvite finds an invite by id and returns a deep copy of it.
 func lookupInvite(invites []InviteRecord, inviteID string) (InviteRecord, bool) {
 	for i := range invites {

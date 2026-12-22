@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -543,3 +544,54 @@ func (t *controlledStreamTimer) Stop() bool { return true }
 
 // ptr returns a pointer to v.
 func ptr(v int64) *int64 { return &v }
+
+// TestStreamFailedHandlerGetsNoEndFrame covers 2.16: the client of a handler
+// that failed must see a cut stream, not a complete one.
+func TestStreamFailedHandlerGetsNoEndFrame(t *testing.T) {
+	key := testfixture.PrivateKey(t, "svc")
+	provider := responseKeysFunc(func(transport.ResponseKeyRequest) (transport.ResponseKeyAuthorization, error) {
+		return transport.ResponseKeyAuthorization{Signer: fixedSigner{key: key}, Timestamp: testfixture.Now,
+			Final: func() error { return nil }, Release: func() {}}, nil
+	})
+	h, clk := newResponseKeysHarness(t, modern.ProfileModern, provider, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(progressFrame))
+		panic(http.ErrAbortHandler)
+	}))
+	req, _ := signedPost(t, clk, testfixture.PrivateKey(t, "alice"), "/mcp", modernStreamBody(15), 62, "s1")
+	modernMirrors(req, "email.received")
+	rec := httptest.NewRecorder()
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != http.ErrAbortHandler {
+				t.Fatalf("recovered %v, want http.ErrAbortHandler", recovered)
+			}
+		}()
+		h.handler.ServeHTTP(rec, req)
+	}()
+	if body := rec.Body.String(); !strings.Contains(body, "jack: seq=0") || strings.Contains(body, "jack-end") {
+		t.Fatalf("body = %q, want the signed message and no end frame", body)
+	}
+}
+
+// TestStreamOnlyFromStatus200 covers 1.4: another status with an event stream
+// is the signed 501, never a signed 200 stream.
+func TestStreamOnlyFromStatus200(t *testing.T) {
+	key := testfixture.PrivateKey(t, "svc")
+	provider := responseKeysFunc(func(transport.ResponseKeyRequest) (transport.ResponseKeyAuthorization, error) {
+		return transport.ResponseKeyAuthorization{Signer: fixedSigner{key: key}, Timestamp: testfixture.Now,
+			Final: func() error { return nil }, Release: func() {}}, nil
+	})
+	h, clk := newResponseKeysHarness(t, modern.ProfileModern, provider, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(progressFrame))
+	}))
+	req, _ := signedPost(t, clk, testfixture.PrivateKey(t, "alice"), "/mcp", modernStreamBody(16), 63, "s1")
+	modernMirrors(req, "email.received")
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), "streaming_unsupported") {
+		t.Fatalf("answer = %d %q, want the signed 501", rec.Code, rec.Body.String())
+	}
+}

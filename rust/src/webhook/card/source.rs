@@ -113,7 +113,15 @@ pub struct CardSource {
     /// `expires_at` is never trusted again unless a refresh succeeds
     /// (spec 06 R7.2, R7.3).
     cache: Mutex<Option<CacheEntry>>,
+    /// Held while [`CardSource::current`] refreshes, so concurrent deliveries
+    /// share one fetch; the value is the clock second before which a failed
+    /// refresh is not repeated.
+    refreshing: Mutex<i64>,
 }
+
+/// How long a failed refresh is not repeated, in seconds: a card host that is
+/// down must not cost every delivery a fetch.
+const RETRY_AFTER_FAILURE_SECONDS: i64 = 5;
 
 impl CardSource {
     /// Builds a source over the default card url of R7.2.
@@ -140,6 +148,7 @@ impl CardSource {
             mcp_server_kid,
             mcp_server_public_key,
             cache: Mutex::new(None),
+            refreshing: Mutex::new(i64::MIN),
         })
     }
 
@@ -213,9 +222,24 @@ impl CardSource {
         if let Some(snapshot) = self.fresh(now) {
             return snapshot;
         }
+        let mut retry_at = self
+            .refreshing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Another delivery may have refreshed the card while this one waited.
+        if let Some(snapshot) = self.fresh(now) {
+            return snapshot;
+        }
+        // A clock that stepped back must not extend the pause.
+        if now < *retry_at && *retry_at - now <= RETRY_AFTER_FAILURE_SECONDS {
+            return KeySnapshot::empty();
+        }
         match self.refresh(now) {
             Ok(snapshot) => snapshot,
-            Err(_) => KeySnapshot::empty(),
+            Err(_) => {
+                *retry_at = now.saturating_add(RETRY_AFTER_FAILURE_SECONDS);
+                KeySnapshot::empty()
+            }
         }
     }
 

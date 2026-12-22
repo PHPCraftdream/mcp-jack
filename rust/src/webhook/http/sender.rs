@@ -378,18 +378,41 @@ impl Sender {
         let t0 = self.clock.now_ms().div_euclid(1000);
         let mut attempts = 0u32;
         let mut last_status = None;
+        // The R1.8 slot: it also advances when the endpoint could not be
+        // reached for its challenge, which is not a delivery attempt.
+        let mut slot = 0u32;
+        let mut verified_once = false;
         loop {
+            slot += 1;
             // R5.1, R5.2: the pair is verified before EVERY attempt, so a
             // grant that expired during a retry sleep cannot carry an event.
             let now_ms = self.clock.now_ms();
-            if !self.verified(&pair, message, now_ms) {
-                return SendOutcome {
-                    action: SendAction::Final {
-                        last_error: LastError::ChallengeFailed,
-                    },
-                    attempts,
-                    last_status,
-                };
+            match self.verified(&pair, message, now_ms) {
+                Verification::Verified => verified_once = true,
+                // A short outage of the endpoint must not lose the message.
+                Verification::Unavailable if !verified_once => {
+                    let decision = delivery::sender_decision(&SenderAttempt {
+                        status: None,
+                        transport: Some(LastError::ChallengeFailed),
+                        retry_after: None,
+                        attempt: slot,
+                        t0,
+                        response_time: self.clock.now_ms().div_euclid(1000),
+                    });
+                    if let Some(outcome) = self.settle(decision, true, attempts, last_status) {
+                        return outcome;
+                    }
+                    continue;
+                }
+                Verification::Unavailable | Verification::Refused => {
+                    return SendOutcome {
+                        action: SendAction::Final {
+                            last_error: LastError::ChallengeFailed,
+                        },
+                        attempts,
+                        last_status,
+                    };
+                }
             }
             attempts += 1;
             match self.attempt(message, &webhook_id, &endpoint) {
@@ -407,7 +430,7 @@ impl Sender {
                         status: Some(response.status),
                         transport: None,
                         retry_after: response.retry_after,
-                        attempt: attempts,
+                        attempt: slot,
                         t0,
                         response_time: self.clock.now_ms().div_euclid(1000),
                     });
@@ -420,7 +443,7 @@ impl Sender {
                         status: None,
                         transport: Some(last_error),
                         retry_after: None,
-                        attempt: attempts,
+                        attempt: slot,
                         t0,
                         response_time: self.clock.now_ms().div_euclid(1000),
                     });
@@ -432,37 +455,49 @@ impl Sender {
         }
     }
 
-    /// Returns true when the pair is verified, running the gate when it is
-    /// not and re-checking afterwards (spec 06 R5.1, R5.2).
+    /// Reports whether the pair is verified, running the gate when it is not
+    /// and re-checking afterwards (spec 06 R5.1, R5.2).
     ///
-    /// A gate refusal or a pair the gate did not record is `false`, so the
+    /// A gate refusal or a pair the gate did not record is `Refused`, so the
     /// caller ends the message as `Final { ChallengeFailed }` without any
-    /// request (R5.1, R1.9). The gate is handed the earliest instant the
+    /// request (R5.1, R1.9); an endpoint that could not be reached or answered
+    /// a retryable status is `Unavailable` and is challenged again on the R1.8
+    /// schedule. The gate is handed the earliest instant the
     /// verification may hold until, so the grant bounds every route and not
     /// only the challenge (R5.2). The challenge adapter is built per delivery
     /// and posts only to the pair's canonical url (R5.5).
-    fn verified(&self, pair: &EndpointPair, message: &OutgoingMessage, now_ms: i64) -> bool {
+    fn verified(
+        &self,
+        pair: &EndpointPair,
+        message: &OutgoingMessage,
+        now_ms: i64,
+    ) -> Verification {
         if self.gate.is_verified(pair, now_ms) {
-            return true;
+            return Verification::Verified;
         }
         let challenge = DeliveryChallenge {
             sender: self,
             message,
         };
-        if self
-            .gate
-            .verify(
-                pair,
-                &message.subscription_id,
-                now_ms,
-                self.grant_expiry(message, now_ms),
-                &challenge,
-            )
-            .is_err()
-        {
-            return false;
+        if let Err(error) = self.gate.verify(
+            pair,
+            &message.subscription_id,
+            now_ms,
+            self.grant_expiry(message, now_ms),
+            &challenge,
+        ) {
+            return match error.reason() {
+                Some("connection_refused" | "timeout" | "tls_error" | REASON_UNAVAILABLE) => {
+                    Verification::Unavailable
+                }
+                _ => Verification::Refused,
+            };
         }
-        self.gate.is_verified(pair, now_ms)
+        if self.gate.is_verified(pair, now_ms) {
+            Verification::Verified
+        } else {
+            Verification::Refused
+        }
     }
 
     /// Returns the instant in Unix MILLISECONDS past which no verification of
@@ -654,6 +689,9 @@ impl Sender {
             }
         };
         match self.transport.send(&prepared.request) {
+            Ok(response) if retryable_status(response.status) => {
+                ChallengeResult::at(challenge_rejection(REASON_UNAVAILABLE), self.clock.now_ms())
+            }
             Ok(response) => {
                 let verdict = challenge_response(
                     response.status,
@@ -663,6 +701,10 @@ impl Sender {
                     request.nonce,
                 );
                 ChallengeResult::at(verdict, self.clock.now_ms())
+            }
+            // R6.9: a foreign peer is a refusal, not an outage.
+            Err(failure) if failure.kind == FailureKind::PeerMismatch => {
+                ChallengeResult::at(challenge_rejection("dns_rebinding"), self.clock.now_ms())
             }
             Err(failure) => ChallengeResult::at(
                 challenge_rejection(failure.error.as_str()),
@@ -770,6 +812,18 @@ fn jack_timestamp_ok(timestamp: &str, now: i64, jack_window: i64) -> bool {
     timestamp
         .parse::<i64>()
         .is_ok_and(|seconds| delivery::freshness(now, seconds, jack_window).is_ok())
+}
+
+/// The reason of a challenge answered with a retryable status (spec 06 R1.7).
+const REASON_UNAVAILABLE: &str = "unavailable";
+
+/// The verification state of a pair before one attempt.
+enum Verification {
+    Verified,
+    /// The endpoint could not be asked; the next R1.8 slot asks again.
+    Unavailable,
+    /// The endpoint, or the section 6 policy, refused.
+    Refused,
 }
 
 /// One attempt before the R1.8 decision.

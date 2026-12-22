@@ -9,6 +9,7 @@ use super::{
     MAX_TIMESTAMP,
 };
 use crate::encoding::{body_hash, encode_b64url};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -36,11 +37,20 @@ pub struct RotationServerStore<C: FnMut() -> Result<u64, RotationError>> {
     store_id: String,
     owner: u64,
     now: C,
-    busy: bool,
+    pub(super) busy: bool,
     fenced: bool,
     closing: bool,
     closed: bool,
     leases: Arc<AtomicUsize>,
+    /// Successor activations of the last validated ring: open streams read
+    /// them before every frame, and the exclusive owner keeps them exact.
+    cutoffs: Option<HashMap<String, u64>>,
+}
+
+fn cutoffs_of(ring: &ServerSnapshot) -> HashMap<String, u64> {
+    let keys = ring.public.keys.iter();
+    keys.filter_map(|key| Some((key.kid.clone(), key.known_cutoff?)))
+        .collect()
 }
 
 impl<C: FnMut() -> Result<u64, RotationError>> RotationServerStore<C> {
@@ -132,6 +142,7 @@ impl<C: FnMut() -> Result<u64, RotationError>> RotationServerStore<C> {
             closing: false,
             closed: false,
             leases: Arc::new(AtomicUsize::new(0)),
+            cutoffs: None,
         };
         store.advance_and_check()?;
         Ok(store)
@@ -184,10 +195,27 @@ impl<C: FnMut() -> Result<u64, RotationError>> RotationServerStore<C> {
             Ok((state.snapshot, state.clock))
         })();
         self.busy = false;
-        if result.is_err() {
-            self.fence();
+        match &result {
+            Ok((snapshot, _)) => self.cutoffs = Some(cutoffs_of(snapshot)),
+            Err(_) => self.fence(),
         }
         result
+    }
+
+    /// Successor activation of `kid` without reading the store again. A
+    /// closing, closed or fenced store is an error: no signature may be made
+    /// with its keys any more.
+    pub fn known_cutoff(&mut self, kid: &str) -> Result<Option<u64>, RotationError> {
+        if self.closed || self.closing || self.fenced {
+            return Err(invalid("rotation_state_unavailable"));
+        }
+        if self.cutoffs.is_none() {
+            self.snapshot()?;
+        }
+        Ok(self
+            .cutoffs
+            .as_ref()
+            .and_then(|cutoffs| cutoffs.get(kid).copied()))
     }
 
     /// The only operation that changes authoritative H/revision/unsafe.
@@ -284,6 +312,10 @@ impl<C: FnMut() -> Result<u64, RotationError>> RotationServerStore<C> {
             Err(error) if error.code != "rotation_state_changed" => {
                 self.fence();
                 Err(invalid("rotation_state_unknown"))
+            }
+            Ok(()) => {
+                self.cutoffs = Some(cutoffs_of(desired));
+                Ok(())
             }
             other => other,
         }

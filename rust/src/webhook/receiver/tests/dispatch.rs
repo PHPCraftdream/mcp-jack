@@ -382,3 +382,108 @@ fn pending_receiver() -> Receiver {
         .try_build()
         .expect("the default receiver configuration is valid")
 }
+
+/// A callback that unwinds must not leave its id reserved: the next delivery of
+/// the id would wait forever (spec 06 R1.10).
+#[test]
+fn a_panicking_enqueue_releases_its_id() {
+    let receiver = receiver();
+    let signed = headers(WEBHOOK_ID, EVENT_BODY);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        receiver.handle(NOW, &signed, EVENT_BODY, |_| panic!("storage bug"))
+    }));
+    assert!(unwound.is_err());
+    let (done, retried) = mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = receiver.handle(NOW, &signed, EVENT_BODY, |_| Ok(()));
+        let _ = done.send(outcome.status);
+    });
+    let status = retried
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the retry waits for the unwound delivery");
+    assert_eq!(status, 200);
+}
+
+/// The accepted ids follow one retention window (spec 06 R3.16).
+#[test]
+fn expired_ids_are_swept() {
+    let receiver = ReceiverBuilder::new()
+        .window(10_000)
+        .dedup_retention(100)
+        .secrets(vec![ReceiverSecret {
+            secret: secret(),
+            subscription_id: Some(SUBSCRIPTION_ID.to_owned()),
+            callback_url: None,
+        }])
+        .routed(vec![SUBSCRIPTION_ID.to_owned()])
+        .try_build()
+        .expect("valid receiver");
+    let deliver = |id: &str, now: i64| {
+        let outcome = receiver.handle(now, &headers(id, EVENT_BODY), EVENT_BODY, |_| Ok(()));
+        assert_eq!(outcome.status, 200);
+        outcome.recorded
+    };
+    assert!(deliver(WEBHOOK_ID, NOW));
+    assert!(!deliver(WEBHOOK_ID, NOW + 100), "still a duplicate");
+    assert!(deliver(OTHER_WEBHOOK_ID, NOW + 101));
+    assert_eq!(receiver.snapshot().accepted, [OTHER_WEBHOOK_ID]);
+}
+
+/// Only the application can bring a terminated subscription back
+/// (spec 06 R3.17, R8.4).
+#[test]
+fn a_terminated_subscription_returns_only_when_reinstated() {
+    const TERMINATED: &[u8] =
+        br#"{"type":"terminated","error":{"code":-32024,"message":"Forbidden"}}"#;
+    let receiver = receiver();
+    let deliver =
+        |id: &str, body: &[u8]| receiver.handle(NOW, &headers(id, body), body, |_| Ok(()));
+    let end = "msg_terminated_7Qk2mZ4rT9xV1bN6pL3sD8wY5cJ0hG2f";
+    assert_eq!(deliver(end, TERMINATED).status, 200);
+    let ids = [SUBSCRIPTION_ID.to_owned()];
+    receiver.route(&ids);
+    assert_eq!(
+        deliver(WEBHOOK_ID, EVENT_BODY).code.as_deref(),
+        Some(codes::SUBSCRIPTION_TERMINATED)
+    );
+    receiver.reinstate(&ids);
+    assert_eq!(deliver(WEBHOOK_ID, EVENT_BODY).status, 200);
+    assert!(receiver.snapshot().terminated.is_empty());
+}
+
+/// A key source may fetch the card: a delivery without a valid HMAC must not
+/// reach it (spec 06 R3.13, R7.2).
+#[test]
+fn a_forged_delivery_never_asks_the_key_source() {
+    use crate::webhook::card::{KeySnapshot, KeySource};
+    use std::sync::Arc;
+
+    struct Counting(AtomicUsize);
+    impl KeySource for Counting {
+        fn snapshot(&self, _: i64) -> KeySnapshot {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            KeySnapshot::empty()
+        }
+    }
+    let source = Arc::new(Counting(AtomicUsize::new(0)));
+    let receiver = ReceiverBuilder::new()
+        .enforce_server_identity(true)
+        .key_source(Some(Arc::clone(&source) as Arc<dyn KeySource>))
+        .secrets(vec![ReceiverSecret {
+            secret: secret(),
+            subscription_id: Some(SUBSCRIPTION_ID.to_owned()),
+            callback_url: None,
+        }])
+        .routed(vec![SUBSCRIPTION_ID.to_owned()])
+        .try_build()
+        .expect("valid receiver");
+    // The signature of another body is well-formed and wrong.
+    let forged = headers(WEBHOOK_ID, b"{}");
+    let refused = receiver.handle(NOW, &forged, EVENT_BODY, |_| Ok(()));
+    assert_eq!(refused.code.as_deref(), Some(codes::BAD_SIGNATURE));
+    assert_eq!(source.0.load(Ordering::SeqCst), 0);
+    let signed = headers(WEBHOOK_ID, EVENT_BODY);
+    let refused = receiver.handle(NOW, &signed, EVENT_BODY, |_| Ok(()));
+    assert_eq!(refused.code.as_deref(), Some(codes::NO_SERVER_KEYS));
+    assert_eq!(source.0.load(Ordering::SeqCst), 1);
+}

@@ -118,6 +118,7 @@ const EXPECTED = {
     ['::1/128', false],
     ['::/96', false],
     ['::ffff:0:0/96', false],
+    ['::ffff:0:0:0/96', false],
     ['64:ff9b::/96', true],
     ['64:ff9b:1::/48', false],
     ['100::/64', false],
@@ -140,6 +141,7 @@ const EXPECTED = {
     ['5f00::/16', false],
     ['fc00::/7', false],
     ['fe80::/10', false],
+    ['fec0::/10', false],
     ['ff00::/8', false],
   ],
 };

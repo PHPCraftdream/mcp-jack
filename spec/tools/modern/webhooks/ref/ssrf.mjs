@@ -38,7 +38,8 @@ export const IPV4_BLOCKS = [
 
 // R6.6, R6.7: IPv6 special registry. `reachable` is the registry's "Globally Reachable" column; the longest
 // matching row decides. Rows overlap on purpose (2001::/23 contains the more specific 2001::/32 rows).
-// Not registry rows: ff00::/8 is the multicast block of the address architecture, and ::/96 is the Jack addition
+// Not registry rows: ff00::/8 is the multicast block of the address architecture; ::ffff:0:0:0/96 (IPv4-translated,
+// RFC 2765) and fec0::/10 (site-local, RFC 3879) are deprecated forms a private network may still route; ::/96 is the Jack addition
 // the spec documents (the registry's mapped row ::ffff:0:0/96 is a different block). 100:0:0:1::/64 is the
 // registry's "Dummy IPv6 Prefix"; it sits next to 100::/64 rather than inside it (group 4 is 1 against 0), so
 // neither row shadows the other.
@@ -48,6 +49,7 @@ export const IPV6_BLOCKS = [
   // No chain reorder needed: ::ffff:0:0/96 is not inside ::/96 (byte 10 differs), ::/128 and ::1/128 match with longer prefixes, and the mapped/NAT64 chains run before the table.
   { block: '::/96', name: 'ipv4_compatible_deprecated', reachable: false },
   { block: '::ffff:0:0/96', name: 'ipv4_mapped', reachable: false },
+  { block: '::ffff:0:0:0/96', name: 'ipv4_translated', reachable: false },
   { block: '64:ff9b::/96', name: 'nat64_well_known', reachable: true },
   { block: '64:ff9b:1::/48', name: 'nat64_local_use', reachable: false },
   { block: '100::/64', name: 'discard_only', reachable: false },
@@ -70,6 +72,7 @@ export const IPV6_BLOCKS = [
   { block: '5f00::/16', name: 'srv6_sid', reachable: false },
   { block: 'fc00::/7', name: 'unique_local', reachable: false },
   { block: 'fe80::/10', name: 'link_local', reachable: false },
+  { block: 'fec0::/10', name: 'site_local_deprecated', reachable: false },
   { block: 'ff00::/8', name: 'multicast', reachable: false },
 ];
 

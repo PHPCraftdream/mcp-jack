@@ -22,7 +22,12 @@ pub struct VerificationCache {
     /// the `now_ms` argument of [`VerificationCache::record`]; `None` never
     /// expires (spec 06 R5.2).
     entries: HashMap<(String, String), Option<i64>>,
+    /// The number of entries that triggers the next sweep of expired ones.
+    sweep_at: usize,
 }
+
+/// Below this size expired entries are left alone.
+const MIN_SWEEP: usize = 64;
 
 impl VerificationCache {
     /// Returns an empty cache (spec 06 R5.2).
@@ -63,6 +68,12 @@ impl VerificationCache {
         ttl_ms: Option<i64>,
     ) {
         let expires_at = ttl_ms.map(|ttl| now_ms.saturating_add(ttl));
+        // Doubling keeps the cost of a sweep constant per insert.
+        if self.entries.len() >= self.sweep_at.max(MIN_SWEEP) {
+            self.entries
+                .retain(|_, expiry| expiry.is_none_or(|expires_at| now_ms < expires_at));
+            self.sweep_at = self.entries.len().saturating_mul(2);
+        }
         self.entries.insert(
             (principal.to_string(), canonical_url.to_string()),
             expires_at,

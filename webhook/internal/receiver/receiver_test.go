@@ -705,3 +705,61 @@ func TestReceiverCoreRefusesKeyWhoseRawDiffersFromThePublishedOne(t *testing.T) 
 	signV2a(&d, private, subA)
 	checkError(t, newReceiver(t, cfg).Handle(d), 503, "no_server_keys", "no accepted server key")
 }
+
+func TestReceiverRefusesJackWindowOutsideTheProfile(t *testing.T) {
+	for window, valid := range map[int64]bool{0: true, 1: true, 120: true, 121: false, -1: false} {
+		cfg := receiverConfig()
+		cfg.Jack = &receiver.JackConfig{Aud: audience, Window: window}
+		if _, err := receiver.New(cfg); (err == nil) != valid {
+			t.Errorf("window %d: err = %v, want valid = %v", window, err, valid)
+		}
+	}
+}
+
+func TestReceiverSweepsExpiredIDs(t *testing.T) {
+	cfg := receiverConfig()
+	cfg.DedupRetention = 100
+	r := newReceiver(t, cfg)
+	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock)), accepted, true, eventBody)
+	checkOK(t, r.Handle(signedDelivery(idA, subA, eventBody, hmacKey, clock+100)), duplicate, false)
+	checkOK(t, r.Handle(signedDelivery(idB, subA, eventBody, hmacKey, clock+101)), accepted, true, eventBody)
+	if ids := r.State().Accepted; !slices.Equal(ids, []string{idB}) {
+		t.Fatalf("accepted ids = %v, want only the live one", ids)
+	}
+}
+
+// Only the application can bring a terminated subscription back (R3.17, R8.4).
+func TestReceiverReinstateClearsTermination(t *testing.T) {
+	r := newReceiver(t, receiverConfig())
+	checkOK(t, r.Handle(signedDelivery(idB, subA, endBody, hmacKey, clock)), accepted, true, endBody)
+	d := signedDelivery(idA, subA, eventBody, hmacKey, clock)
+	checkError(t, r.Handle(d), 410, "subscription_terminated", "the subscription is terminated")
+	r.Reinstate([]string{subA})
+	checkOK(t, r.Handle(d), accepted, true, eventBody)
+	if state := r.State(); len(state.Terminated) != 0 || !slices.Equal(state.Routed, []string{subA}) {
+		t.Fatalf("state after Reinstate = %+v", state)
+	}
+}
+
+// A rotated tool result reaches a running receiver (R7.4, R7.6).
+func TestReceiverWebhookKeyToolResultIsLive(t *testing.T) {
+	_, oldKey := exampleKey(1)
+	_, newKey := exampleKey(2)
+	tool := func(key card.Key) json.RawMessage {
+		raw, err := json.Marshal(map[string]any{"webhook_key": map[string]any{
+			"signing_keys": card.StaticKeys([]card.Key{key}).KeySet().Raw,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	cfg := receiverConfig()
+	cfg.Keys = card.StaticKeys([]card.Key{newKey})
+	cfg.WebhookKey = receiver.WebhookKeyCheck{Required: true, ToolResult: tool(oldKey)}
+	r := newReceiver(t, cfg)
+	d := signedDelivery(idA, subA, eventBody, hmacKey, clock)
+	checkError(t, r.Handle(d), 401, "webhook_key_mismatch", "the webhook key sources disagree")
+	r.SetWebhookKeyToolResult(tool(newKey))
+	checkOK(t, r.Handle(d), accepted, true, eventBody)
+}

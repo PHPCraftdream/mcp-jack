@@ -25,8 +25,22 @@ const (
 	scopeData
 )
 
-// Object rejects duplicate names at every depth, including escaped duplicates,
-// and case-variant duplicates inside the envelope.
+// reservedNames are the envelope members the gateway and the bridge decide on.
+// A lone case variant ("Method") is refused too: this side would read it as
+// absent while a case-insensitive decoder upstream would act on it.
+var reservedNames = func() map[string]string {
+	names := make(map[string]string)
+	for _, name := range []string{"jsonrpc", "id", "method", "params", "result", "error"} {
+		names[foldName(name)] = name
+	}
+	return names
+}()
+
+// Object decodes one envelope. It rejects duplicate names at every depth,
+// including escaped duplicates, and inside the envelope also case-variant
+// duplicates and case variants of the reserved names. Read the members of an
+// accepted envelope with Members, not with Object: their data is not an
+// envelope.
 func Object(b []byte) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(b) || !json.Valid(b) {
 		return nil, command.ErrProtocol
@@ -38,6 +52,15 @@ func Object(b []byte) (map[string]json.RawMessage, error) {
 	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(b, &m) != nil || m == nil || bytes.TrimSpace(b)[0] != '{' {
+		return nil, command.ErrProtocol
+	}
+	return m, nil
+}
+
+// Members decodes one object inside a body that Object already accepted.
+func Members(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
 		return nil, command.ErrProtocol
 	}
 	return m, nil
@@ -69,6 +92,11 @@ func uniqueValue(d *json.Decoder, scope int) error {
 				return command.ErrProtocol
 			}
 			seen[key] = true
+			if scope == scopeEnvelope {
+				if reserved, ok := reservedNames[key]; ok && reserved != name {
+					return command.ErrProtocol
+				}
+			}
 			child := scopeData
 			if scope == scopeEnvelope && name == "params" {
 				child = scopeParams
@@ -148,7 +176,7 @@ func ResponseObject(b []byte, id json.RawMessage) (map[string]json.RawMessage, e
 		return nil, command.ErrProtocol
 	}
 	if failure {
-		e, err := Object(m["error"])
+		e, err := Members(m["error"])
 		var code int64
 		if err != nil || bytes.Equal(bytes.TrimSpace(e["code"]), []byte("null")) || json.Unmarshal(e["code"], &code) != nil || len(e["message"]) == 0 || bytes.TrimSpace(e["message"])[0] != '"' {
 			return nil, command.ErrProtocol

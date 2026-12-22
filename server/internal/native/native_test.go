@@ -334,3 +334,63 @@ func TestBootstrapAdminPurgesExpiredInvites(t *testing.T) {
 		t.Fatalf("bootstrap must leave exactly the fresh admin invite, got %+v", invites)
 	}
 }
+
+// TestRemovedAdministratorCannotReturnThroughItsInvite covers every way an
+// administrator loses its rights; invites of others must survive.
+func TestRemovedAdministratorCannotReturnThroughItsInvite(t *testing.T) {
+	n := NewNativeTools(NativeOptions{})
+	removals := map[string]func(kid string) (string, string){
+		"revoke": func(kid string) (string, string) {
+			return verify.ToolAdminUserRevoke, fmt.Sprintf(`{"kid":%q}`, kid)
+		},
+		"demote": func(kid string) (string, string) {
+			return verify.ToolAdminUserSetAdmin, fmt.Sprintf(`{"kid":%q,"admin":false}`, kid)
+		},
+	}
+	for name, removal := range removals {
+		for _, rotated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/rotated=%v", name, rotated), func(t *testing.T) {
+				st := state.NewMemoryState()
+				entryOf := func(key, name string) state.RegistryEntry {
+					pub := testPrivateKey(t, key).Public().(ed25519.PublicKey)
+					return state.RegistryEntry{Kid: jack.KeyID(pub), PublicKey: jack.EncodeBase64URL(pub), Name: name, Admin: true}
+				}
+				leaving, staying := entryOf("alice", "leaving"), entryOf("root", "staying")
+				if err := st.Update(func(e *state.StateEdit) error { e.PutKey(leaving); e.PutKey(staying); return nil }); err != nil {
+					t.Fatal(err)
+				}
+				call := func(caller *state.RegistryEntry, tool, args string) map[string]any {
+					t.Helper()
+					result, jerr := n.Call(&verify.NativeCall{Tool: tool, Arguments: json.RawMessage(args), Caller: caller, Kid: caller.Kid, TS: testNow, Now: testNow, Aud: "aud", State: st})
+					if jerr != nil {
+						t.Fatalf("%s: %v", tool, jerr)
+					}
+					structured, _ := result.Structured.(map[string]any)
+					return structured
+				}
+				code := call(&leaving, verify.ToolAdminInviteCreate, `{"admin":true}`)["code"].(string)
+				kept := call(&staying, verify.ToolAdminInviteCreate, `{}`)["invite_id"].(string)
+				if rotated {
+					next := testPrivateKey(t, "newbie2")
+					pub := next.Public().(ed25519.PublicKey)
+					proof := ed25519.Sign(next, []byte(jack.RotateProofString("aud", leaving.Kid, jack.KeyID(pub), testNow)))
+					call(&leaving, verify.ToolRotateKey, fmt.Sprintf(`{"public_key":%q,"proof":%q}`, jack.EncodeBase64URL(pub), jack.EncodeBase64URL(proof)))
+					leaving.Kid = jack.KeyID(pub)
+				}
+				tool, args := removal(leaving.Kid)
+				call(&staying, tool, args)
+
+				invites := st.View().Invites
+				if len(invites) != 1 || invites[0].InviteID != kept {
+					t.Fatalf("invites after the removal = %+v, want only %s", invites, kept)
+				}
+				pub := testPrivateKey(t, "newbie").Public().(ed25519.PublicKey)
+				enroll := json.RawMessage(fmt.Sprintf(`{"code":%q,"name":"back","public_key":%q}`, code, jack.EncodeBase64URL(pub)))
+				_, jerr := n.Call(&verify.NativeCall{Tool: verify.ToolEnroll, Arguments: enroll, Kid: jack.KeyID(pub), TS: testNow, Now: testNow, Aud: "aud", State: st})
+				if jerr == nil || jerr.Code != jack.CodeInvalidInvite {
+					t.Fatalf("enroll with the invite of a removed administrator: %v", jerr)
+				}
+			})
+		}
+	}
+}

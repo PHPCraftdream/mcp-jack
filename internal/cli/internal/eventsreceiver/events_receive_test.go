@@ -1,10 +1,16 @@
 package eventsreceiver
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/PHPCraftdream/mcp-jack/webhook"
 )
 
 func TestLoadReceiptsStrictAndDeduplicated(t *testing.T) {
@@ -84,4 +90,111 @@ func eventsConfigForTest(t *testing.T) config {
 	t.Helper()
 	stateFile := filepath.Join(t.TempDir(), "events.log")
 	return config{Listen: "127.0.0.1:8080", CallbackPath: "/hooks", StateFile: stateFile, Subscriptions: []subscription{{ID: "sub_0123456789abcdef", Secret: "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))}}}
+}
+
+// faultyLog fails one write after half of the line, or one sync.
+type faultyLog struct {
+	*os.File
+	failWrite, failSync bool
+}
+
+func (l *faultyLog) WriteAt(line []byte, offset int64) (int, error) {
+	if l.failWrite {
+		l.failWrite = false
+		n, _ := l.File.WriteAt(line[:len(line)/2], offset)
+		return n, errors.New("disk full")
+	}
+	return l.File.WriteAt(line, offset)
+}
+
+func (l *faultyLog) Sync() error {
+	if l.failSync {
+		l.failSync = false
+		return errors.New("sync failed")
+	}
+	return l.File.Sync()
+}
+
+type brokenOutput struct{}
+
+func (brokenOutput) Write([]byte) (int, error) { return 0, errors.New("closed pipe") }
+
+func receiptSinkForTest(t *testing.T) (*receiptSink, *faultyLog, *bytes.Buffer, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "receipts")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := openReceiptLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	log, out := &faultyLog{File: file}, &bytes.Buffer{}
+	return &receiptSink{log: log, out: out, receipts: map[string]bool{}, failed: make(chan struct{})}, log, out, path
+}
+
+func receivedForTest(id string) webhook.ReceivedMessage {
+	return webhook.ReceivedMessage{SubscriptionID: "sub_1", WebhookID: id, Kind: "event", Raw: json.RawMessage(`{"eventId":"` + id + `"}`)}
+}
+
+func reloadReceipts(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadReceipts(data)
+	if err != nil {
+		t.Fatalf("the receipt log does not reload: %v\n%s", err, data)
+	}
+	return loaded
+}
+
+func TestReceiptLogSurvivesAFailedAppend(t *testing.T) {
+	for name, fault := range map[string]func(*faultyLog){
+		"short write": func(l *faultyLog) { l.failWrite = true },
+		"sync":        func(l *faultyLog) { l.failSync = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink, log, out, path := receiptSinkForTest(t)
+			if err := sink.record(receivedForTest("evt_1")); err != nil {
+				t.Fatal(err)
+			}
+			fault(log)
+			if sink.record(receivedForTest("evt_2")) == nil {
+				t.Fatal("a failed append was acknowledged")
+			}
+			if loaded := reloadReceipts(t, path); len(loaded) != 1 {
+				t.Fatalf("receipts after the failure = %v", loaded)
+			}
+			if err := sink.record(receivedForTest("evt_2")); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if loaded := reloadReceipts(t, path); len(loaded) != 2 {
+				t.Fatalf("receipts after the retry = %v", loaded)
+			}
+			if got := strings.Count(out.String(), "\n"); got != 2 {
+				t.Fatalf("printed events = %d: %q", got, out.String())
+			}
+		})
+	}
+}
+
+func TestFailedEventOutputStopsTheCommandAndKeepsNoReceipt(t *testing.T) {
+	sink, _, _, path := receiptSinkForTest(t)
+	sink.out = brokenOutput{}
+	for range 2 {
+		if sink.record(receivedForTest("evt_1")) == nil {
+			t.Fatal("an event that was not printed was acknowledged")
+		}
+	}
+	select {
+	case <-sink.failed:
+	default:
+		t.Fatal("the command was not told to stop")
+	}
+	if loaded := reloadReceipts(t, path); len(loaded) != 0 {
+		t.Fatalf("receipts = %v; the event would be hidden after a restart", loaded)
+	}
 }

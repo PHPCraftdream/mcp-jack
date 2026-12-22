@@ -424,3 +424,54 @@ test("stream server: a notification request never opens a stream", { timeout: 30
   assert.ok(!text.includes("event:"), "the 202 body carries no stream frame");
   assert.ok(!text.includes("jack:"), "the 202 body carries no signed frame field");
 });
+
+test("stream server: a failed handler body gets no end frame", { timeout: 30_000 }, async () => {
+  const harness = newStreamServer();
+  let step = 0;
+  harness.setNext(async () => new Response(new ReadableStream<Uint8Array>({
+    pull(controller): void {
+      step += 1;
+      if (step === 1) controller.enqueue(new TextEncoder().encode('data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n'));
+      else controller.error(new Error("handler crashed"));
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } }));
+  const signed = signedPost({ jackAccept: "s1" });
+  const response = await harness.handler(signed.request);
+  const jackAuth = openAuth(response);
+  const bytes = await readAll(response);
+  assert.deepEqual(parseFrames(bytes).map((frame) => frame.kind), ["message"]);
+  assert.deepEqual(verifyBody(bytes, signed.requestSig, { jackAuth }).terminal, {
+    state: "error",
+    code: "stream_truncated",
+    framesVerified: 1,
+  });
+});
+
+test("stream server: an unusable key ends the stream unsigned and throws nowhere", { timeout: 30_000 }, async () => {
+  const timers: Array<() => void> = [];
+  let usable = true;
+  let cancels = 0;
+  const harness = newStreamServer({
+    streams: {
+      successorActivation: () => {
+        if (!usable) throw new Error("rotation_state_unavailable");
+        return undefined;
+      },
+      schedule: (callback) => timers.push(callback),
+      cancelSchedule: () => undefined,
+    },
+  });
+  const event = 'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n';
+  harness.setNext(async () => sseResponse([event], { stayOpen: true, onCancel: () => { cancels += 1; } }));
+  const response = await harness.handler(signedPost({ jackAccept: "s1" }).request);
+  assert.ok(response.body !== null);
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  assert.ok(first.value !== undefined);
+  assert.deepEqual(parseFrames(first.value).map((frame) => frame.kind), ["message"]);
+  usable = false;
+  // Every armed timer runs, as the real scheduler would run them.
+  for (let i = 0; i < timers.length && i < 20; i++) assert.doesNotThrow(() => timers[i]?.());
+  assert.equal((await reader.read()).done, true, "no end frame is signed");
+  assert.equal(cancels, 1);
+});

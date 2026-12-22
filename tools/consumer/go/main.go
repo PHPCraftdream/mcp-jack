@@ -24,9 +24,11 @@ import (
 	"github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
 	rotationclient "github.com/PHPCraftdream/mcp-jack/client/rotation"
+	"github.com/PHPCraftdream/mcp-jack/conformance"
 	"github.com/PHPCraftdream/mcp-jack/server"
 	rotationserver "github.com/PHPCraftdream/mcp-jack/server/rotation"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
+	"github.com/PHPCraftdream/mcp-jack/webhook"
 )
 
 const (
@@ -98,6 +100,10 @@ func main() {
 	if _, err := rotationclient.NewHTTP(nil, nil, time.Second); err == nil {
 		fail("rotation HTTP client accepted missing durable owner", nil)
 	}
+	if _, err := webhook.NewReceiver(webhook.ReceiverConfig{}); err == nil {
+		fail("webhook receiver accepted an empty configuration", nil)
+	}
+	expect(conformance.ContractVersion != "", "conformance kit version")
 	// (a) Client key lifecycle.
 	clientKey, err := userkey.GenerateClientKey()
 	if err != nil {
