@@ -10,7 +10,7 @@ Each SDK contains the same set of management commands and one call that runs the
 
 The host passes the arguments after its own program name and command prefix, a **program label** used in help and diagnostics (default `jack`), an output stream and a diagnostic stream. The call returns the exit status: `0` success, `1` any failure. It MUST NOT exit the process, read standard input, read environment variables, change process state (umask, signal handlers, current directory) or start anything that outlives the call. The SDK also exports the ordered list of command names, so that a host can detect a collision with its own commands.
 
-The program label is 1-64 characters of printable ASCII without leading or trailing space; anything else is a programming error of the host.
+The program label is 1-64 characters of printable ASCII without leading or trailing space; with any other label the call fails with the diagnostic `usage` under the label `jack`.
 
 `gateway`, `bridge` and `events receive` are long-running services of the Go `jack` binary and are not management commands. The `jack` binary runs the commands of this document through the same call and appends its three services to the help text.
 
