@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,10 +30,12 @@ type fixtureOption struct {
 type contract struct {
 	DefaultProgram string `json:"default_program"`
 	Commands       []struct {
-		Name    string          `json:"name"`
-		Role    []string        `json:"role"`
-		Options []fixtureOption `json:"options"`
-		Output  *struct {
+		Name       string           `json:"name"`
+		Group      Group            `json:"group"`
+		Role       []string         `json:"role"`
+		RoleGroups map[string]Group `json:"role_groups"`
+		Options    []fixtureOption  `json:"options"`
+		Output     *struct {
 			Members []string `json:"members"`
 		} `json:"output"`
 	} `json:"commands"`
@@ -49,6 +52,17 @@ type contract struct {
 		Accepted bool   `json:"accepted"`
 		Document string `json:"document"`
 	} `json:"config_cases"`
+	Selections []struct {
+		Groups []Group  `json:"groups"`
+		Names  []string `json:"names"`
+		Help   []string `json:"help"`
+	} `json:"selections"`
+	GroupCases []struct {
+		ID       string   `json:"id"`
+		Groups   []Group  `json:"groups"`
+		Args     []string `json:"args"`
+		Accepted bool     `json:"accepted"`
+	} `json:"group_cases"`
 }
 
 func loadContract(t *testing.T) contract {
@@ -58,7 +72,7 @@ func loadContract(t *testing.T) contract {
 		t.Fatal(err)
 	}
 	var c contract
-	if err := json.Unmarshal(data, &c); err != nil || len(c.Commands) == 0 || len(c.ArgumentCases) == 0 || len(c.ConfigCases) == 0 {
+	if err := json.Unmarshal(data, &c); err != nil || len(c.Commands) == 0 || len(c.ArgumentCases) == 0 || len(c.ConfigCases) == 0 || len(c.Selections) == 0 || len(c.GroupCases) == 0 {
 		t.Fatal("commands fixture unreadable", err)
 	}
 	return c
@@ -70,8 +84,17 @@ func TestCommandSetMatchesContract(t *testing.T) {
 	var names []string
 	for i, want := range c.Commands {
 		names = append(names, want.Name)
-		if i >= len(table) || table[i].name != want.Name || table[i].output != (want.Output != nil) || (len(want.Role) != 0) != (want.Name == "keygen") {
+		if i >= len(table) || table[i].name != want.Name || table[i].output != (want.Output != nil) || !slices.Equal(table[i].roles(), want.Role) {
 			t.Fatalf("command %d differs from %q", i, want.Name)
+		}
+		for _, s := range table[i].sides {
+			group := want.Group
+			if s.role != "" {
+				group = want.RoleGroups[s.role]
+			}
+			if s.group != group {
+				t.Errorf("%s %s is in group %q, want %q", want.Name, s.role, s.group, group)
+			}
 		}
 		var options []fixtureOption
 		for _, o := range table[i].options {
@@ -154,6 +177,7 @@ func TestCancelledContextIsReportedBeforeAnything(t *testing.T) {
 }
 
 func TestArgumentCases(t *testing.T) {
+	all, _ := choose(nil)
 	path := filepath.Join(t.TempDir(), "absent")
 	replacer := strings.NewReplacer("{P}", path, "{S}", string(filepath.Separator))
 	for _, c := range loadContract(t).ArgumentCases {
@@ -161,7 +185,7 @@ func TestArgumentCases(t *testing.T) {
 		for i, arg := range c.Args {
 			args[i] = replacer.Replace(arg)
 		}
-		if _, ok := parse(args); ok != c.Accepted {
+		if _, ok := all.parse(args); ok != c.Accepted {
 			t.Errorf("%s: accepted = %v, want %v", c.ID, ok, c.Accepted)
 			continue
 		}
@@ -171,6 +195,43 @@ func TestArgumentCases(t *testing.T) {
 		var out, diagnostics bytes.Buffer
 		if Run(context.Background(), args, Options{Stdout: &out, Stderr: &diagnostics}) != 1 || out.Len() != 0 || diagnostics.String() != "jack: "+failure.ErrUsage.Error()+"\n" {
 			t.Errorf("%s: %q", c.ID, diagnostics.String())
+		}
+	}
+}
+
+func TestSelections(t *testing.T) {
+	for _, s := range loadContract(t).Selections {
+		if got := Names(s.Groups...); !slices.Equal(got, s.Names) {
+			t.Errorf("%v: names = %v", s.Groups, got)
+		}
+		var out, diagnostics bytes.Buffer
+		want := strings.ReplaceAll(strings.Join(s.Help, "\n")+"\n", "{program}", "host keys")
+		if Run(context.Background(), []string{"help"}, Options{Program: "host keys", Groups: s.Groups, Stdout: &out, Stderr: &diagnostics}) != 0 || out.String() != want || diagnostics.Len() != 0 {
+			t.Errorf("%v: help %q %q", s.Groups, out.String(), diagnostics.String())
+		}
+	}
+	if got := Names(Client, "operator"); got == nil || len(got) != 0 {
+		t.Errorf("names of an unknown group = %#v", got)
+	}
+}
+
+func TestGroupCases(t *testing.T) {
+	// The parent is missing: an accepted command fails on files and creates nothing.
+	path := filepath.Join(t.TempDir(), "absent", "file")
+	usage := "jack: " + failure.ErrUsage.Error() + "\n"
+	for _, c := range loadContract(t).GroupCases {
+		args := make([]string, len(c.Args))
+		for i, arg := range c.Args {
+			args[i] = strings.ReplaceAll(arg, "{P}", path)
+		}
+		var out, diagnostics bytes.Buffer
+		status := Run(context.Background(), args, Options{Groups: c.Groups, Stdout: &out, Stderr: &diagnostics})
+		if c.Accepted {
+			if diagnostics.String() == usage {
+				t.Errorf("%s: refused", c.ID)
+			}
+		} else if status != 1 || out.Len() != 0 || diagnostics.String() != usage {
+			t.Errorf("%s: status %d, %q", c.ID, status, diagnostics.String())
 		}
 	}
 }

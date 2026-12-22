@@ -370,4 +370,11 @@ func smokeCommands() {
 	out.Reset()
 	expect(commands.Run(context.Background(), []string{"unknown"}, options) == 1 && out.Len() == 0 &&
 		diagnostics.String() == "consumer keys: invalid command or options; see help\n", "command refusal")
+	options.Groups = []commands.Group{commands.Client}
+	diagnostics.Reset()
+	expect(len(commands.Names(commands.Client)) == 4, "client command names")
+	expect(commands.Run(context.Background(), []string{"help"}, options) == 0 && bytes.HasPrefix(out.Bytes(), []byte("consumer keys keygen user ")), "client command help")
+	out.Reset()
+	expect(commands.Run(context.Background(), []string{"user-list"}, options) == 1 && out.Len() == 0 &&
+		diagnostics.String() == "consumer keys: invalid command or options; see help\n", "command outside the groups")
 }
