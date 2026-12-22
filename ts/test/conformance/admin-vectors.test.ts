@@ -12,7 +12,7 @@
  * Before any step runs, each case is cross-checked against the generator's
  * documented seeded-code derivation (spec/tests/README.md "Sequences",
  * spec/tools/gen-fixtures.mjs): code = base64url(SHA-256("seeded invite
- * <label>")), and invite_id = base64url(SHA-256(code bytes)).
+ * <label>")), and invite_id = base64url(SHA-256(invite public key)).
  *
  * The second test re-runs the request vectors' jack.* cases through the real
  * tools, comparing the full expectation including structured.
