@@ -32,6 +32,29 @@ func TestLoadReceiptsStrictAndDeduplicated(t *testing.T) {
 	}
 }
 
+func TestCompleteRecordsLeavesOutOnlyATornRecord(t *testing.T) {
+	record, err := json.Marshal(receipt{SubscriptionID: "sub_1", WebhookID: "evt_1", Kind: "event", Message: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := string(record) + "\n"
+	for _, test := range []struct{ name, log, want string }{
+		{"empty", "", ""},
+		{"whole", line, line},
+		{"torn", line + string(record[:len(record)-3]), line},
+		{"torn first record", string(record[:5]), ""},
+		{"only the newline is missing", line + string(record), line},
+		{"zero filled", line + "\x00\x00\x00", line},
+		{"not a log", "0123456789abcdef", "0123456789abcdef"},
+		{"a configuration", `{"version":1}`, `{"version":1}`},
+		{"text after a record", line + "note", line + "note"},
+	} {
+		if got := string(completeRecords([]byte(test.log))); got != test.want {
+			t.Errorf("%s: %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
 func TestPendingSecretRequiresSecretAndCallback(t *testing.T) {
 	c := eventsConfigForTest(t)
 	tlsDir := t.TempDir()

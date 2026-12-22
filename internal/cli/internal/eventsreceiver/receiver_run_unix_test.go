@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/storage"
 	"github.com/PHPCraftdream/mcp-jack/webhook"
 )
@@ -163,6 +165,66 @@ func TestReceiverRestartsAfterVerification(t *testing.T) {
 	stop()
 	if want := `{"subscription_id":"` + subscriptionID + `","event":` + event + "}\n"; out.String() != want {
 		t.Fatalf("output = %q, want %q", out.String(), want)
+	}
+}
+
+func TestReceiverStartsAfterAHalfWrittenRecord(t *testing.T) {
+	key := bytes.Repeat([]byte{5}, 32)
+	const subscriptionID = "sub_0123456789abcdef"
+	c := config{Version: 1, Listen: "127.0.0.1:0", CallbackPath: "/hooks", StateFile: filepath.Join(eventsPrivateDir(t), "events.jsonl"),
+		Subscriptions: []subscription{{ID: subscriptionID, Secret: "whsec_" + base64.StdEncoding.EncodeToString(key)}}}
+	configPath := writeReceiverConfig(t, c)
+	send := func(address, id string) string {
+		t.Helper()
+		body := `{"data":{},"eventId":"` + id + `","name":"order.created","timestamp":"2026-11-24T00:00:00Z"}`
+		return deliver(t, address, key, subscriptionID, id, body, strconv.FormatInt(time.Now().Unix(), 10), "")
+	}
+	out := &bytes.Buffer{}
+	address, stop := startReceiver(t, out, io.Discard, "--config", configPath, "--loopback-http-test")
+	if got := send(address, "msg_first"); got != `200 {"status":"accepted"}` {
+		t.Fatalf("delivery = %s", got)
+	}
+	stop()
+
+	// A crash while the second record was being written.
+	whole, err := os.ReadFile(c.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.StateFile, append(bytes.Clone(whole), whole[:len(whole)/2]...), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	diag := &bytes.Buffer{}
+	address, stop = startReceiver(t, out, diag, "--config", configPath, "--loopback-http-test")
+	if got := send(address, "msg_first"); got != `200 {"status":"duplicate"}` {
+		t.Fatalf("recorded delivery = %s", got)
+	}
+	if got := send(address, "msg_second"); got != `200 {"status":"accepted"}` {
+		t.Fatalf("delivery after the cut = %s", got)
+	}
+	stop()
+	if diag.String() != diagTorn {
+		t.Fatalf("diagnostics = %q, want %q", diag.String(), diagTorn)
+	}
+	if loaded := reloadReceipts(t, c.StateFile); len(loaded) != 2 {
+		t.Fatalf("receipts = %v", loaded)
+	}
+}
+
+func TestReceiverLeavesAForeignStateFileUntouched(t *testing.T) {
+	c := config{Version: 1, Listen: "127.0.0.1:0", CallbackPath: "/hooks", StateFile: filepath.Join(eventsPrivateDir(t), "seed"),
+		Subscriptions: []subscription{{ID: "sub_0123456789abcdef", Secret: "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))}}}
+	foreign := bytes.Repeat([]byte{'k'}, 32)
+	if err := storage.Exclusive(c.StateFile, foreign); err != nil {
+		t.Fatal(err)
+	}
+	err := Run(context.Background(), []string{"--config", writeReceiverConfig(t, c), "--loopback-http-test"}, io.Discard, io.Discard)
+	if !errors.Is(err, command.ErrConfig) {
+		t.Fatalf("start on a foreign file = %v", err)
+	}
+	if kept, err := os.ReadFile(c.StateFile); err != nil || !bytes.Equal(kept, foreign) {
+		t.Fatalf("foreign file changed: %q, %v", kept, err)
 	}
 }
 

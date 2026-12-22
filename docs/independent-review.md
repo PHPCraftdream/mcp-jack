@@ -324,7 +324,7 @@ Every fix below has a regression test. SDKs in parentheses.
 | A2 | Info | HTTP stacks do not keep header instances and order alike (all) | Documented per adapter (spec 04 section 5.0); bare Fetch and the Go and Rust maps cannot meet `S9` order or casing |
 | D3 | Info | Documents read as if a power loss were covered like a crash | Fixed |
 
-Found while fixing: a pending webhook secret never passed the Jack signature check of `jack events receive` (fixed, with a test). Left as they are: a half-written last journal record still stops the receiver from starting; a learned subscription ID of a pending secret is not restored after a restart; after a power loss a store may open with older state.
+Found while fixing: a pending webhook secret never passed the Jack signature check of `jack events receive` (fixed, with a test). A half-written last journal record, which stopped the receiver from starting, is now left out at start (fixed afterwards, with tests). Left as they are: a learned subscription ID of a pending secret is not restored after a restart; after a power loss a store may open with older state.
 
 ## Enrollment disclosed the invite code (2026-12-22)
 
