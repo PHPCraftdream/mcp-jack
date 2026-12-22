@@ -211,7 +211,7 @@ pub(super) struct ServerKeyDocument {
 }
 
 /// An absolute `http` or `https` URL without user information and fragment.
-fn server_endpoint_ok(endpoint: &str) -> bool {
+pub(super) fn server_endpoint_ok(endpoint: &str) -> bool {
     if endpoint.len() > 2048
         || endpoint
             .bytes()
@@ -223,6 +223,20 @@ fn server_endpoint_ok(endpoint: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    // The other SDKs refuse a broken escape and a port that is not a number.
+    let escapes = endpoint.split('%').skip(1).all(|after| {
+        after
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+    });
+    let port = match authority.rsplit_once(']') {
+        Some((_, after)) => after.strip_prefix(':'),
+        None => authority.rsplit_once(':').map(|(_, port)| port),
+    };
+    if !escapes || port.is_some_and(|port| !port.bytes().all(|byte| byte.is_ascii_digit())) {
+        return false;
+    }
     (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         && !authority.is_empty()
         && !authority.starts_with(':')

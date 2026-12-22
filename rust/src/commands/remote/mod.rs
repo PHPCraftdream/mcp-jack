@@ -115,13 +115,14 @@ impl Connection {
         let transport = StatusTap {
             inner: HttpTransport::builder()
                 .timeout(self.timeout)
+                .buffer_event_stream()
                 .build()
                 .map_err(|_| Fail::Config)?,
             status: Arc::clone(&status),
         };
         let signer = self.signer.clone();
         let signing = SigningTransport::new(transport, self.aud.clone(), signer, self.server_key);
-        let answer = signing.round_trip_as(self.signer.as_ref(), ts, request);
+        let answer = signing.round_trip_buffered(self.signer.as_ref(), ts, request);
         // Signed or not: the hint is about the invite, not a verified fact.
         if enroll && status.load(Ordering::SeqCst) == 401 {
             return Err(Fail::EnrollUnauthorized);
@@ -188,7 +189,6 @@ fn structured_content(body: &[u8]) -> Result<Map<String, Value>, Fail> {
     if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
         || message.get("id").and_then(Value::as_u64) != Some(1)
         || message.contains_key("error")
-        || message.contains_key("method")
     {
         return Err(Fail::Remote);
     }

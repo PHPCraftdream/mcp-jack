@@ -170,3 +170,24 @@ fn receipts_are_strict() {
         assert!(documents::receipt(document.as_bytes()).is_err(), "{to}");
     }
 }
+
+#[test]
+fn a_server_endpoint_needs_whole_escapes_and_a_numeric_port() {
+    for (endpoint, accepted) in [
+        ("https://mcp.test/mcp%20x", true),
+        ("https://mcp.test:8443/mcp", true),
+        ("https://mcp.test:/mcp", true),
+        ("http://[::1]:8443/mcp", true),
+        ("http://[::1]/mcp", true),
+        ("https://mcp.test/%zz", false),
+        ("https://mcp.test/%2", false),
+        ("https://mcp.test:https/mcp", false),
+        ("http://[::1]:x/mcp", false),
+    ] {
+        assert_eq!(
+            crate::commands::documents::server_endpoint_ok(endpoint),
+            accepted,
+            "{endpoint}"
+        );
+    }
+}

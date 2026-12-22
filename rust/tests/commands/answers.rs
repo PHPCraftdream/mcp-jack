@@ -31,6 +31,10 @@ fn the_accepted_answer() {
     for reply in [
         Reply::result(WHO),
         Reply::result(extra),
+        // An unknown member of the envelope is ignored, `method` included.
+        Reply::body(format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"x","result":{{"structuredContent":{WHO}}}}}"#
+        )),
         with(
             Reply::result(WHO),
             "Content-Type",
@@ -153,9 +157,23 @@ fn rejected_answers() {
             ),
             PROTOCOL,
         ),
+        // A stream is judged like any other content type, after the signature.
         (
             "stream",
             with(Reply::result(WHO), "Content-Type", "text/event-stream"),
+            PROTOCOL,
+        ),
+        (
+            "stream 500",
+            status(
+                500,
+                with(Reply::result(WHO), "Content-Type", "text/event-stream"),
+            ),
+            "authenticated HTTP 500; no retry performed",
+        ),
+        (
+            "unsigned stream",
+            with(unsigned(200), "Content-Type", "text/event-stream"),
             REMOTE,
         ),
         ("too large", huge, REMOTE),

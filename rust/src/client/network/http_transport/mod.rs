@@ -34,11 +34,13 @@ pub struct HttpTransport {
     timeout: Duration,
     roots: Arc<RootCertStore>,
     dns: DnsSnapshot,
+    refuse_event_stream: bool,
 }
 /// Builder for [`HttpTransport`].
 pub struct HttpTransportBuilder {
     timeout: Duration,
     roots: Vec<Vec<u8>>,
+    refuse_event_stream: bool,
 }
 #[derive(Clone)]
 struct DnsSnapshot {
@@ -56,6 +58,7 @@ impl HttpTransportBuilder {
         Self {
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECONDS),
             roots: Vec::new(),
+            refuse_event_stream: true,
         }
     }
     /// Sets the absolute round-trip deadline; zero is rejected by `build`.
@@ -66,6 +69,13 @@ impl HttpTransportBuilder {
     /// Replaces the default WebPKI roots with the supplied DER certificates.
     pub fn trusted_certificates_der(mut self, ders: Vec<Vec<u8>>) -> Self {
         self.roots = ders;
+        self
+    }
+    /// Buffers a `text/event-stream` answer like any other. The management
+    /// commands judge the content type after the signature (spec 07 section 6).
+    #[cfg(feature = "commands")]
+    pub(crate) fn buffer_event_stream(mut self) -> Self {
+        self.refuse_event_stream = false;
         self
     }
     /// Snapshots local resolver configuration, hosts, and certificate roots.
@@ -103,6 +113,7 @@ impl HttpTransportBuilder {
             }
         }
         Ok(HttpTransport {
+            refuse_event_stream: self.refuse_event_stream,
             timeout: self.timeout,
             roots: Arc::new(roots),
             dns: DnsSnapshot {
@@ -359,6 +370,7 @@ impl Transport for HttpTransport {
         }
         let roots = self.roots.clone();
         let dns = self.dns.clone();
+        let refuse_event_stream = self.refuse_event_stream;
         let worker = std::thread::Builder::new()
             .name("jack-http-round-trip".into())
             .spawn(move || {
@@ -370,7 +382,14 @@ impl Transport for HttpTransport {
                             "jack client: http transport: runtime: {e}"
                         ))
                     })?;
-                runtime.block_on(run(request, absolute, deadline, roots, dns))
+                runtime.block_on(run(
+                    request,
+                    absolute,
+                    deadline,
+                    roots,
+                    dns,
+                    refuse_event_stream,
+                ))
             })
             .map_err(|e| {
                 TransportError::Transport(format!("jack client: http transport: worker: {e}"))
@@ -438,6 +457,7 @@ async fn run(
     deadline: Instant,
     roots: Arc<RootCertStore>,
     dns: DnsSnapshot,
+    refuse_event_stream: bool,
 ) -> Result<HttpResponse, TransportError> {
     let owner = Arc::new(Mutex::new(TaskState {
         closed: false,
@@ -456,7 +476,15 @@ async fn run(
             .build()
             .map_err(map_resolver_build_error)?;
         resolver.set_hosts(dns.hosts);
-        perform(request, destination, roots, resolver, operation_owner).await
+        perform(
+            request,
+            destination,
+            roots,
+            resolver,
+            operation_owner,
+            refuse_event_stream,
+        )
+        .await
     })
     .await
 }
@@ -467,6 +495,7 @@ async fn perform(
     roots: Arc<RootCertStore>,
     resolver: hickory_resolver::Resolver<OwnedRuntime>,
     owner: Arc<Mutex<TaskState>>,
+    refuse_event_stream: bool,
 ) -> Result<HttpResponse, TransportError> {
     let auth = destination.authority().ok_or_else(|| {
         TransportError::Client("jack client: http transport: missing authority".into())
@@ -591,7 +620,9 @@ async fn perform(
             Err(_) => String::from_utf8_lossy(value.as_bytes()).into_owned(),
         })
         .collect();
-    if crate::client::transport::is_event_stream(content_types.iter().map(String::as_str)) {
+    if refuse_event_stream
+        && crate::client::transport::is_event_stream(content_types.iter().map(String::as_str))
+    {
         return Err(TransportError::Streaming);
     }
     let mut headers = Vec::new();
