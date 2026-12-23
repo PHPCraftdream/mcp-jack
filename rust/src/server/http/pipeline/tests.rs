@@ -372,3 +372,36 @@ async fn a_server_with_encryption_off_knows_neither_the_tool_nor_the_envelope() 
         .await;
     assert_eq!(refused(&magic), (400, "invalid_request".to_owned()));
 }
+
+#[tokio::test]
+async fn a_status_without_a_body_carries_no_envelope() {
+    let w = World::new(Encryption::Required);
+    let session = w.open(&w.alice).await.expect("open");
+    for status in [204, 205, 304] {
+        let body = envelope(&session, "/mcp", PING);
+        let auth = w.sign(&w.alice, "POST", "/mcp", &body);
+        let inner = tower::service_fn(move |_: http::Request<Full<Bytes>>| async move {
+            let response = http::Response::builder()
+                .status(status)
+                .header("Content-Type", "application/json")
+                .header("Mcp-Session-Id", "hidden")
+                .header("X-Visible", "yes")
+                .body(Full::new(Bytes::from_static(b"{}")))
+                .expect("response");
+            Ok::<_, Infallible>(response)
+        });
+        let request = http::Request::post("/mcp")
+            .header("Jack-Auth", &auth.header_value)
+            .body(Full::new(Bytes::from(body)))
+            .expect("request");
+        let response = w.layer.layer(inner).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status);
+        let headers = response.headers().clone();
+        assert!(headers.contains_key("Jack-Auth"), "{status}");
+        assert_eq!(headers["X-Visible"], "yes", "{status}");
+        assert!(!headers.contains_key("Content-Type"), "{status}");
+        assert!(!headers.contains_key("Mcp-Session-Id"), "{status}");
+        let sent = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(sent.is_empty(), "{status}");
+    }
+}

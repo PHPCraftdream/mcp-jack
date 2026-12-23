@@ -65,29 +65,42 @@ fn unavailable() -> TransportError {
 enum Plan {
     Plain,
     Sealed(Prepared),
+    /// The envelope cannot carry the headers: the request can only go out in the
+    /// clear, after the server verifiably said it does not support `enc1`.
+    PlainOnly(TransportError),
 }
 
-/// The opening request in the era of the request it precedes.
+/// The opening request in the era of the request it precedes. It carries that
+/// request's outer headers, which a proxy may need, but of the `Mcp-*` ones only
+/// what this very call requires: an MCP session id must never leave unencrypted
+/// (spec section 3.1).
 fn open_request(like: &HttpRequest, arguments: Value) -> Result<HttpRequest, TransportError> {
     let mut params = json!({ "arguments": arguments, "name": SESSION_OPEN });
-    let mut headers = vec![
-        ("Content-Type".to_owned(), "application/json".to_owned()),
-        (
+    let mut headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
+    headers.extend(
+        like.headers
+            .iter()
+            .filter(|(name, _)| {
+                let name = name.to_ascii_lowercase();
+                !["mcp-", "content-", "jack-"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+            })
+            .cloned(),
+    );
+    if like.header("Accept").is_none() {
+        headers.push((
             "Accept".to_owned(),
             "application/json, text/event-stream".to_owned(),
-        ),
-    ];
+        ));
+    }
     if like.header("Mcp-Method").is_some() {
         let mirrors = build_mirrors(crate::modern::MODERN_MIN, "tools/call", &params)
             .map_err(|e| TransportError::Client(format!("jack client: {e}")))?;
         params["_meta"] = mirrors.meta;
         headers.extend(mirrors.headers);
-    } else {
-        for name in ["MCP-Protocol-Version", "Mcp-Session-Id"] {
-            if let Some(value) = like.header(name) {
-                headers.push((name.to_owned(), value.to_owned()));
-            }
-        }
+    } else if let Some(version) = like.header("MCP-Protocol-Version") {
+        headers.push(("MCP-Protocol-Version".to_owned(), version.to_owned()));
     }
     let body = json!({ "id": 1, "jsonrpc": "2.0", "method": "tools/call", "params": params });
     Ok(HttpRequest {
@@ -106,7 +119,8 @@ fn exchange_open<T: Transport>(
     request: HttpRequest,
 ) -> Result<Option<Session>, TransportError> {
     let opened_at = (signing.now)();
-    let (response, request_sig) = signing.signed_round_trip(signer, None, request, true)?;
+    // Verified whatever it declares: an unusable answer is judged by `finish`.
+    let (response, request_sig) = signing.signed_round_trip(signer, None, request, false)?;
     opening.finish(
         &response,
         &request_sig,
@@ -195,7 +209,11 @@ impl ClientEncryption {
         if may_be_plain && self.remembered_unsupported(&req.url, now) {
             return Ok(Plan::Plain);
         }
-        Prepared::new(req).map(Plan::Sealed)
+        match Prepared::new(req) {
+            Ok(prepared) => Ok(Plan::Sealed(prepared)),
+            Err(refusal) if may_be_plain => Ok(Plan::PlainOnly(refusal)),
+            Err(refusal) => Err(refusal),
+        }
     }
 
     fn remembered_unsupported(&self, url: &str, now: i64) -> bool {
@@ -291,6 +309,12 @@ impl ClientEncryption {
         let prepared = match self.plan(&req, (signing.now)())? {
             Plan::Plain => return signing.round_trip_as(signer, pinned_ts, req),
             Plan::Sealed(prepared) => prepared,
+            Plan::PlainOnly(refusal) => {
+                return match self.session(signing, signer, &req)? {
+                    None => signing.round_trip_as(signer, pinned_ts, req),
+                    Some(_) => Err(refusal),
+                }
+            }
         };
         let mut resent = false;
         loop {
@@ -315,6 +339,12 @@ impl ClientEncryption {
         let prepared = match self.plan(&req, (signing.now)())? {
             Plan::Plain => return signing.open_stream_as(signer, req),
             Plan::Sealed(prepared) => prepared,
+            Plan::PlainOnly(refusal) => {
+                return match self.session(signing, signer, &req)? {
+                    None => signing.open_stream_as(signer, req),
+                    Some(_) => Err(refusal),
+                }
+            }
         };
         let mut resent = false;
         loop {

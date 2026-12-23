@@ -84,8 +84,8 @@ impl Opening {
         }
         let (sid, server_public, expires_in) =
             open_result(&response.body).ok_or_else(bad_response)?;
-        let shared = x25519(&self.private, &server_public)
-            .ok_or_else(|| local_error(codes::KEY_REJECTED, "the server key is not acceptable"))?;
+        // An all-zero result is an unusable answer like any other.
+        let shared = x25519(&self.private, &server_public).ok_or_else(bad_response)?;
         let keys = Transcript {
             aud,
             client_kid,
@@ -152,7 +152,12 @@ impl Prepared {
         }
         outer.push(("Content-Type".to_owned(), message::CONTENT_TYPE.to_owned()));
         let plaintext = message::encode_plaintext(&inner, &req.body, Direction::Request)
-            .ok_or_else(|| client_error("the MCP headers cannot be encrypted"))?;
+            .ok_or_else(|| {
+                local_error(
+                    codes::ENCRYPTION_REQUIRED,
+                    "the MCP headers cannot be encrypted",
+                )
+            })?;
         Ok(Self {
             url: req.url.clone(),
             target,

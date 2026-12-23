@@ -277,11 +277,14 @@ pub(crate) fn seal_frame(key: &Secret, seq: u64, data: &[u8]) -> Option<String> 
     seal(key, nonce, &aad, data).map(|sealed| encode_b64url(&sealed))
 }
 
-/// The inverse of [`seal_frame`]; an empty message is not a legal frame.
+/// The inverse of [`seal_frame`]. Decryption must not let through what a
+/// plain frame may not carry (section 4.4): empty, not UTF-8 or a raw CR.
 pub(crate) fn open_frame(key: &Secret, seq: u64, wire: &str) -> Option<Vec<u8>> {
     let sealed = decode_b64url(wire).ok()?;
     let (nonce, aad) = frame_params(seq);
-    open(key, nonce, &aad, &sealed).filter(|data| !data.is_empty())
+    open(key, nonce, &aad, &sealed).filter(|data| {
+        !data.is_empty() && !data.contains(&b'\r') && std::str::from_utf8(data).is_ok()
+    })
 }
 
 /// The longest encoded frame whose decrypted value is `plain` bytes long.

@@ -16,12 +16,21 @@ use mcp_jack::user_key::ServerSigningKey;
 
 use super::harness::*;
 
-/// An answer to `request` signed by `key`.
+/// A refusal of `request` signed by `key`.
 fn signed(request: &HttpRequest, key: &ServerSigningKey, status: u16, code: &str) -> HttpResponse {
-    let auth = parse_request_auth(&[request.header("Jack-Auth").unwrap()]).unwrap();
     let body = json!({"error": {"code": code, "message": "m"}})
         .to_string()
         .into_bytes();
+    signed_body(request, key, status, body)
+}
+
+fn signed_body(
+    request: &HttpRequest,
+    key: &ServerSigningKey,
+    status: u16,
+    body: Vec<u8>,
+) -> HttpResponse {
+    let auth = parse_request_auth(&[request.header("Jack-Auth").unwrap()]).unwrap();
     let message = response_signing_string(i64::from(status), &auth.sig, key.kid(), auth.ts, &body);
     let header = format_response_auth(&ResponseAuth {
         kid: key.kid().to_owned(),
@@ -222,4 +231,102 @@ fn a_failed_opening_does_not_poison_the_client() {
         .is_err());
     let response = transport.round_trip(call(&server.url(), "svc.echo", false));
     assert_eq!(response.expect("second").status, 200);
+}
+
+#[test]
+fn an_unusable_opening_answer_is_a_bad_response() {
+    let server = Server::start(Options::mode(Encryption::Required));
+    let sid = encode_b64url(&[1; 16]);
+    let result = |public: [u8; 32], expires_in: i64| {
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {
+            "suite": "enc1", "sid": sid, "public_key": encode_b64url(&public),
+            "expires_in": expires_in,
+        }}})
+        .to_string()
+    };
+    for answer in [
+        "not json".to_owned(),
+        result([0; 32], 60),
+        result([9; 32], 0),
+        result([9; 32], 3601),
+    ] {
+        let probe = Probe::new().faking(move |request| {
+            let body = answer.clone().into_bytes();
+            Some(Ok(signed_body(request, &server_key(), 200, body)))
+        });
+        let transport = server.transport(probe.clone(), Encryption::Required);
+        let error = transport
+            .round_trip(call(&server.url(), "svc.echo", false))
+            .unwrap_err();
+        assert_eq!(transport_code(&error), "encryption_bad_response");
+        assert_eq!(probe.sent().len(), 1);
+    }
+}
+
+#[test]
+fn the_opening_keeps_proxy_headers_and_never_the_mcp_session() {
+    let server = Server::start(Options::mode(Encryption::Required));
+    for modern in [false, true] {
+        let probe = Probe::new();
+        let transport = server.transport(probe.clone(), Encryption::Required);
+        let mut request = call(&server.url(), "svc.echo", modern);
+        for (name, value) in [
+            ("Authorization", "Bearer PROXY-TOKEN"),
+            ("Mcp-Session-Id", "MCP-SESSION-MARKER"),
+            ("Mcp-Param-Note", "PARAM-MARKER"),
+            ("Jack-Accept", "s1"),
+            ("Content-Language", "xx"),
+        ] {
+            request.headers.push((name.to_owned(), value.to_owned()));
+        }
+        if !modern {
+            let version = ("MCP-Protocol-Version".to_owned(), "2025-11-25".to_owned());
+            request.headers.push(version);
+        }
+        let response = transport.round_trip(request).expect("call");
+        assert_eq!(response.status, 200, "modern {modern}");
+        let sent = probe.sent();
+        let opening = &sent[0];
+        assert!(is_open(&opening.body));
+        // Everything the transport was given for the opening, headers and body.
+        let bytes = format!(
+            "{:?}{}",
+            opening.headers,
+            String::from_utf8_lossy(&opening.body)
+        );
+        for marker in ["MCP-SESSION-MARKER", "PARAM-MARKER", "svc.echo"] {
+            assert!(!bytes.contains(marker), "{marker}, modern {modern}");
+        }
+        assert_eq!(opening.header("Authorization"), Some("Bearer PROXY-TOKEN"));
+        assert!(opening.header("Jack-Accept").is_none());
+        assert!(opening.header("Content-Language").is_none());
+        assert_eq!(opening.header_values("Content-Type"), ["application/json"]);
+        let version = if modern { "2026-07-28" } else { "2025-11-25" };
+        assert_eq!(opening.header_values("MCP-Protocol-Version"), [version]);
+    }
+}
+
+#[test]
+fn headers_that_cannot_be_encrypted_go_plain_only_without_support() {
+    let repeated = |url: &str| {
+        let mut request = call(url, "svc.echo", false);
+        for _ in 0..2 {
+            let header = ("Mcp-Param-Note".to_owned(), "x".to_owned());
+            request.headers.push(header);
+        }
+        request
+    };
+    for mode in [Encryption::Off, Encryption::Optional] {
+        let server = Server::start(Options::mode(mode));
+        let probe = Probe::new();
+        let transport = server.transport(probe.clone(), Encryption::Optional);
+        let outcome = transport.round_trip(repeated(&server.url()));
+        if mode == Encryption::Off {
+            assert_eq!(outcome.expect("plain").status, 200);
+        } else {
+            assert_eq!(transport_code(&outcome.unwrap_err()), "encryption_required");
+            assert!(probe.sent().iter().all(|r| is_open(&r.body)));
+            assert!(server.handled().is_empty());
+        }
+    }
 }

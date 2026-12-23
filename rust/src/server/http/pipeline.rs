@@ -379,6 +379,9 @@ where
         headers: &HeaderMap,
         body: &[u8],
     ) -> Option<(HeaderMap, Bytes)> {
+        // These statuses cannot carry an envelope (section 4.3): the body and
+        // whatever belongs inside are dropped, never sent outside.
+        let bodiless = matches!(status, 204 | 205 | 304);
         let mut outer = HeaderMap::new();
         let mut protected = Vec::new();
         for (name, value) in headers {
@@ -388,7 +391,7 @@ where
                 protected.push((name.as_str().to_owned(), value.to_str().ok()?.to_owned()));
             }
         }
-        if protected.is_empty() && body.is_empty() {
+        if bodiless || (protected.is_empty() && body.is_empty()) {
             return Some((outer, Bytes::new()));
         }
         let plaintext = message::encode_plaintext(&protected, body, Direction::Response)?;

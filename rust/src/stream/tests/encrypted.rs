@@ -58,7 +58,13 @@ fn a_sealed_value_is_delivered_decrypted() {
 
 #[test]
 fn a_signed_value_that_does_not_decrypt_ends_the_stream() {
-    for value in ["{\"a\":1}".to_owned(), sealed(1, "{}"), sealed(0, "")] {
+    let raw_cr = sealed(0, "{\"a\":\r1}");
+    for value in [
+        "{\"a\":1}".to_owned(),
+        sealed(1, "{}"),
+        sealed(0, ""),
+        raw_cr,
+    ] {
         let step = run(&value, 0);
         assert!(step.messages.is_empty());
         let failure = step.terminal.expect("terminal");

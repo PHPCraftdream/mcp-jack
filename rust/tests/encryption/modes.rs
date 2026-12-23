@@ -149,17 +149,16 @@ fn a_required_client_signs_and_sends_nothing_it_cannot_encrypt() {
     let mut get = call(&server.url(), "svc.echo", false);
     get.method = "GET".to_owned();
     get.body.clear();
-    assert!(transport.round_trip(get).is_err());
+    let error = transport.round_trip(get).unwrap_err();
+    assert_eq!(transport_code(&error), "encryption_required");
     let mut repeated = call(&server.url(), "svc.echo", false);
     for _ in 0..2 {
         repeated
             .headers
             .push(("Mcp-Name".to_owned(), "x".to_owned()));
     }
-    assert!(matches!(
-        transport.round_trip(repeated),
-        Err(mcp_jack::client::TransportError::Client(_))
-    ));
+    let error = transport.round_trip(repeated).unwrap_err();
+    assert_eq!(transport_code(&error), "encryption_required");
     assert!(probe.sent().is_empty());
     assert_eq!(server.arrived(), 0);
 }

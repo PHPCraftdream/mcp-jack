@@ -25,6 +25,10 @@ const DEFAULT_PER_KEY: usize = 8;
 const DEFAULT_TOTAL: usize = 4096;
 
 /// The bounds of a server's session table (spec section 3.3).
+///
+/// The server has no timer of its own: the keys of an expired session are
+/// unusable at once, but stay in memory until the next encrypted request or
+/// session opening reaches the server, which erases them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionLimits {
     lifetime_seconds: u32,
