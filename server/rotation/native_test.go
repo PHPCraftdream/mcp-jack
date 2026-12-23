@@ -532,22 +532,6 @@ func TestConcreteProviderThroughMiddlewareFinalBeforeWireAndConsumedReplay(t *te
 	}
 }
 
-type requestSigner struct{ testSigner }
-
-func (key requestSigner) KID() string { return jack.KeyID(key.PublicKey()) }
-
-type handlerSlot struct{ handler http.Handler }
-type capturedRequest struct {
-	body   []byte
-	auth   []string
-	target string
-}
-
-func integrationDirectory(t *testing.T) string {
-	t.Helper()
-	return privateDirectory(t)
-}
-
 func TestNativeRefreshActualHTTPDurableNonceAndClientRestart(t *testing.T) {
 	var active atomic.Value
 	captured := make(chan capturedRequest, 1)
