@@ -28,8 +28,11 @@ pub struct ResponseKeyRequest<'a> {
     pub tool: &'a str,
     /// sig of the request; the response signature is bound to it.
     pub request_signature: &'a str,
-    /// The exact response body bytes.
+    /// The exact response body bytes, which are what gets signed.
     pub body: &'a [u8],
+    /// The body before encryption when the answer is an `enc1` envelope, else
+    /// `None`. A provider that checks what it authorizes reads this one.
+    pub plaintext: Option<&'a [u8]>,
 }
 
 /// The single-use final gate, run once AFTER the signature is computed (Go:

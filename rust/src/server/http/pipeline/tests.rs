@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -16,8 +16,12 @@ use crate::encoding::{decode_b64url_fixed, encode_b64url};
 use crate::encryption::keys::{x25519, x25519_public, Secret, SessionKeys, Transcript};
 use crate::encryption::message::{self, Direction};
 use crate::encryption::{Encryption, SessionLimits};
-use crate::server::http::{HandlerBuilder, JackLayer};
+use crate::rotation::RotationError;
+use crate::server::http::{HandlerBuilder, JackLayer, RotatingHandlerBuilder};
 use crate::server::nonce::NonceStore;
+use crate::server::response_keys::{
+    ResponseKeyAuthorization, ResponseKeyRequest, ResponseKeys, ResponseSigner,
+};
 use crate::server::state::{MemoryState, RegistryEntry, StateStore};
 use crate::server::verify::VerifierBuilder;
 use crate::user_key::ServerSigningKey;
@@ -57,6 +61,11 @@ impl World {
     }
 
     fn with_limits(mode: Encryption, limits: SessionLimits) -> Self {
+        Self::build(mode, limits, None)
+    }
+
+    /// With `keys` the layer is the rotating one.
+    fn build(mode: Encryption, limits: SessionLimits, keys: Option<Arc<dyn ResponseKeys>>) -> Self {
         let alice = InMemorySigner::from_seed(&[1; 32]).expect("seed");
         let bob = InMemorySigner::from_seed(&[2; 32]).expect("seed");
         let state = MemoryState::new();
@@ -82,10 +91,17 @@ impl World {
             .now(Arc::new(move || clock.load(Ordering::SeqCst)))
             .try_build()
             .expect("verifier");
-        let layer = HandlerBuilder::new(Arc::new(verifier), ServerSigningKey::from_bytes(&[3; 32]))
-            .encryption(mode)
-            .session_limits(limits)
-            .build();
+        let verifier = Arc::new(verifier);
+        let layer = match keys {
+            None => HandlerBuilder::new(verifier, ServerSigningKey::from_bytes(&[3; 32]))
+                .encryption(mode)
+                .session_limits(limits)
+                .build(),
+            Some(keys) => RotatingHandlerBuilder::new(verifier, keys)
+                .encryption(mode)
+                .session_limits(limits)
+                .build(),
+        };
         Self {
             layer,
             now,
@@ -404,4 +420,82 @@ async fn a_status_without_a_body_carries_no_envelope() {
         let sent = response.into_body().collect().await.unwrap().to_bytes();
         assert!(sent.is_empty(), "{status}");
     }
+}
+
+/// The body and the plaintext of every authorization asked for.
+type Seen = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+
+struct Signing(ServerSigningKey);
+
+impl ResponseSigner for Signing {
+    fn public_key(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, RotationError> {
+        Ok(self.0.sign(message).to_vec())
+    }
+}
+
+#[derive(Default)]
+struct Recording(Mutex<Seen>);
+
+impl ResponseKeys for Recording {
+    fn authorize_response(
+        &self,
+        input: &ResponseKeyRequest,
+    ) -> Result<ResponseKeyAuthorization, RotationError> {
+        let plaintext = input.plaintext.map(<[u8]>::to_vec);
+        self.0
+            .lock()
+            .unwrap()
+            .push((input.body.to_vec(), plaintext));
+        Ok(ResponseKeyAuthorization {
+            signer: Arc::new(Signing(ServerSigningKey::from_bytes(&[3; 32]))),
+            timestamp: NOW as u64,
+            final_gate: Box::new(|| Ok(())),
+            release: Box::new(|| {}),
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_signing_gate_gets_what_was_sealed() {
+    let keys = Arc::new(Recording::default());
+    let gate: Arc<dyn ResponseKeys> = Arc::clone(&keys) as _;
+    let w = World::build(Encryption::Optional, SessionLimits::default(), Some(gate));
+    let last = || keys.0.lock().unwrap().pop().expect("an authorization");
+
+    let session = w.open(&w.alice).await.expect("open");
+    assert_eq!(last().1, None, "the opening is not encrypted");
+    w.send(&w.alice, "POST", "/mcp", PING).await;
+    assert_eq!(last().1, None, "a plain request");
+
+    let body = envelope(&session, "/mcp", PING);
+    w.send(&w.alice, "POST", "/mcp", &body).await;
+    let (signed, plaintext) = last();
+    assert!(signed.starts_with(b"JKR1"));
+    assert_eq!(plaintext.as_deref(), Some(b"{}".as_slice()));
+
+    // Two equal protected headers cannot be carried: the sealed 500 replaces it.
+    let body = envelope(&session, "/mcp", PING);
+    let auth = w.sign(&w.alice, "POST", "/mcp", &body);
+    let inner = tower::service_fn(|_: http::Request<Full<Bytes>>| async {
+        let response = http::Response::builder()
+            .header("Mcp-Session-Id", "a")
+            .header("Mcp-Session-Id", "b")
+            .body(Full::new(Bytes::from_static(b"{}")))
+            .expect("response");
+        Ok::<_, Infallible>(response)
+    });
+    let request = http::Request::post("/mcp")
+        .header("Jack-Auth", &auth.header_value)
+        .body(Full::new(Bytes::from(body)))
+        .expect("request");
+    let response = w.layer.layer(inner).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 500);
+    let (signed, plaintext) = last();
+    assert!(signed.starts_with(b"JKR1"));
+    let plaintext = String::from_utf8(plaintext.expect("sealed")).unwrap();
+    assert!(plaintext.contains("internal_error"), "{plaintext}");
 }

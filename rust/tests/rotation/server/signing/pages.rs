@@ -299,6 +299,7 @@ async fn forwarded_answer_is_signed_and_replay_is_unsigned() {
         tool: "not-a-key-authority",
         request_signature: "",
         body: b"untrusted selector",
+        plaintext: None,
     };
     assert!(
         matches!(
