@@ -199,7 +199,7 @@ fn args_json<T: serde::Serialize>(args: &T) -> Result<String, ClientError> {
 
 fn decode_out<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Result<T, ClientError> {
     serde_json::from_value(v)
-        .map_err(|e| ClientError::Client(format!("jack client: decoding structuredContent: {e}")))
+        .map_err(|_| ClientError::Client("jack client: decoding structuredContent".to_owned()))
 }
 
 impl Client {

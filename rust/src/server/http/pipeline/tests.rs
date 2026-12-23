@@ -36,6 +36,7 @@ struct World {
     alice: InMemorySigner,
     bob: InMemorySigner,
     handled: Arc<AtomicUsize>,
+    state: Arc<MemoryState>,
 }
 
 struct Answer {
@@ -68,7 +69,7 @@ impl World {
     fn build(mode: Encryption, limits: SessionLimits, keys: Option<Arc<dyn ResponseKeys>>) -> Self {
         let alice = InMemorySigner::from_seed(&[1; 32]).expect("seed");
         let bob = InMemorySigner::from_seed(&[2; 32]).expect("seed");
-        let state = MemoryState::new();
+        let state = Arc::new(MemoryState::new());
         state
             .update(&mut |edit| {
                 for (name, key) in [("alice", &alice), ("bob", &bob)] {
@@ -86,7 +87,7 @@ impl World {
             .expect("registry");
         let now = Arc::new(AtomicI64::new(NOW));
         let clock = Arc::clone(&now);
-        let verifier = VerifierBuilder::new(AUD, Arc::new(state))
+        let verifier = VerifierBuilder::new(AUD, Arc::clone(&state) as _)
             .nonces(Arc::new(NonceStore::new()))
             .now(Arc::new(move || clock.load(Ordering::SeqCst)))
             .try_build()
@@ -108,6 +109,7 @@ impl World {
             alice,
             bob,
             handled: Arc::new(AtomicUsize::new(0)),
+            state,
         }
     }
 
@@ -317,17 +319,89 @@ async fn sessions_expire_and_do_not_come_back_with_the_clock() {
     );
 }
 
+/// A request that fails authentication: the server's time moves, nothing else.
+async fn unauthenticated(w: &World) {
+    let request = http::Request::post("/mcp")
+        .header("Jack-Auth", "junk")
+        .body(Full::new(Bytes::from_static(PING)))
+        .expect("request");
+    let inner = tower::service_fn(|_: http::Request<Full<Bytes>>| async {
+        Ok::<_, Infallible>(http::Response::new(Full::new(Bytes::new())))
+    });
+    let response = w.layer.layer(inner).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 401);
+}
+
 #[tokio::test]
 async fn a_clock_step_back_does_not_revive_a_session() {
     let limits = SessionLimits::new(10, 8, 8).unwrap();
     let w = World::with_limits(Encryption::Required, limits);
     let session = w.open(&w.alice).await.expect("open");
-    // A refused plain request moves the server's time without touching the table.
     w.now.store(NOW + 10, Ordering::SeqCst);
-    assert_eq!(w.send(&w.alice, "POST", "/mcp", PING).await.status, 403);
+    unauthenticated(&w).await;
+    assert_eq!(w.layer.sessions.held(), 1, "not yet erased");
     w.now.store(NOW, Ordering::SeqCst);
     let body = envelope(&session, "/mcp", PING);
     assert_eq!(w.send(&w.alice, "POST", "/mcp", &body).await.status, 409);
+}
+
+#[tokio::test]
+async fn a_plain_authenticated_request_erases_expired_keys() {
+    for mode in [Encryption::Optional, Encryption::Required] {
+        let limits = SessionLimits::new(10, 8, 8).unwrap();
+        let w = World::with_limits(mode, limits);
+        w.open(&w.alice).await.expect("open");
+        w.now.store(NOW + 10, Ordering::SeqCst);
+        unauthenticated(&w).await;
+        assert_eq!(w.layer.sessions.held(), 1, "{mode:?}");
+        w.send(&w.bob, "GET", "/mcp", b"").await;
+        assert_eq!(w.layer.sessions.held(), 0, "{mode:?}");
+    }
+}
+
+impl World {
+    /// Replaces alice's key under her name, as `jack.key.rotate` does.
+    fn rotate(&mut self, seed: u8) {
+        let next = InMemorySigner::from_seed(&[seed; 32]).expect("seed");
+        let old = self.alice.kid().to_owned();
+        self.state
+            .update(&mut |edit| {
+                edit.remove_key(&old);
+                edit.put_key(RegistryEntry {
+                    kid: next.kid().to_owned(),
+                    public_key: encode_b64url(&next.public_key()),
+                    name: "alice".to_owned(),
+                    admin: false,
+                    not_before: None,
+                    not_after: None,
+                });
+                Ok(())
+            })
+            .expect("registry");
+        self.alice = next;
+    }
+}
+
+#[tokio::test]
+async fn a_key_rotation_does_not_raise_the_quota() {
+    let limits = SessionLimits::new(3600, 2, 3).unwrap();
+    let mut w = World::with_limits(Encryption::Required, limits);
+    let mut held = Vec::new();
+    for seed in [1, 4, 5, 6] {
+        if seed != 1 {
+            w.rotate(seed);
+        }
+        held.push(w.open(&w.alice).await.expect("open"));
+        held.push(w.open(&w.alice).await.expect("open"));
+        assert_eq!(w.layer.sessions.held(), 2, "seed {seed}");
+    }
+    w.open(&w.bob).await.expect("another user still gets one");
+    // The newest is usable by its own key only.
+    let newest = held.pop().expect("session");
+    let body = envelope(&newest, "/mcp", PING);
+    assert_eq!(w.send(&w.alice, "POST", "/mcp", &body).await.status, 200);
+    let body = envelope(&newest, "/mcp", PING);
+    assert_eq!(w.send(&w.bob, "POST", "/mcp", &body).await.status, 409);
 }
 
 #[tokio::test]

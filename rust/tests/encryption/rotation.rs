@@ -433,3 +433,20 @@ fn the_wire_half_alone_is_refused_under_encryption() {
     assert_eq!(error.code, "encryption_required");
     assert!(world.bodies().is_empty());
 }
+
+#[test]
+fn a_server_that_now_requires_encryption_is_asked_again() {
+    let mut world = World::new(Encryption::Off);
+    let client = world.client(Encryption::Optional);
+    assert_eq!(world.refresh(&client), Ok(true));
+    let pages = Arc::clone(&world.shared.pages);
+    *world.shared.layer.lock().unwrap() = layer(Encryption::Required, pages);
+    let sent = world.bodies().len();
+    assert_eq!(
+        world.refresh(&client),
+        Err("rotation_result_invalid".into())
+    );
+    assert_eq!(world.bodies().len(), sent + 1, "not resent");
+    assert_eq!(world.refresh(&client), Ok(false));
+    assert!(is_envelope(world.bodies().last().unwrap()));
+}

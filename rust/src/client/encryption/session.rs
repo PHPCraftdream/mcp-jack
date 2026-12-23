@@ -189,9 +189,8 @@ impl Prepared {
     }
 }
 
-/// Whether a verified plain answer says the request was not executed and a new
-/// session is due.
-pub(super) fn is_session_unknown(response: &HttpResponse) -> bool {
+/// Whether a refusal says a new session is due.
+fn is_session_unknown(response: &HttpResponse) -> bool {
     response.status == 409
         && parse_error_body(&response.body).0 == codes::ENCRYPTION_SESSION_UNKNOWN
 }
@@ -212,6 +211,24 @@ fn is_plain_refusal(response: &HttpResponse) -> bool {
     )
 }
 
+/// The answer to an encrypted request: what the caller gets, and whether it is
+/// the signed plain word that the request was not executed for want of a
+/// session. An application's own `409` of the same code arrives encrypted and
+/// is never that.
+pub(super) struct Answer {
+    pub(super) response: HttpResponse,
+    pub(super) resend: bool,
+}
+
+impl Answer {
+    fn done(response: HttpResponse) -> Self {
+        Self {
+            response,
+            resend: false,
+        }
+    }
+}
+
 /// The answer to an encrypted request, already verified: decrypted, with the
 /// protected headers back in place.
 pub(super) fn open_answer(
@@ -219,13 +236,13 @@ pub(super) fn open_answer(
     request_sig: &[u8; 64],
     mut response: HttpResponse,
     refuse_stream: bool,
-) -> Result<HttpResponse, TransportError> {
+) -> Result<Answer, TransportError> {
     // Outer MCP headers are unauthenticated and never used.
     response
         .headers
         .retain(|(n, _)| !message::is_protected(&n.to_ascii_lowercase(), Direction::Request));
     if response.body.is_empty() {
-        return Ok(response);
+        return Ok(Answer::done(response));
     }
     let plaintext = match message::open_response(
         &session.keys.s2c,
@@ -235,7 +252,10 @@ pub(super) fn open_answer(
         &response.body,
     ) {
         Ok(plaintext) => plaintext,
-        Err(ResponseError::Plaintext) if is_plain_refusal(&response) => return Ok(response),
+        Err(ResponseError::Plaintext) if is_plain_refusal(&response) => {
+            let resend = is_session_unknown(&response);
+            return Ok(Answer { response, resend });
+        }
         Err(ResponseError::Plaintext) => {
             return Err(local_error(
                 codes::ENCRYPTION_PLAINTEXT_RESPONSE,
@@ -258,5 +278,5 @@ pub(super) fn open_answer(
     if refuse_stream && is_event_stream(response.header_values("Content-Type")) {
         return Err(TransportError::Streaming);
     }
-    Ok(response)
+    Ok(Answer::done(response))
 }

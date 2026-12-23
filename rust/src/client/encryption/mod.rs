@@ -1,7 +1,10 @@
 //! The client side of `enc1` (spec `candidate/session-encryption.md`): it sits
 //! on the signing transport, so every request the SDK signs passes through it.
 
+mod exempt;
 mod session;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{json, Value};
 
+use crate::client::error::parse_error_body;
 use crate::client::modern::build_mirrors;
 use crate::client::signer::Signer;
 use crate::client::stream::StreamSource;
@@ -18,8 +22,8 @@ use crate::client::transport::{
 };
 use crate::encryption::Encryption;
 use crate::error::codes;
-use crate::server::verify::exempt_from_encryption;
-use session::{is_session_unknown, local_error, open_answer, Opening, Prepared, Session};
+use exempt::{is_exempt, without_mcp_session};
+use session::{local_error, open_answer, Answer, Opening, Prepared, Session};
 
 /// How long an `optional` client remembers a verified "not supported".
 const UNSUPPORTED_MEMORY_SECONDS: i64 = 3600;
@@ -64,6 +68,8 @@ fn unavailable() -> TransportError {
 /// How one request goes out.
 enum Plan {
     Plain,
+    /// One of the two calls that are never encrypted.
+    Exempt,
     Sealed(Prepared),
     /// The envelope cannot carry the headers: the request can only go out in the
     /// clear, after the server verifiably said it does not support `enc1`.
@@ -204,7 +210,7 @@ fn exchange_sealed(
     wire: &mut impl Wire,
     prepared: &Prepared,
     session: &Session,
-) -> Result<HttpResponse, TransportError> {
+) -> Result<Answer, TransportError> {
     let request = prepared.seal(session)?;
     let (response, request_sig) = wire.send(request)?;
     let refuse_stream = wire.refuse_stream();
@@ -233,21 +239,25 @@ pub(crate) fn one_shot<T: Transport>(
         pinned_ts,
         refuse_stream: false,
     };
-    if mode == Encryption::Off || exempt_from_encryption(&request.method, &request.body) {
+    if mode == Encryption::Off {
         return wire.plain(request);
+    }
+    if is_exempt(&request) {
+        return wire.plain(without_mcp_session(request));
     }
     let prepared = Prepared::new(&request)?;
     let opening = Opening::new()?;
     let open = build_open(opening.arguments()).ok_or_else(unavailable)?;
     match exchange_open(&mut wire, opening, open)? {
-        Some(session) => exchange_sealed(&mut wire, &prepared, &session),
+        Some(session) => {
+            exchange_sealed(&mut wire, &prepared, &session).map(|answer| answer.response)
+        }
         None if mode == Encryption::Optional => wire.plain(request),
         None => Err(unavailable()),
     }
 }
 
 impl ClientEncryption {
-    #[cfg(feature = "client-http")]
     pub(crate) fn mode(&self) -> Encryption {
         self.mode
     }
@@ -264,8 +274,13 @@ impl ClientEncryption {
     /// Decides from the request itself; a refusal here has signed and sent
     /// nothing.
     fn plan(&self, req: &HttpRequest, now: i64) -> Result<Plan, TransportError> {
-        if self.mode == Encryption::Off || exempt_from_encryption(&req.method, &req.body) {
+        if self.mode == Encryption::Off {
             return Ok(Plan::Plain);
+        }
+        // Whatever the request is, keys past their session are erased with it.
+        self.erase_ended(now);
+        if is_exempt(req) {
+            return Ok(Plan::Exempt);
         }
         let may_be_plain = self.mode == Encryption::Optional && !self.opened.load(Ordering::SeqCst);
         if req.method != "POST" {
@@ -283,6 +298,41 @@ impl ClientEncryption {
             Err(refusal) if may_be_plain => Ok(Plan::PlainOnly(refusal)),
             Err(refusal) => Err(refusal),
         }
+    }
+
+    /// A verified plain `403 encryption_required` answering a plain request: the
+    /// server changed its mind, so the next call asks again. Nothing is resent.
+    fn heed(&self, url: &str, response: &HttpResponse) {
+        if response.status == 403
+            && parse_error_body(&response.body).0 == codes::ENCRYPTION_REQUIRED
+        {
+            lock(&self.unsupported).remove(url);
+        }
+    }
+
+    fn plain(
+        &self,
+        wire: &mut impl Wire,
+        request: HttpRequest,
+    ) -> Result<HttpResponse, TransportError> {
+        let url = request.url.clone();
+        let response = wire.plain(request)?;
+        self.heed(&url, &response);
+        Ok(response)
+    }
+
+    fn plain_stream<T: Transport + StreamSource>(
+        &self,
+        signing: &SigningTransport<T>,
+        signer: &dyn Signer,
+        request: HttpRequest,
+    ) -> Result<OpenStreamResult, TransportError> {
+        let url = request.url.clone();
+        let result = signing.open_stream_as(signer, request)?;
+        if let OpenStreamResult::Response(response) = &result {
+            self.heed(&url, response);
+        }
+        Ok(result)
     }
 
     fn remembered_unsupported(&self, url: &str, now: i64) -> bool {
@@ -374,12 +424,13 @@ impl ClientEncryption {
         req: HttpRequest,
     ) -> Result<HttpResponse, TransportError> {
         let prepared = match self.plan(&req, wire.now())? {
-            Plan::Plain => return wire.plain(req),
+            Plan::Plain => return self.plain(wire, req),
+            Plan::Exempt => return self.plain(wire, without_mcp_session(req)),
             Plan::Refused(response) => return Ok(response),
             Plan::Sealed(prepared) => prepared,
             Plan::PlainOnly(refusal) => {
                 return match self.session(wire, &req)? {
-                    None => wire.plain(req),
+                    None => self.plain(wire, req),
                     Some(_) => Err(refusal),
                 }
             }
@@ -387,11 +438,11 @@ impl ClientEncryption {
         let mut resent = false;
         loop {
             let Some(session) = self.session(wire, &req)? else {
-                return wire.plain(req);
+                return self.plain(wire, req);
             };
-            let response = exchange_sealed(wire, &prepared, &session)?;
-            if resent || !is_session_unknown(&response) {
-                return Ok(response);
+            let answer = exchange_sealed(wire, &prepared, &session)?;
+            if resent || !answer.resend {
+                return Ok(answer.response);
             }
             self.discard(wire.kid(), &req.url, &session);
             resent = true;
@@ -430,12 +481,13 @@ impl ClientEncryption {
             refuse_stream: false,
         };
         let prepared = match self.plan(&req, wire.now())? {
-            Plan::Plain => return signing.open_stream_as(signer, req),
+            Plan::Plain => return self.plain_stream(signing, signer, req),
+            Plan::Exempt => return self.plain_stream(signing, signer, without_mcp_session(req)),
             Plan::Refused(response) => return Ok(OpenStreamResult::Response(response)),
             Plan::Sealed(prepared) => prepared,
             Plan::PlainOnly(refusal) => {
                 return match self.session(&mut wire, &req)? {
-                    None => signing.open_stream_as(signer, req),
+                    None => self.plain_stream(signing, signer, req),
                     Some(_) => Err(refusal),
                 }
             }
@@ -443,19 +495,19 @@ impl ClientEncryption {
         let mut resent = false;
         loop {
             let Some(session) = self.session(&mut wire, &req)? else {
-                return signing.open_stream_as(signer, req);
+                return self.plain_stream(signing, signer, req);
             };
             let request = prepared.seal(&session)?;
             let keys = Some(Arc::clone(&session.keys));
             let (result, request_sig) = signing.signed_open_stream(signer, request, keys)?;
-            let response = match result {
+            let answer = match result {
                 OpenStreamResult::Stream(stream) => return Ok(OpenStreamResult::Stream(stream)),
                 OpenStreamResult::Response(response) => {
                     open_answer(&session, &raw_signature(&request_sig)?, response, false)?
                 }
             };
-            if resent || !is_session_unknown(&response) {
-                return Ok(OpenStreamResult::Response(response));
+            if resent || !answer.resend {
+                return Ok(OpenStreamResult::Response(answer.response));
             }
             self.discard(signer.kid(), &req.url, &session);
             resent = true;

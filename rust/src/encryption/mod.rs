@@ -26,9 +26,13 @@ const DEFAULT_TOTAL: usize = 4096;
 
 /// The bounds of a server's session table (spec section 3.3).
 ///
-/// The server has no timer of its own: the keys of an expired session are
-/// unusable at once, but stay in memory until the next encrypted request or
-/// session opening reaches the server, which erases them.
+/// The per-key quota is counted per registry name of the caller, so that a key
+/// rotation does not raise it; beyond it the oldest session of that name is
+/// dropped. A session stays usable only by the key that opened it.
+///
+/// The server has no timer of its own: an expired session is unusable at once,
+/// and its keys are erased at the latest with the next authenticated request
+/// the server handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionLimits {
     lifetime_seconds: u32,
@@ -67,6 +71,7 @@ impl SessionLimits {
         self.lifetime_seconds
     }
 
+    /// Sessions per registry name of a caller.
     pub fn per_key(&self) -> usize {
         self.per_key
     }

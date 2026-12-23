@@ -201,6 +201,9 @@ where
                 })
             }
         };
+        // Every authenticated request, plain ones included, erases what expired.
+        self.sessions
+            .purge_expired(self.verifier.effective_now(signed.now));
         if body.starts_with(message::REQUEST_MAGIC) {
             return self.unseal(signed, parts, &body, vreq, head);
         }
@@ -332,15 +335,20 @@ where
                             "operation is not permitted",
                         ))
                     } else {
-                        let opener = Opener {
-                            aud: &call.aud,
-                            kid: &call.kid,
-                            request_sig: &res.request_sig,
-                            now: self.verifier.effective_now(call.now),
-                        };
-                        match OpeningRandom::draw() {
-                            Some(random) => self.sessions.open(&opener, arguments, &random),
-                            None => Err(crate::error::JackError::new(
+                        // Only an enrollment reaches a tool without a registry
+                        // entry, so an opening always has its name.
+                        match (call.caller.as_ref(), OpeningRandom::draw()) {
+                            (Some(caller), Some(random)) => {
+                                let opener = Opener {
+                                    aud: &call.aud,
+                                    kid: &call.kid,
+                                    name: &caller.name,
+                                    request_sig: &res.request_sig,
+                                    now: self.verifier.effective_now(call.now),
+                                };
+                                self.sessions.open(&opener, arguments, &random)
+                            }
+                            _ => Err(crate::error::JackError::new(
                                 500,
                                 "internal_error",
                                 "internal error",

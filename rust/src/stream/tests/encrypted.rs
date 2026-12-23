@@ -82,3 +82,24 @@ fn the_cap_bounds_the_decrypted_value() {
         Some(StreamCode::FrameTooLarge)
     );
 }
+
+#[test]
+fn an_open_stream_holds_the_frame_key_and_not_the_session() {
+    let key = Arc::new(ServerSigningKey::from_bytes(&[3; 32]));
+    let public = key.verifying_key().to_bytes();
+    let kid = key_id(&public);
+    let signer = StaticStreamSigner::from_shared(key, None);
+    let request_sig = encode_b64url(&REQUEST_SIG);
+    let (_, open) = StreamBuilder::open(200, &request_sig, &kid, TS, &encode_b64url(&SID), &signer)
+        .expect("open");
+    let session = keys();
+    let mut verifier = StreamVerifierBuilder::pinned(kid, public, request_sig)
+        .clock(Arc::new(|| TS))
+        .encrypted(Arc::clone(&session), REQUEST_SIG)
+        .build();
+    assert_eq!(Arc::strong_count(&session), 2);
+    verifier
+        .open(200, &[("Jack-Auth".to_owned(), open.jack_auth)])
+        .expect("open header");
+    assert_eq!(Arc::strong_count(&session), 1);
+}

@@ -207,7 +207,12 @@ fn the_exempt_calls_go_out_in_the_clear() {
     // itself rather than refuse it as unencrypted.
     let outcome = client.call_tool_raw(
         "jack.enroll",
-        Some(&json!({"code": "c", "name": "n", "public_key": "p"})),
+        Some(&json!({
+            "invite_key": mcp_jack::encoding::encode_b64url(&[1; 32]),
+            "invite_proof": mcp_jack::encoding::encode_b64url(&[2; 64]),
+            "name": "n",
+            "public_key": mcp_jack::encoding::encode_b64url(&[3; 32]),
+        })),
     );
     assert!(matches!(&outcome, Err(ClientError::Http(e)) if e.code != "encryption_required"));
     assert_eq!(probe.sent().len(), 1);

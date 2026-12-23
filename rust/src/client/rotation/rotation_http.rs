@@ -406,9 +406,14 @@ impl<C: FnMut() -> Result<u64, RotationError>> Wire for RotationWire<'_, C> {
     }
 
     fn plain(&mut self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
-        // Verified by the controller when the page is accepted.
+        // A page is verified by the controller when it is accepted. A refusal is
+        // verified here too: it may change what the next call does.
         let response = self.post(request, MAX_RESULT_BODY_BYTES)?;
-        let reply = answer(response.status, response.body.clone())?;
+        let reply = if response.status == 403 {
+            self.verified(&response)?.0
+        } else {
+            answer(response.status, response.body.clone())?
+        };
         self.last = Some(response);
         Ok(reply)
     }

@@ -183,6 +183,12 @@ fn answer(
             .expect("response");
     }
     match name {
+        // The application's own use of the code a lost session has.
+        "svc.conflict" => reply(
+            409,
+            "application/json",
+            json!({"error": {"code": "encryption_session_unknown", "message": "app"}}).to_string(),
+        ),
         "svc.fail" => reply(
             500,
             "application/json",
