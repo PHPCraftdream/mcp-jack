@@ -8,6 +8,7 @@ This directory separates: **selected owner directions** (durable authenticated n
 
 - [durable-nonces.md](durable-nonces.md) — candidate durable replay-protection semantics, storage outcomes, recovery, HTTP errors, and acceptance requirements.
 - [server-key-rotation.md](server-key-rotation.md) — candidate chained server-key schedule, exact record codec, `jack.server.key` delivery, client trust snapshot, and publication/signing gates.
+- [session-encryption.md](session-encryption.md) — opt-in or required end-to-end encryption of MCP content (`enc1`), planned for 0.1.0; a separate profile that the freeze statement above does not cover.
 - [../../docs/protocol-transition.md](../../docs/protocol-transition.md) — selection, compatibility, migration, and acceptance boundary across the current v1 contract and the future profile.
 
 ## Decision boundary

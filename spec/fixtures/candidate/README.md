@@ -7,6 +7,7 @@ These committed fixtures describe the candidate durable-nonce and server-key rot
 | `rotation-vectors.json` | Exact signed records, overlapping/tie chains, and 19 negative codec/chain cases |
 | `nonce-vectors.json` | 24 durable-admission events with hand-stated state/effect expectations |
 | `rotation-state-vectors.json` | 14 signed refresh cases and eight clock/server events |
+| `session-encryption-vectors.json` | `enc1` key schedule, envelopes, stream frames and negative cases; generated and checked by `spec/tools/enc1/gen.mjs`, not covered by the provenance below |
 | `../../tests/candidate/CASES.md` | Generated index of the same source expectations |
 
 ## Provenance
