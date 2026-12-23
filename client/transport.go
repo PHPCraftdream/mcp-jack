@@ -3,8 +3,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,9 +14,12 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client/internal/modern"
+	"github.com/PHPCraftdream/mcp-jack/client/internal/sealed"
 	streamimpl "github.com/PHPCraftdream/mcp-jack/client/internal/stream"
 	"github.com/PHPCraftdream/mcp-jack/client/internal/urlpolicy"
 	clientstream "github.com/PHPCraftdream/mcp-jack/client/stream"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1/encclient"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
 )
 
@@ -127,6 +128,12 @@ type Transport struct {
 	// or an empty Consumer defaults to ConsumerMCP; ConsumerStdio rejects raw
 	// CR/LF in message data.
 	Stream *clientstream.ClientConfig
+	// Encryption is the client mode of encrypted sessions
+	// (spec/candidate/session-encryption.md section 5); the zero value is off.
+	// Sessions are opened and renewed by the Transport and live as long as it.
+	Encryption jack.Encryption
+
+	sessions encclient.Cache
 }
 
 // NewTransport builds a Transport with explicit defaults for the audit fields.
@@ -171,6 +178,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
+	if err := t.checkEncryption(req); err != nil {
+		return nil, err
+	}
 	signer := signerFrom(req.Context())
 	if signer == nil {
 		signer = t.Signer
@@ -186,11 +196,6 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if fixed, ok := fixedNowFrom(req.Context()); ok {
 		signNow = func() time.Time { return fixed }
 	}
-	nonceFn := t.Nonce
-	if nonceFn == nil {
-		nonceFn = RandomNonce
-	}
-
 	// Buffer the request body first: the same exact bytes are signed and sent.
 	var body []byte
 	if req.Body != nil {
@@ -202,21 +207,104 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = req.Body.Close()
 	}
 
+	if t.Encryption.Enabled() {
+		return t.roundTripSealed(req, signer, body, signNow, now)
+	}
+	resp, respBody, _, err := t.send(req, signer, body, signNow, maxBodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	return verifiedResponse(resp, respBody), nil
+}
+
+func (t *Transport) checkEncryption(req *http.Request) error {
+	if t.Encryption.Valid() {
+		return nil
+	}
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return fmt.Errorf("jack client: encryption must be off, optional or required")
+}
+
+func verifiedResponse(resp *http.Response, body []byte) *http.Response {
+	resp.Body = &verifiedBody{Reader: bytes.NewReader(body), data: body}
+	resp.ContentLength = int64(len(body))
+	return resp
+}
+
+func (t *Transport) sealedCall(req *http.Request, signer Signer, body []byte, signNow, now func() time.Time) sealed.Call {
+	return sealed.Call{
+		Cache: &t.sessions, Mode: t.Encryption, KID: signer.KID(), Aud: t.Aud, ServerKey: t.ServerKey,
+		Now: now, Request: req, Body: body,
+		Exchange: func(r *http.Request, opening bool, limit int) (*http.Response, []byte, string, error) {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			at := signNow
+			if opening {
+				at = now
+			}
+			return t.send(r, signer, raw, at, limit)
+		},
+	}
+}
+
+func (t *Transport) roundTripSealed(req *http.Request, signer Signer, body []byte, signNow, now func() time.Time) (*http.Response, error) {
+	call := t.sealedCall(req, signer, body, signNow, now)
+	var last *http.Response
+	reply, err := call.Do(func(r *http.Request, keys *enc1.Keys) (encclient.Reply, error) {
+		limit := maxBodyBytes
+		if keys != nil {
+			limit += enc1.MaxOverhead
+		}
+		resp, answer, signature, err := call.Exchange(r, false, limit)
+		if err != nil {
+			return encclient.Reply{}, err
+		}
+		last = resp
+		return encclient.Reply{Status: resp.StatusCode, Header: resp.Header, Body: answer, RequestSig: signature}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if isEventStreamHeader(reply.Header.Values("Content-Type")) {
+		return nil, ErrStreamingUnsupported
+	}
+	if len(reply.Body) > maxBodyBytes {
+		return nil, fmt.Errorf("jack client: response body exceeds %d bytes", maxBodyBytes)
+	}
+	last.Header = reply.Header
+	return verifiedResponse(last, reply.Body), nil
+}
+
+// send signs body, sends it with the header of req and verifies the answer. It
+// returns the response with its body consumed and the signature of the request.
+func (t *Transport) send(req *http.Request, signer Signer, body []byte, signNow func() time.Time, limit int) (*http.Response, []byte, string, error) {
+	now := t.Now
+	if now == nil {
+		now = time.Now
+	}
+	nonceFn := t.Nonce
+	if nonceFn == nil {
+		nonceFn = RandomNonce
+	}
 	// The origin-form target exactly as Go sends it on the wire.
 	target := req.URL.RequestURI()
 
 	nonce, err := nonceFn()
 	if err != nil {
-		return nil, fmt.Errorf("jack client: nonce: %w", err)
+		return nil, nil, "", fmt.Errorf("jack client: nonce: %w", err)
 	}
 	headerVal, err := SignRequest(signer, t.Aud, req.Method, target, body, nonce, signNow())
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	// The request signature binds the response signing string (spec 01 section 5).
 	auth, err := jack.ParseRequestAuth([]string{headerVal})
 	if err != nil {
-		return nil, fmt.Errorf("jack client: parsing signed request auth header: %w", err)
+		return nil, nil, "", fmt.Errorf("jack client: parsing signed request auth header: %w", err)
 	}
 
 	clone := req.Clone(req.Context())
@@ -228,7 +316,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	resp, err := t.base().RoundTrip(clone)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 
 	// Redirect statuses (301/302/303/307/308) are refused before anything
@@ -237,23 +325,23 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// against a different target; not TLS enforcement.
 	if isRedirectStatus(resp.StatusCode) {
 		_ = resp.Body.Close()
-		return nil, &RedirectRefusedError{Status: resp.StatusCode}
+		return nil, nil, "", &RedirectRefusedError{Status: resp.StatusCode}
 	}
 
 	// Streaming guard BEFORE buffering: a stream cannot be verified (spec 01
 	// section 5, open question Q1).
 	if isEventStreamHeader(resp.Header.Values("Content-Type")) {
 		_ = resp.Body.Close()
-		return nil, ErrStreamingUnsupported
+		return nil, nil, "", ErrStreamingUnsupported
 	}
 
-	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	_ = resp.Body.Close()
 	if readErr != nil {
-		return nil, fmt.Errorf("jack client: reading response body: %w", readErr)
+		return nil, nil, "", fmt.Errorf("jack client: reading response body: %w", readErr)
 	}
-	if len(respBody) > maxBodyBytes {
-		return nil, fmt.Errorf("jack client: response body exceeds %d bytes", maxBodyBytes)
+	if len(respBody) > limit {
+		return nil, nil, "", fmt.Errorf("jack client: response body exceeds %d bytes", limit)
 	}
 
 	window := t.Window
@@ -262,14 +350,12 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if errors.As(vErr, &jErr) && jErr.Code == jack.CodeMissingAuth && resp.StatusCode == http.StatusUnauthorized {
 			// Spec 01 section 5: an unsigned answer is acted on only up to
 			// its status — the body is never parsed or trusted.
-			return nil, &UnauthenticatedResponseError{Status: resp.StatusCode}
+			return nil, nil, "", &UnauthenticatedResponseError{Status: resp.StatusCode}
 		}
-		return nil, vErr
+		return nil, nil, "", vErr
 	}
 
-	resp.Body = &verifiedBody{Reader: bytes.NewReader(respBody), data: respBody}
-	resp.ContentLength = int64(len(respBody))
-	return resp, nil
+	return resp, respBody, auth.Sig, nil
 }
 
 // verifiedBody is the body RoundTrip hands out: data is a buffer RoundTrip
@@ -310,6 +396,9 @@ func (t *Transport) OpenStream(req *http.Request) (*clientstream.Stream, *client
 	if req == nil {
 		return nil, nil, urlpolicy.ErrMalformedDestination
 	}
+	if err := t.checkEncryption(req); err != nil {
+		return nil, nil, err
+	}
 	signer := signerFrom(req.Context())
 	if signer == nil {
 		signer = t.Signer
@@ -317,11 +406,25 @@ func (t *Transport) OpenStream(req *http.Request) (*clientstream.Stream, *client
 	if signer == nil {
 		return nil, nil, fmt.Errorf("jack client: no signer configured for request")
 	}
+	if t.Encryption.Enabled() {
+		return t.openSealedStream(req, signer)
+	}
+	s, resp, requestSig, err := t.openStream(req, signer, nil)
+	// 1.4: a non-stream answer is verified through the v1 response path, on
+	// the very answer this request got; no second request is sent.
+	if errors.Is(err, streamimpl.ErrNotStream) {
+		verified, vErr := t.verifyReply(resp, requestSig, maxBodyBytes)
+		return nil, verified, vErr
+	}
+	return s, nil, err
+}
+
+func (t *Transport) openStream(req *http.Request, signer Signer, keys *enc1.Keys) (*clientstream.Stream, *http.Response, string, error) {
 	nonce := t.Nonce
 	if nonce == nil {
 		nonce = RandomNonce
 	}
-	s, resp, requestSig, err := streamimpl.Open(req, streamimpl.OpenConfig{
+	return streamimpl.Open(req, streamimpl.OpenConfig{
 		Base:      t.Base,
 		Aud:       t.Aud,
 		Signer:    signer,
@@ -330,19 +433,64 @@ func (t *Transport) OpenStream(req *http.Request) (*clientstream.Stream, *client
 		Nonce:     nonce,
 		Window:    t.Window,
 		Config:    t.Stream,
+		Frames:    sealed.Frames(keys),
 	})
-	// 1.4: a non-stream answer is verified through the v1 response path, on
-	// the very answer this request got; no second request is sent.
-	if errors.Is(err, streamimpl.ErrNotStream) {
-		verified, vErr := t.verifyReply(resp, requestSig)
-		return nil, verified, vErr
+}
+
+func (t *Transport) openSealedStream(req *http.Request, signer Signer) (*clientstream.Stream, *clientstream.VerifiedResponse, error) {
+	// The destination is checked before a session is opened for it.
+	if err := urlpolicy.CheckRequestDestination(req); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, nil, err
 	}
-	return s, nil, err
+	var body []byte
+	if req.Body != nil {
+		raw, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, nil, fmt.Errorf("jack client: buffering request body: %w", err)
+		}
+		body = raw
+	}
+	now := t.Now
+	if now == nil {
+		now = time.Now
+	}
+	reply, err := t.sealedCall(req, signer, body, now, now).Do(func(r *http.Request, keys *enc1.Keys) (encclient.Reply, error) {
+		s, resp, requestSig, err := t.openStream(r, signer, keys)
+		if !errors.Is(err, streamimpl.ErrNotStream) {
+			if err != nil {
+				return encclient.Reply{}, err
+			}
+			return encclient.Reply{Stream: s}, nil
+		}
+		limit := maxBodyBytes
+		if keys != nil {
+			limit += enc1.MaxOverhead
+		}
+		verified, err := t.verifyReply(resp, requestSig, limit)
+		if err != nil {
+			return encclient.Reply{}, err
+		}
+		return encclient.Reply{Status: verified.Status, Header: verified.Header, Body: verified.Body, RequestSig: requestSig}, nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if s, ok := reply.Stream.(*clientstream.Stream); ok {
+		return s, nil, nil
+	}
+	if len(reply.Body) > maxBodyBytes {
+		return nil, nil, fmt.Errorf("jack client: response body exceeds %d bytes", maxBodyBytes)
+	}
+	return nil, &clientstream.VerifiedResponse{Status: reply.Status, Header: reply.Header, Body: reply.Body}, nil
 }
 
 // verifyReply verifies a non-stream answer of an opted-in request exactly as
 // RoundTrip verifies a normal response (spec 05 sections 1.4 and 4.1).
-func (t *Transport) verifyReply(resp *http.Response, requestSig string) (*clientstream.VerifiedResponse, error) {
+func (t *Transport) verifyReply(resp *http.Response, requestSig string, limit int) (*clientstream.VerifiedResponse, error) {
 	if resp == nil {
 		return nil, fmt.Errorf("jack client: no response to verify")
 	}
@@ -351,13 +499,13 @@ func (t *Transport) verifyReply(resp *http.Response, requestSig string) (*client
 		_ = resp.Body.Close()
 		return nil, &RedirectRefusedError{Status: resp.StatusCode}
 	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("jack client: reading response body: %w", readErr)
 	}
-	if len(body) > maxBodyBytes {
-		return nil, fmt.Errorf("jack client: response body exceeds %d bytes", maxBodyBytes)
+	if len(body) > limit {
+		return nil, fmt.Errorf("jack client: response body exceeds %d bytes", limit)
 	}
 	now := t.Now
 	if now == nil {
@@ -412,97 +560,9 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// Signer produces Ed25519 signatures over the exact message bytes.
-// InMemorySigner is the built-in implementation; OS key stores or ssh-agent
-// signers plug in by implementing this interface. KID must equal
-// jack.KeyID(PublicKey()) over the 32-byte raw Ed25519 public key
-// (spec 01 section 2).
-//
-// Private keys must never live in config files; profiles carry only public
-// data (spec 01 section 6, README principle 5).
-type Signer interface {
-	// Sign returns the 64-byte Ed25519 signature of message.
-	Sign(message []byte) ([]byte, error)
-	// PublicKey returns the 32-byte raw Ed25519 public key.
-	PublicKey() []byte
-	// KID returns jack.KeyID(PublicKey()).
-	KID() string
-}
-
-// InMemorySigner signs with an in-process Ed25519 private key.
-type InMemorySigner struct {
-	priv ed25519.PrivateKey
-	pub  []byte
-	kid  string
-}
-
-// NewInMemorySigner builds a signer from a 32-byte Ed25519 seed.
-func NewInMemorySigner(seed []byte) (*InMemorySigner, error) {
-	if len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("jack client: signer seed must be exactly %d bytes", ed25519.SeedSize)
-	}
-	return newInMemorySigner(ed25519.NewKeyFromSeed(seed)), nil
-}
-
-// GenerateSigner creates a signer from a crypto/rand seed.
-func GenerateSigner() (*InMemorySigner, error) {
-	seed := make([]byte, ed25519.SeedSize)
-	if _, err := rand.Read(seed); err != nil {
-		return nil, err
-	}
-	return newInMemorySigner(ed25519.NewKeyFromSeed(seed)), nil
-}
-
-func newInMemorySigner(priv ed25519.PrivateKey) *InMemorySigner {
-	pub := make([]byte, ed25519.PublicKeySize)
-	copy(pub, priv.Public().(ed25519.PublicKey))
-	return &InMemorySigner{priv: priv, pub: pub, kid: jack.KeyID(pub)}
-}
-
-// Sign returns the Ed25519 signature of message.
-func (s *InMemorySigner) Sign(message []byte) ([]byte, error) {
-	return ed25519.Sign(s.priv, message), nil
-}
-
-// PublicKey returns a copy of the 32-byte public key.
-func (s *InMemorySigner) PublicKey() []byte {
-	pub := make([]byte, len(s.pub))
-	copy(pub, s.pub)
-	return pub
-}
-
-// KID returns the key identifier of the public key.
-func (s *InMemorySigner) KID() string { return s.kid }
-
 // DefaultWindow is the timestamp acceptance window the server applies by
 // default (spec 01 section 4 step 6); the client uses it unless overridden.
 const DefaultWindow = 30 * time.Second
-
-// nonceSize is the required nonce length of spec 01 section 2.
-const nonceSize = 16
-
-// NonceSource returns the 16 random nonce bytes for one request.
-type NonceSource func() ([]byte, error)
-
-// RandomNonce returns 16 bytes from crypto/rand.
-func RandomNonce() ([]byte, error) {
-	nonce := make([]byte, nonceSize)
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return nonce, nil
-}
-
-// hasControl reports whether s contains an ASCII control character; the
-// signing target must not embed line breaks (spec 01 section 3.1).
-func hasControl(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] == 0x7f {
-			return true
-		}
-	}
-	return false
-}
 
 // SignRequest builds the signed Jack-Auth header value for one request
 // (spec 01 sections 3 and 3.1).

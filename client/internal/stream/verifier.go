@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/internal/streamhooks"
@@ -115,6 +116,12 @@ type Verifier struct {
 
 	messages []string
 	err      *Error
+
+	// decrypt opens the message frames of an encrypted stream; plainMax then
+	// bounds the decrypted value and failure ends the stream (enc1 4.4).
+	decrypt  func(seq uint64, wire string) (string, error)
+	plainMax int64
+	failure  error
 }
 
 // NewVerifier validates exp and returns a verifier ready for Open.
@@ -212,6 +219,9 @@ func (v *Verifier) Open(status int, headers []Header) error {
 
 // Feed verifies one raw body chunk in any split (4.3).
 func (v *Verifier) Feed(chunk []byte) error {
+	if v.failure != nil {
+		return v.failure
+	}
 	if v.err != nil {
 		return v.err
 	}
@@ -231,6 +241,9 @@ func (v *Verifier) Feed(chunk []byte) error {
 		} else {
 			v.lastByte = at
 		}
+	}
+	if v.failure != nil {
+		return v.failure
 	}
 	// 2.17: the budget bounds one event's retained bytes; abort at once.
 	if v.parser.exceeded {
@@ -301,6 +314,21 @@ func (v *Verifier) onEvent(ev event) error {
 	v.haveTS = true
 	v.prev = f.sig
 
+	if v.decrypt != nil && f.kind == "message" {
+		// The signature covers the encrypted value, so it is verified first.
+		data, err := v.decrypt(f.seq, f.data)
+		if err != nil {
+			v.failure = err
+			return err
+		}
+		if int64(len(data)) > v.plainMax {
+			return v.terminate(fail(FrameTooLarge, v.frames, "frame data value exceeds frameMaxBytes"))
+		}
+		if !utf8.ValidString(data) {
+			return v.terminate(fail(BadFrame, v.frames, "data value is not UTF-8"))
+		}
+		f.data = data
+	}
 	if f.kind == "message" {
 		// 2.18: a transport signal ends the stream and is never delivered;
 		// no end frame is read or required.
@@ -352,6 +380,9 @@ func (v *Verifier) Result() Result {
 
 // Finish reports the outcome of a body that ended (4.4/4.5).
 func (v *Verifier) Finish() error {
+	if v.failure != nil {
+		return v.failure
+	}
 	if v.err != nil {
 		return v.err
 	}

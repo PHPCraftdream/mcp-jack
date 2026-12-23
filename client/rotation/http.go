@@ -14,6 +14,8 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1/encclient"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
 )
 
@@ -26,6 +28,20 @@ type HTTPClient struct {
 	endpoint   *url.URL
 	timeout    time.Duration
 	base       http.RoundTripper
+	encryption jack.Encryption
+	sessions   encclient.Cache
+}
+
+// SetEncryption selects the client mode of encrypted sessions
+// (spec/candidate/session-encryption.md section 5); call it before the first
+// request. With encryption on, an attempt may be preceded by jack.session.open
+// and, after encryption_session_unknown, repeated once.
+func (sender *HTTPClient) SetEncryption(mode jack.Encryption) error {
+	if !mode.Valid() {
+		return localError("rotation_state_unknown")
+	}
+	sender.encryption = mode
+	return nil
 }
 
 // Reply contains only the authenticated status/body after the final gate.
@@ -90,11 +106,71 @@ func (sender *HTTPClient) exchange(ctx context.Context, body []byte, limit int, 
 	if !capacityValid(snapshot, clock.HighWater) {
 		return Response{}, localError("rotation_state_changed")
 	}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	header.Set("Accept", "application/json, text/event-stream")
+	header.Set("MCP-Protocol-Version", "2025-11-25")
+	at := time.Unix(clock.HighWater, 0)
+	if !sender.encryption.Enabled() {
+		return sender.post(ctx, at, header, owned, limit)
+	}
+	return sender.sealed(ctx, at, header, owned, limit)
+}
+
+// sealed runs one call through an encrypted session. Every answer is verified
+// by the controller before anything in it is used.
+func (sender *HTTPClient) sealed(ctx context.Context, at time.Time, header http.Header, body []byte, limit int) (Response, error) {
+	var last Response
+	attempt := func(ctx context.Context, header http.Header, body []byte, limit int) (encclient.Reply, Response, error) {
+		response, err := sender.post(ctx, at, header, body, limit)
+		if err != nil {
+			return encclient.Reply{}, Response{}, err
+		}
+		verified, err := sender.controller.VerifyResponse(response)
+		if err != nil {
+			return encclient.Reply{}, Response{}, err
+		}
+		return encclient.Reply{Status: response.Status, Body: verified, RequestSig: response.RequestSignature}, response, nil
+	}
+	reply, err := encclient.Plan{
+		Cache: &sender.sessions, Mode: sender.encryption, Now: time.Now,
+		Key: encclient.Key{KID: sender.signer.KID(), Aud: sender.controller.binding.Audience,
+			Endpoint: sender.endpoint.String(), ServerKID: jack.KeyID(sender.controller.checkpoint.PublicKey[:])},
+		Method: "POST", Target: sender.endpoint.RequestURI(), Header: header, Body: body,
+		Open: func(ctx context.Context, header http.Header, body []byte) (encclient.Reply, error) {
+			reply, _, err := attempt(ctx, header, body, 1<<20)
+			return reply, err
+		},
+		Send: func(header http.Header, body []byte, keys *enc1.Keys) (encclient.Reply, error) {
+			bound := limit
+			if keys != nil {
+				bound += enc1.MaxOverhead
+			}
+			reply, response, err := attempt(ctx, header, body, bound)
+			last = response
+			last.sealed = keys != nil
+			return reply, err
+		},
+	}.Do(ctx)
+	if err != nil {
+		return Response{}, err
+	}
+	if last.sealed {
+		if len(reply.Body) > limit {
+			return Response{}, localError("rotation_result_invalid")
+		}
+		last.plain = reply.Body
+	}
+	return last, nil
+}
+
+// post signs body, sends it once and returns the unverified answer.
+func (sender *HTTPClient) post(ctx context.Context, at time.Time, outer http.Header, owned []byte, limit int) (Response, error) {
 	nonce, err := client.RandomNonce()
 	if err != nil {
 		return Response{}, localError("rotation_state_unknown")
 	}
-	header, err := client.SignRequest(sender.signer, sender.controller.binding.Audience, "POST", sender.endpoint.RequestURI(), owned, nonce, time.Unix(clock.HighWater, 0))
+	header, err := client.SignRequest(sender.signer, sender.controller.binding.Audience, "POST", sender.endpoint.RequestURI(), owned, nonce, at)
 	if err != nil {
 		return Response{}, localError("rotation_state_unknown")
 	}
@@ -108,10 +184,8 @@ func (sender *HTTPClient) exchange(ctx context.Context, body []byte, limit int, 
 	}
 	request.GetBody = nil
 	request.Close = true
+	request.Header = outer.Clone()
 	request.Header.Set("Jack-Auth", header)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json, text/event-stream")
-	request.Header.Set("MCP-Protocol-Version", "2025-11-25")
 	transport := sender.base
 	if transport == nil {
 		built := &http.Transport{

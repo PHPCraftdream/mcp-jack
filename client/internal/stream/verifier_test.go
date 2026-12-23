@@ -10,6 +10,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
 )
 
 // streamBuilder assembles a signed s1 stream with a test key, mirroring the
@@ -936,5 +937,35 @@ func TestVerifierNotAStream(t *testing.T) {
 	}
 	if len(res.Messages) != 0 {
 		t.Fatalf("messages = %q, want none", res.Messages)
+	}
+}
+
+// A correctly signed frame whose value belongs to another stream does not
+// decrypt, and ends the stream after what was already delivered (enc1 4.4).
+func TestVerifierEncryptedFrames(t *testing.T) {
+	var keys enc1.Keys
+	own, err := keys.Stream(bytes.Repeat([]byte{3}, 64), bytes.Repeat([]byte{5}, 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := keys.Stream(bytes.Repeat([]byte{4}, 64), bytes.Repeat([]byte{5}, 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newStream(t, 1000)
+	header := b.open(1000)
+	b.frame(1000, own.Seal(0, "one"))
+	b.frame(1000, other.Seal(1, "two"))
+	exp := b.expectation(t, 1000)
+	v := openVerifier(t, exp, openHeaders(header))
+	v.decrypt, v.plainMax = own.Open, 100
+	for _, err := range []error{v.Feed(b.bytes()), v.Finish()} {
+		var refused *jack.Error
+		if !errors.As(err, &refused) || refused.Code != jack.CodeEncryptionBadResponse {
+			t.Fatalf("error = %v", err)
+		}
+	}
+	if got := v.Messages(); !equalStrings(got, []string{"one"}) {
+		t.Fatalf("delivered %q", got)
 	}
 }

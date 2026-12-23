@@ -14,6 +14,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client/internal/urlpolicy"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
 )
 
 // ClientConfig is the caller's signed-stream configuration.
@@ -61,6 +62,9 @@ type OpenConfig struct {
 	Config *ClientConfig
 	// Accept is the Jack-Accept value; empty means "s1".
 	Accept string
+	// Frames, set for a request inside an encrypted session, returns the
+	// decryptor of the message frames from the request signature and stream id.
+	Frames func(requestSig, streamSID string) (func(seq uint64, wire string) (string, error), error)
 }
 
 // ErrClosed is returned by Next after Close.
@@ -216,12 +220,21 @@ func Open(req *http.Request, cfg OpenConfig) (*Stream, *http.Response, string, e
 	if idle <= 0 {
 		idle = DefaultIdle
 	}
+	frameMax := cc.FrameMaxBytes
+	if frameMax <= 0 {
+		frameMax = DefaultFrameMaxBytes
+	}
+	// The cap bounds the decrypted value; the wire value is its encoding.
+	wireMax := frameMax
+	if cfg.Frames != nil {
+		wireMax = enc1.WireFrameMax(frameMax)
+	}
 	v, err := NewVerifier(Expectation{
 		Now:           cfg.Now,
 		Window:        cfg.Window,
 		Keys:          keys,
 		RequestSig:    auth.Sig,
-		FrameMaxBytes: cc.FrameMaxBytes,
+		FrameMaxBytes: wireMax,
 		StreamIdle:    cc.Idle,
 		Consumer:      cc.Consumer,
 	})
@@ -232,6 +245,14 @@ func Open(req *http.Request, cfg OpenConfig) (*Stream, *http.Response, string, e
 	if err := v.Open(http.StatusOK, headers); err != nil {
 		_ = resp.Body.Close()
 		return nil, nil, "", err
+	}
+	if cfg.Frames != nil {
+		open, err := cfg.Frames(auth.Sig, v.open.sid)
+		if err != nil {
+			_ = resp.Body.Close()
+			return nil, nil, "", err
+		}
+		v.decrypt, v.plainMax = open, frameMax
 	}
 	s := &Stream{
 		v:        v,

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/session"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/stream"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/verify"
 )
@@ -296,6 +297,20 @@ func (s *streamHook) start(status int) bool {
 		s.refusal = func() { s.handler.writeStreamUnavailable(s.w, s.result) }
 		return false
 	}
+	var seal func(uint64, string) string
+	if sealed, ok := s.w.(*session.Writer); ok {
+		raw, err := jack.DecodeBase64URLFixed(sid, 16)
+		if err != nil {
+			s.refusal = func() { s.handler.writeStreamUnavailable(s.w, s.result) }
+			return false
+		}
+		frames, err := sealed.Frames(raw)
+		if err != nil {
+			s.refusal = func() { s.handler.writeStreamUnavailable(s.w, s.result) }
+			return false
+		}
+		seal = frames.Seal
+	}
 	flush := func() {}
 	if flusher, ok := s.w.(http.Flusher); ok {
 		flush = flusher.Flush
@@ -315,6 +330,7 @@ func (s *streamHook) start(status int) bool {
 		Cutoff:     signing.cutoff,
 		Final:      signing.gate,
 		Flush:      flush,
+		Seal:       seal,
 		Stop:       s.cancel,
 		Interrupt:  s.interruptWriter,
 		Deadline: func(expire func()) func() {

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
@@ -34,6 +35,8 @@ type Config struct {
 	KeyFormat       string `json:"key_format"`
 	CallTimeoutMS   int    `json:"call_timeout_ms"`
 	Era             string `json:"era,omitempty"`
+	// Encryption is off, optional or required (spec 07 section 5).
+	Encryption command.Encryption `json:"encryption,omitempty"`
 }
 
 type Connection struct {
@@ -43,6 +46,25 @@ type Connection struct {
 	Signer   *userkey.ClientKey
 	Timeout  time.Duration
 	Era      string
+	// Encryption is the client mode of encrypted sessions.
+	Encryption jack.Encryption
+
+	// signing is shared by every request, so sessions are reused.
+	signing     *client.Transport
+	signingOnce sync.Once
+}
+
+// transport is the signing and verifying transport of the connection. It never
+// reuses a socket, so a request is sent exactly once.
+func (c *Connection) transport() *client.Transport {
+	c.signingOnce.Do(func() {
+		t := client.NewTransport(OneShot{DirectTransport(c.Timeout)}, c.Aud, c.Signer, c.Pin)
+		// The bridge rejects raw CR/LF itself, to tell it from other bad frames.
+		t.Stream = &clientstream.ClientConfig{Consumer: clientstream.ConsumerMCP}
+		t.Encryption = c.Encryption
+		c.signing = t
+	})
+	return c.signing
 }
 
 // LoadConnection loads the client configuration of the bridge.
@@ -86,6 +108,12 @@ func DecodeConfig(data []byte) (Config, error) {
 		era = f.String("era")
 	}
 	c.Era = era
+	if f.Has("encryption") {
+		c.Encryption = command.Encryption(f.String("encryption"))
+		if c.Encryption == "" || !jack.Encryption(c.Encryption).Valid() {
+			return Config{}, command.ErrConfig
+		}
+	}
 	if !f.Close() || version != 1 || timeout < 100 || timeout > 30000 || !storage.ValidPath(c.KeyFile) ||
 		(era != "legacy" && era != "modern" && era != "auto") ||
 		(c.KeyFormat != "raw-seed" && c.KeyFormat != "private-envelope" && c.KeyFormat != "credential") {
@@ -151,7 +179,7 @@ func (c Config) connect() (*Connection, error) {
 	if _, err := client.NewClient(client.Config{BaseURL: c.Endpoint, Aud: c.Aud, Signer: signer, ServerKey: pub}); err != nil {
 		return nil, command.ErrConfig
 	}
-	return &Connection{Endpoint: c.Endpoint, Aud: c.Aud, Pin: pub, Signer: signer, Timeout: timeout, Era: c.Era}, nil
+	return &Connection{Endpoint: c.Endpoint, Aud: c.Aud, Pin: pub, Signer: signer, Timeout: timeout, Era: c.Era, Encryption: jack.Encryption(c.Encryption)}, nil
 }
 
 func DirectTransport(timeout time.Duration) *http.Transport {
@@ -199,11 +227,6 @@ func (c *Connection) OpenEraProbe(ctx context.Context, body []byte) (*clientstre
 }
 
 func (c *Connection) openStream(ctx context.Context, body []byte, probe bool) (*clientstream.Stream, *clientstream.VerifiedResponse, error) {
-	base := DirectTransport(c.Timeout)
-	t := client.NewTransport(OneShot{base}, c.Aud, c.Signer, c.Pin)
-	// The bridge rejects raw CR/LF itself, to tell it from other bad frames.
-	t.Stream = &clientstream.ClientConfig{Consumer: clientstream.ConsumerMCP}
-	defer base.CloseIdleConnections()
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, command.ErrConfig
@@ -224,7 +247,7 @@ func (c *Connection) openStream(ctx context.Context, body []byte, probe bool) (*
 			return nil, nil, err
 		}
 	}
-	s, reply, err := t.OpenStream(r)
+	s, reply, err := c.transport().OpenStream(r)
 	if err != nil {
 		return nil, nil, command.ErrRemote
 	}
@@ -298,14 +321,11 @@ func (c *Connection) Post(ctx context.Context, body []byte) ([]byte, int, error)
 	if len(body) > wire.MaxBody {
 		return nil, 0, command.ErrProtocol
 	}
-	base := DirectTransport(c.Timeout)
-	defer base.CloseIdleConnections()
-	t := client.NewTransport(OneShot{base}, c.Aud, c.Signer, c.Pin)
 	r, err := c.NewRequest(ctx, body)
 	if err != nil {
 		return nil, 0, err
 	}
-	resp, err := client.NewHTTPClient(t).Do(r)
+	resp, err := client.NewHTTPClient(c.transport()).Do(r)
 	if err != nil {
 		return nil, 0, command.ErrRemote
 	}

@@ -64,14 +64,14 @@ if (!/^go 1\.25\.0$/mu.test(goMod)) fail('go.mod must declare the approved "go 1
 
 // Enumerate tracked files and keep ONLY the module scope: root-level *.go +
 // go.mod + every *.go under client/, server/, rotation/, durable/, userkey/, webhook/, conformance/,
-// commands/ and internal/cmdkit/ (nested folders included) + internal/strictjson, internal/jackaccept, internal/mcpversion, internal/streamhooks +
+// commands/, internal/cmdkit/ and internal/enc1/ (nested folders included) + internal/strictjson, internal/jackaccept, internal/mcpversion, internal/streamhooks +
 // internal/jacktest/*.go (the root package's black-box tests) + spec/** (spec/spec.go
 // embeds spec/fixtures/*.json via //go:embed, so the whole spec/ tree is in
 // scope). The root LICENSE-MIT/LICENSE-APACHE files are also in scope so the
 // staged module artifact carries both exact dual-licence texts. Everything
 // else (rust/, ts/, tools/, interop/, docs/, .github/, readme files,
 // .gitattributes) is excluded by construction.
-const scope = /^(?:[^/]+\.go|go\.(?:mod|sum)|LICENSE-MIT|LICENSE-APACHE|(?:client|server|rotation|durable|userkey|webhook|conformance|commands|internal\/cmdkit)\/(?:[^/]+\/)*[^/]+\.go|internal\/(?:jackaccept|jacktest|mcpversion|streamhooks|strictjson)\/[^/]+\.go|spec\/.+)$/u;
+const scope = /^(?:[^/]+\.go|go\.(?:mod|sum)|LICENSE-MIT|LICENSE-APACHE|(?:client|server|rotation|durable|userkey|webhook|conformance|commands|internal\/cmdkit|internal\/enc1)\/(?:[^/]+\/)*[^/]+\.go|internal\/(?:jackaccept|jacktest|mcpversion|streamhooks|strictjson)\/[^/]+\.go|spec\/.+)$/u;
 const listOutput = execFileSync("git", ["ls-files", "-z"], {
   cwd: repoRoot,
   encoding: "buffer",
