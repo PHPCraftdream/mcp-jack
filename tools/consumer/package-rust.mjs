@@ -119,7 +119,7 @@ for (const member of members) {
   if (forbidden.test(member)) fail(`cargo package included a forbidden member: ${member}`);
 }
 
-// Allow list: exactly what a source package may contain. Cargo.toml.orig is
+// Allow list: exactly what a source package may contain (examples/ back the README test). Cargo.toml.orig is
 // cargo's own backup of a templated manifest and is tolerated when emitted;
 // deny.toml is the crate's cargo-deny configuration and belongs in the
 // package. The crate's tracked .gitignore is packaged by cargo (cargo does
@@ -127,7 +127,7 @@ for (const member of members) {
 // byte-compares the packaged copy against rust/.gitignore.
 // .cargo_vcs_info.json is cargo's own generated VCS metadata. No other
 // dotfiles are allowed here.
-const allowed = /^(?:Cargo\.toml|Cargo\.lock|Cargo\.toml\.orig|deny\.toml|\.gitignore|\.cargo_vcs_info\.json|README\.md|LICENSE-MIT|LICENSE-APACHE|src\/.+|tests\/.+)$/u;
+const allowed = /^(?:Cargo\.toml|Cargo\.lock|Cargo\.toml\.orig|deny\.toml|\.gitignore|\.cargo_vcs_info\.json|README\.md|LICENSE-MIT|LICENSE-APACHE|src\/.+|tests\/.+|examples\/.+)$/u;
 for (const member of members) {
   if (!allowed.test(member)) fail(`cargo package included an unexpected member: ${member}`);
 }

@@ -118,3 +118,99 @@ The worker-handoff statements above describe its pre-resolution snapshot. Parent
 Resolved Hickory features are resolver `system-config,tokio`, net `tokio`, and proto `access-control,std`; no Hickory TLS or DNSSEC feature is selected. The new platform-specific JNI and SystemConfiguration dependencies appear in all-target metadata; their presence does not mean they activate on every platform. Reviewed published metadata for the selected Hickory/time packages requires Rust 1.88; the inspected new dependency license expressions have permitted MIT/Apache-2.0 alternatives. Metadata is not a passing license-policy scan, build, test, or advisory receipt.
 
 Parent ran `cargo +1.88.0 fmt` and `git diff --check` successfully. Typed-primary precedence and its distinguishing regressions were personally inspected, including preservation through public `ClientError` conversions. The mapper-only resolver test remains explicitly limited. Full exact-head CI, MSRV, cross-platform tests, fresh consumer, licenses and advisories remain pending. These receipts supersede the pre-resolution status only; they do not establish runtime acceptance.
+
+## Historical dependency graph of the client-http integration
+
+Moved from `rust/README.md`.
+
+At the client-http transport integration (`f34e25d`), the product graph had 183 exact package/version pairs (182 third-party plus this crate), compared with the prior 104-pair client-http/ureq graph. **Historical snapshot only:** this paragraph and the table below describe that earlier graph; they are not the current dependency inventory or current MSRV evidence. It retains every original third-party baseline pair unchanged, removes four ureq-only pairs (`ureq@3.4.3`, `ureq-proto@0.6.5`, `utf8-zero@0.8.1`, `base64@0.23.1`), and adds 83 pairs relative to the prior graph. The list below records the added pairs' published Cargo metadata license expression and declared `rust_version`; `UNKNOWN` means undeclared. It is all-target graph metadata, not platform activation or build proof.
+
+| Package@version | License | MSRV |
+|---|---|---|
+| async-trait@0.1.92 | MIT OR Apache-2.0 | 1.71 |
+| bitflags@2.13.2 | MIT OR Apache-2.0 | 1.56.0 |
+| bumpalo@3.20.3 | MIT OR Apache-2.0 | 1.71.1 |
+| critical-section@1.2.0 | MIT OR Apache-2.0 | UNKNOWN |
+| crossbeam-channel@0.5.17 | MIT OR Apache-2.0 | 1.60 |
+| crossbeam-epoch@0.9.21 | MIT OR Apache-2.0 | 1.61 |
+| crossbeam-utils@0.8.23 | MIT OR Apache-2.0 | 1.60 |
+| data-encoding@2.11.1 | MIT | 1.48 |
+| displaydoc@0.2.7 | MIT OR Apache-2.0 | 1.71.0 |
+| enum-as-inner@0.6.1 | MIT/Apache-2.0 | UNKNOWN |
+| equivalent@1.0.3 | Apache-2.0 OR MIT | 1.6 |
+| form_urlencoded@1.2.2 | MIT OR Apache-2.0 | 1.51 |
+| futures-channel@0.3.34 | MIT OR Apache-2.0 | 1.71 |
+| futures-io@0.3.34 | MIT OR Apache-2.0 | 1.36 |
+| getrandom@0.3.4 | MIT OR Apache-2.0 | 1.63 |
+| getrandom@0.4.3 | MIT OR Apache-2.0 | 1.85 |
+| heck@0.5.0 | MIT OR Apache-2.0 | 1.56 |
+| hickory-proto@0.25.2 | MIT OR Apache-2.0 | 1.71.1 |
+| hickory-resolver@0.25.2 | MIT OR Apache-2.0 | 1.71.1 |
+| icu_collections@2.1.1 | Unicode-3.0 | 1.83 |
+| icu_locale_core@2.1.1 | Unicode-3.0 | 1.83 |
+| icu_normalizer@2.1.1 | Unicode-3.0 | 1.83 |
+| icu_normalizer_data@2.1.1 | Unicode-3.0 | 1.83 |
+| icu_properties@2.1.2 | Unicode-3.0 | 1.83 |
+| icu_properties_data@2.1.2 | Unicode-3.0 | 1.83 |
+| icu_provider@2.1.1 | Unicode-3.0 | 1.83 |
+| idna@1.1.0 | MIT OR Apache-2.0 | 1.57 |
+| idna_adapter@1.2.1 | Apache-2.0 OR MIT | 1.82 |
+| ipconfig@0.3.4 | MIT/Apache-2.0 | 1.71 |
+| ipnet@2.12.2 | MIT OR Apache-2.0 | UNKNOWN |
+| js-sys@0.3.107 | MIT OR Apache-2.0 | 1.81 |
+| litemap@0.8.3 | Unicode-3.0 | 1.82 |
+| lock_api@0.4.14 | MIT OR Apache-2.0 | 1.71.0 |
+| moka@0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 | 1.71.1 |
+| parking_lot@0.12.5 | MIT OR Apache-2.0 | 1.71 |
+| parking_lot_core@0.9.12 | MIT OR Apache-2.0 | 1.71.0 |
+| portable-atomic@1.15.0 | Apache-2.0 OR MIT | 1.34 |
+| potential_utf@0.1.6 | Unicode-3.0 | 1.82 |
+| ppv-lite86@0.2.21 | MIT OR Apache-2.0 | 1.61 |
+| r-efi@5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 1.68 |
+| r-efi@6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 1.68 |
+| rand@0.9.5 | MIT OR Apache-2.0 | 1.63 |
+| rand_chacha@0.9.0 | MIT OR Apache-2.0 | 1.63 |
+| rand_core@0.9.5 | MIT OR Apache-2.0 | 1.63 |
+| redox_syscall@0.5.18 | MIT | UNKNOWN |
+| resolv-conf@0.7.6 | MIT OR Apache-2.0 | 1.61 |
+| rustversion@1.0.23 | MIT OR Apache-2.0 | 1.31 |
+| scopeguard@1.2.0 | MIT OR Apache-2.0 | UNKNOWN |
+| stable_deref_trait@1.2.1 | MIT OR Apache-2.0 | UNKNOWN |
+| synstructure@0.14.0 | MIT | 1.71 |
+| tagptr@0.2.0 | MIT/Apache-2.0 | UNKNOWN |
+| thiserror@2.0.21 | MIT OR Apache-2.0 | 1.77 |
+| thiserror-impl@2.0.21 | MIT OR Apache-2.0 | 1.77 |
+| tinystr@0.8.5 | Unicode-3.0 | 1.82 |
+| tinyvec@1.13.3 | Zlib OR Apache-2.0 OR MIT | UNKNOWN |
+| tracing@0.1.44 | MIT | 1.65.0 |
+| tracing-core@0.1.36 | MIT | 1.65.0 |
+| try-lock@0.2.5 | MIT | UNKNOWN |
+| url@2.5.8 | MIT OR Apache-2.0 | 1.63 |
+| utf8_iter@1.1.0 | Apache-2.0 OR MIT | 1.83 |
+| utf_types@1.0.0 | Apache-2.0 OR MIT | 1.83 |
+| uuid@1.26.1 | Apache-2.0 OR MIT | 1.85.0 |
+| want@0.3.2 | MIT | UNKNOWN |
+| wasip2@1.0.1+wasi-0.2.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.82.0 |
+| wasm-bindgen@0.2.130 | MIT OR Apache-2.0 | 1.81 |
+| wasm-bindgen-macro@0.2.130 | MIT OR Apache-2.0 | 1.81 |
+| wasm-bindgen-macro-support@0.2.130 | MIT OR Apache-2.0 | 1.81 |
+| wasm-bindgen-shared@0.2.130 | MIT OR Apache-2.0 | 1.81 |
+| widestring@1.2.1 | MIT OR Apache-2.0 | 1.58 |
+| windows-registry@0.6.1 | MIT OR Apache-2.0 | 1.82 |
+| windows-result@0.4.1 | MIT OR Apache-2.0 | 1.82 |
+| windows-strings@0.5.1 | MIT OR Apache-2.0 | 1.82 |
+| wit-bindgen@0.46.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.82.0 |
+| writeable@0.6.4 | Unicode-3.0 | 1.82 |
+| yoke@0.8.4 | Unicode-3.0 | 1.82 |
+| yoke-derive@0.8.4 | Unicode-3.0 | 1.82 |
+| zerocopy@0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | 1.56.0 |
+| zerocopy-derive@0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | UNKNOWN |
+| zerofrom@0.1.8 | Unicode-3.0 | 1.71.1 |
+| zerofrom-derive@0.1.8 | Unicode-3.0 | 1.71.1 |
+| zerotrie@0.2.5 | Unicode-3.0 | 1.82 |
+| zerovec@0.11.9 | Unicode-3.0 | 1.83 |
+| zerovec-derive@0.11.7 | Unicode-3.0 | 1.83 |
+
+Retained optional TLS/core packages from the prior client-http graph: `rustls@0.23.46` (Apache-2.0 OR ISC OR MIT; 1.71), `rustls-pki-types@1.15.1` (MIT OR Apache-2.0; 1.60), `rustls-webpki@0.103.16` (ISC; 1.71), `webpki-roots@1.0.11` (CDLA-Permissive-2.0; 1.71), `ring@0.17.14` (Apache-2.0 AND ISC; 1.66), and `untrusted@0.9.0` (ISC; undeclared). The separately retained test dependency `tokio-rustls@0.26.6` is MIT OR Apache-2.0 (1.71); test-only `rcgen@0.13.2` declares no MSRV. These figures are solely the historical graph's metadata; they do not establish the current graph's MSRV. The current MSRV is 1.88.
+
+License-policy notes: the existing global allowlist is Apache-2.0, MIT, BSD-3-Clause, Unlicense, and Unicode-3.0. Expressions with OR alternatives are satisfied through their permitted MIT/Apache-2.0 or Unicode-3.0 branches; this is not a claim that BSD-2-Clause, LGPL, or Zlib is allowlisted. The four existing approved, version-bounded exceptions are unchanged: `ring@0.17.x` (ISC), `untrusted@0.9` (ISC), `rustls-webpki@0.103.x` (ISC), and `webpki-roots@1.0.x` (CDLA-Permissive-2.0). The CDLA-licensed WebPKI root data requires retaining its license text when redistributing bundled roots. No license-policy tool or advisory check was run; advisory status is UNKNOWN. This is metadata-based inventory, not legal advice or license-text audit. The existing TLS 1.2/1.3 feature configuration is unchanged.

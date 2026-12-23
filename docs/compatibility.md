@@ -18,6 +18,19 @@ Servers select `legacy`, `modern`, or `both`. `legacy` always uses the legacy er
 
 Clients negotiate/fallback based on verified replies, not unsigned status/body content: verified success or recognized modern JSON-RPC errors indicate modern; selected legacy responses such as 405 lead to legacy `initialize`; unverified/malformed replies or network failures do not establish an era (spec 04 C9). A verified `-32022` can prompt one retry only with mutually supported versions, otherwise negotiation fails (spec 04 C9).
 
+## Calling any MCP method
+
+Each SDK has one call for any method, in the client's era: Go `Client.Call`, Rust `Client::call`, TypeScript `ModernClient.call`. Each verifies the response signature. They differ:
+
+| Behaviour | Go | Rust | TypeScript |
+|---|---|---|---|
+| Returns | the whole response body; a JSON-RPC `error` or non-2xx status is left in it, except on some `auto` failure paths | `result`; errors are typed | `structuredContent` when present, else `result`; errors are typed |
+| `Mcp-Param-*` projection and `-32020` retry | none | `tools/call`, `events/*`, from catalogs filled by `refresh_tool_catalog` / `refresh_event_catalog` | `tools/call`, `events/*`; catalogs fetched automatically |
+| `tools/list`, `events/list` filtering (`C5`, `C11`) | none | modern era | both eras |
+| Legacy session `404` | re-handshake, no replay | re-handshake, no replay | re-handshake, replay except `tools/call` |
+| `auto`, a later reply contradicts the era | no replay | replay only after a `-32022` offering legacy | re-probe and replay once, except `tools/call` |
+| `params` | object or `nil` | object or `None` | any JSON value |
+
 ## CLI profiles
 
 | CLI component | Era/profile selection | Behavior |
@@ -69,7 +82,7 @@ The only documented public SDK concept names in the checked API docs are:
 | Language | Modern API concepts evidenced in SDK docs |
 |---|---|
 | Go | `client/modern` package: `BuildRequestMirrors`, `ValidateAnnotations`, `FilterDefinitions`, `ProjectArguments`, `DetectEra`, `ResultCache`; server profile types `server.ProfileLegacy`, `server.ProfileModern`, `server.ProfileBoth` (`client/modern/modern.go`, `server/middleware.go`). |
-| Rust | `Client::with_era`, `ClientEra`, `client::modern::{build_mirrors, add_client_info}`, `detect_era`, `ToolCatalog`, `EventCatalog`, `project_arguments`, `Resync`, `PrivateResultCache`; `RpcClientBuilder::new`, `.clock`, `.nonce_source`, `.response_window`, and `try_build`; stream `StreamVerifierBuilder` and `Profile::{Legacy, Modern, Both}` (`rust/README.md` §§4-5; `rust/src/server/verify/mod.rs`, `rust/src/server/http/mod.rs`). |
+| Rust | `Client::call`, `Client::with_era`, `ClientEra`, `client::modern::{build_mirrors, add_client_info}`, `detect_era`, `ToolCatalog`, `EventCatalog`, `project_arguments`, `Resync`, `PrivateResultCache`; `RpcClientBuilder::new`, `.clock`, `.nonce_source`, `.response_window`, and `try_build`; stream `StreamVerifierBuilder` and `Profile::{Legacy, Modern, Both}` (`rust/README.md` §§4-5; `rust/src/server/verify/mod.rs`, `rust/src/server/http/mod.rs`). |
 | TypeScript | `jackFetchHandler` profile option, `Client` era, `client.ModernClient`, `detectEra`, `buildRequestMirrors`, and mirror/annotation helper exports (`ts/README.md` §Modern profile). |
 
 These are conceptual/API names as documented, not a claim that each language has identical helper shapes. Rust API evolution decisions are per-item rather than a blanket rule: selected enums and SDK-produced structs are non-exhaustive, while consumer-constructed `EchoVerdict` and `KeySnapshot` remain exhaustive. Use the constructors/default setters documented in `rust/README.md` and `docs/design/rust-api-freeze.md`; do not rely on literals for annotated structs. Webhook receiver APIs have language-specific names: Go exports `webhook.Receiver` (`webhook/receiver.go`), Rust defines `Receiver` (`rust/src/webhook/receiver/state.rs`), and TypeScript defines `WebhookReceiver` (`ts/src/webhook/receiver/core.ts`). Rust webhook configuration uses `SenderBuilder`, `ReceiverBuilder`, and `JackConfigBuilder`; the former public sender/receiver config literals are no longer construction APIs. This table does not assert live Server Card fetching in interop.
