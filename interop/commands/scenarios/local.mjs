@@ -4,6 +4,7 @@ import { inviteKeyOf, strictB64u } from '../../../spec/tools/reference-verifier.
 import { chmodSync, symlinkSync } from 'node:fs';
 import { sep } from 'node:path';
 import { KEYS, POSIX, created, ensure, fixtures, identityOf, near, refusal, textOf } from '../lib.mjs';
+import { encryptedRequests, encryptedServer } from './encryption.mjs';
 import { client, clientConfig, expectedRequest, publicEnvelope, result, signed, simpleCommands, INVITE_CODE } from './remote.mjs';
 
 export const HELP = `${fixtures.help.join('\n').replaceAll('{program}', 'jack')}\n`;
@@ -128,7 +129,8 @@ function configScenario(c) {
 
 async function clientCase(run, c, escaped) {
   const spec = simpleCommands(run).whoami;
-  const server = await run.server(() => signed(result(spec.answer)));
+  const encrypted = encryptedServer({ aud: parsedDocument(c.document).aud });
+  const server = await run.server(encrypted.handler(() => signed(result(spec.answer))));
   client(run, server);
   run.file('file', KEYS.alice.seed);
   // Where a reader that normalizes `key/../x` would end up.
@@ -147,10 +149,13 @@ async function clientCase(run, c, escaped) {
     ensure(observation.stderr !== refusal('config').stderr, 'an accepted configuration was refused');
     return run.expect({ status: 0, stdout: '', stderr: '', files: observation.files, requests: [] }, {});
   }
-  ensure(observation.requests.length === 1, `expected one request, got ${observation.requests.length}; stderr ${observation.stderr}`);
   const modern = value.era === 'modern';
-  const [request] = observation.requests;
-  ensure(request.body === expectedRequest(spec.tool, {}, { modern }).body, 'request body differs from the contract');
+  const request = expectedRequest(spec.tool, {}, { modern });
+  const wanted = ['optional', 'required'].includes(value.encryption) ? encryptedRequests(request, { modern }) : [request];
+  const got = observation.requests.length;
+  ensure(got === wanted.length, `expected ${wanted.length} request(s), got ${got}; stderr ${observation.stderr}`);
+  encrypted.reveal(observation);
+  observation.requests.forEach((r, i) => ensure(r.body === wanted[i].body && !r.inner === !wanted[i].inner, 'request body differs from the contract'));
   // Headers and signature are fixed by the success scenarios.
   observation.requests = [];
   return run.expect(observation, { stdout: spec.output });

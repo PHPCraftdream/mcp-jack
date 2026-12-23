@@ -44,9 +44,10 @@ const argumentsOf = (request) => JSON.parse(request.body).params.arguments;
 
 /**
  * Checks the meaning of one request and replaces its fresh values by labels.
- * `extra` handles tool arguments that are fresh.
+ * `extra` handles tool arguments that are fresh; `raw` is the received body
+ * where `request.body` holds the decrypted one.
  */
-function checkRequest(request, { server, caller, extra }) {
+function checkRequest(request, { server, caller, extra, raw }) {
   const header = (name) => request.headers.find(([n]) => n === name);
   const auth = header('jack-auth');
   ensure(auth, 'request has no Jack-Auth');
@@ -54,7 +55,7 @@ function checkRequest(request, { server, caller, extra }) {
   ensure(!parsed.code, 'request Jack-Auth is malformed');
   ensure(parsed.kid === caller.kid, 'request is signed under another kid than the configured key');
   ensure(near(parsed.ts), 'request ts is not the current time');
-  const body = Buffer.from(request.body, 'utf8');
+  const body = raw ?? Buffer.from(request.body, 'utf8');
   const signing = requestSigningString({ method: request.method, target: request.target, aud: AUD, ...parsed, body });
   ensure(verifySig(caller.public_key, signing, parsed.sig), 'request signature does not verify');
   auth[1] = auth[1].replace(parsed.nonce, '<nonce>').replace(`ts=${parsed.ts}`, 'ts=<ts>').replace(parsed.sig, '<sig>');
@@ -87,15 +88,17 @@ export function expectedRequest(tool, args, { caller = KEYS.alice, modern = fals
 
 /**
  * One command against one scripted answer. `reply(args)` builds the answer
- * from the request arguments.
+ * from the request arguments. `encrypted` is the enc1 side of encryption.mjs.
  */
-export async function exchange(run, command, { reply, overrides = {}, caller = KEYS.alice, extra, expect, at } = {}) {
-  const handler = (request) => reply(argumentsOf(request));
+export async function exchange(run, command, { reply, overrides = {}, caller = KEYS.alice, extra, expect, at, encrypted } = {}) {
+  const plainHandler = (request) => reply(argumentsOf(request));
+  const handler = encrypted ? encrypted.handler(plainHandler) : plainHandler;
   const server = at?.server ?? await run.server(handler);
   server.handler = handler;
   const path = at?.config ?? client(run, server, { overrides, key: caller.seed });
   const observation = await run.exec([command[0], '--config', path, ...command.slice(1)], { server });
-  for (const request of observation.requests) checkRequest(request, { server, caller, extra });
+  encrypted?.reveal(observation);
+  observation.requests.forEach((request, i) => checkRequest(request, { server, caller, extra, raw: encrypted?.raw(i) }));
   run.expect(observation, typeof expect === 'function' ? expect(observation) : expect);
   return { server, config: path, observation };
 }
@@ -115,7 +118,7 @@ const invite = { invite_id: INVITE_ID, admin: true, created_by: KEYS.alice.kid, 
 const used = { ...invite, admin: false, created_by: 'bootstrap', used_by: BOB.kid, used_at: 2000 };
 
 /** Fresh enrollment proof: verified against the invite key, then labelled. */
-function enrollExtra(name) {
+export function enrollExtra(name) {
   return (body, auth) => {
     const { invite_proof: proof } = JSON.parse(body).params.arguments;
     ensure(strictB64u(proof, 64), 'invite_proof is not a canonical signature');
@@ -125,7 +128,7 @@ function enrollExtra(name) {
   };
 }
 
-function enrollSetup(run, mode) {
+export function enrollSetup(run, mode) {
   run.secret(INVITE_CODE);
   return run.file('invite', INVITE_CODE, mode);
 }
@@ -178,7 +181,7 @@ export function simpleCommands(run) {
 }
 
 const INVITE_CREATE_ARGS = { admin: false, ttl_seconds: 3600 };
-const inviteAnswer = (extra = {}) => ({ code: INVITE_CODE, expires_at: 4000, invite_id: INVITE_ID, ...extra });
+export const inviteAnswer = (extra = {}) => ({ code: INVITE_CODE, expires_at: 4000, invite_id: INVITE_ID, ...extra });
 const inviteCli = (run, more = []) => ['invite-create', '--invite-file', run.path('new-invite'), '--admin', 'false', ...more];
 
 function checkNewKey(run, observation) {
@@ -191,19 +194,18 @@ function checkNewKey(run, observation) {
 }
 
 /** key-rotate: the proof and the new key are fresh. */
-async function rotate(run, { reply, overrides = {}, expect }) {
-  let sent = null;
-  const server = await run.server((request) => {
-    sent = argumentsOf(request);
-    return reply(sent);
-  });
+export async function rotate(run, { reply, overrides = {}, expect, encrypted }) {
+  const handler = (request) => reply(argumentsOf(request));
+  const server = await run.server(encrypted ? encrypted.handler(handler) : handler);
   const config = client(run, server, { overrides });
   const observation = await run.exec(['key-rotate', '--config', config, '--new-key-file', run.path('new-key')], { server });
   const next = checkNewKey(run, observation);
-  for (const request of observation.requests) {
+  encrypted?.reveal(observation);
+  observation.requests.forEach((request, i) => {
     checkRequest(request, {
-      server, caller: KEYS.alice,
+      server, caller: KEYS.alice, raw: encrypted?.raw(i),
       extra: (body, auth) => {
+        if (JSON.parse(body).params.name !== 'jack.key.rotate') return body;
         const { public_key: publicKey, proof } = JSON.parse(body).params.arguments;
         ensure(publicKey === next.public_key, 'public_key of the request is not the key of the new key file');
         const text = rotateProofString({ aud: AUD, oldKid: KEYS.alice.kid, newKid: next.kid, ts: auth.ts });
@@ -211,13 +213,14 @@ async function rotate(run, { reply, overrides = {}, expect }) {
         return body.replace(proof, '<proof>').replace(publicKey, '<new public key>');
       },
     });
-  }
+  });
   ensure(next.kid !== KEYS.alice.kid && next.kid !== KEYS.svc.kid, 'the new key is not new');
   observation.stdout = observation.stdout.replace(next.kid, '<new kid>');
   const modern = overrides.era === 'modern';
+  const request = expectedRequest('jack.key.rotate', { proof: '<proof>', public_key: '<new public key>' }, { modern });
   run.expect(observation, {
     files: { 'new-key': created('<new seed>') },
-    requests: [expectedRequest('jack.key.rotate', { proof: '<proof>', public_key: '<new public key>' }, { modern })],
+    requests: encrypted ? encrypted.requests(request, { modern }) : [request],
     ...expect,
   });
   return { server, next, config };

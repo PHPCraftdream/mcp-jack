@@ -735,6 +735,8 @@ On Windows add the `.exe` suffix to the Go outputs.
 
 The identity test runs every scenario through every subject in a new private directory against a scripted server, and compares exit status, both streams, created, changed and deleted files with their modes and contents, and every request byte. Fresh values are first checked for meaning and then replaced by labels. Each observation must equal the expectation of its scenario and the observation of the first subject. A request has exactly the headers of spec 07 section 6, `Connection: close` included and without `User-Agent` or `Accept-Encoding`; names are compared without case and in any order. For `jack` the help text only has to start with the shared text. A failure names the subject, the scenario and the first difference; long tokens are redacted.
 
+The `encryption/*` scenarios run the remote commands with `encryption` on. Their server side is the reference model of `spec/tools/enc1`; the comparison sees the opening request, the decrypted request and the MCP headers that travelled inside.
+
 Scenarios with file modes or symbolic links, and the dirty nonce store (made by killing the durable interop server of the subject's SDK), run on POSIX systems only. The self-test needs no SDK: it checks that a deliberate difference of each kind makes the comparison fail.
 
 The cross test takes the commands of each SDK through one life against the interop server of each SDK, started on the state file that the same SDK bootstrapped.
