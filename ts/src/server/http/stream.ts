@@ -16,6 +16,8 @@
  * 501/429/503 refusal bodies and the 1.4 routing decision.
  */
 import { randomBytes } from "node:crypto";
+import { FRAME_SEALER } from "../../enc1/hooks.js";
+import type { FrameSealer } from "../../enc1/hooks.js";
 import { StreamPump } from "../../stream/pipeline.js";
 import { StreamSigner } from "../../stream/signer.js";
 import type { StreamSigningKey } from "../../stream/signer.js";
@@ -251,6 +253,8 @@ export interface StreamHandoff {
   readonly requestSig: string;
   /** The request's tool name, reported to the rotation response gate. */
   readonly tool: string;
+  /** enc1 section 4.4: set when the request was encrypted; erased with the stream. */
+  readonly frames?: FrameSealer;
   /** 3.1/5.1: the one key of this stream and its open timestamp; undefined is the unsigned 503. */
   readonly openKey: () => { readonly key: StreamSigningKey; readonly openerTs: number; readonly release?: () => void } | undefined;
   /** The signed v1 429 of an identity at its 3.3 limit. */
@@ -290,6 +294,7 @@ export function startSignedStream(handoff: StreamHandoff): Response {
   const release = handoff.admission.acquire(handoff.identity);
   if (release === undefined) {
     const out = handoff.refuseLimit();
+    handoff.frames?.close();
     abort.abort();
     cancelHandler();
     return out;
@@ -298,6 +303,7 @@ export function startSignedStream(handoff: StreamHandoff): Response {
     // 3.3/3.7: a stream that fails to open frees the slot and cancels the
     // handler like every other close path does.
     release();
+    handoff.frames?.close();
     abort.abort();
     cancelHandler();
     return handoff.refuseRotation();
@@ -313,6 +319,7 @@ export function startSignedStream(handoff: StreamHandoff): Response {
     try {
       opened.release?.();
     } finally {
+      handoff.frames?.close();
       release();
     }
   };
@@ -324,6 +331,7 @@ export function startSignedStream(handoff: StreamHandoff): Response {
       sid: handoff.sid,
       openerTs: opened.openerTs,
       status: 200,
+      ...(handoff.frames === undefined ? {} : { [FRAME_SEALER]: handoff.frames }),
     });
     // 6.3: the final response a server-initiated close may still write. Only an
     // events/stream request has one; the id text is the request's own lexeme.

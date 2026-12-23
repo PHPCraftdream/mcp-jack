@@ -2,6 +2,7 @@
 import { BadBase64UrlError, decodeBase64URLFixed } from "../core/encoding.js";
 import { validatePublicKey } from "../core/ed25519.js";
 import { JackError } from "../core/errors.js";
+import type { EncryptionMode } from "../enc1/mode.js";
 import { Client } from "./rpc.js";
 import type { Clock, NonceSource } from "./signing/auth.js";
 import type { Signer } from "./signing/signer.js";
@@ -169,6 +170,7 @@ export interface ClientOptions {
   clock?: Clock;
   nonceSource?: NonceSource;
   windowSeconds?: number;
+  encryption?: EncryptionMode;
 }
 
 /** clientFromProfile validates the profile and builds a Client for it (port of Go's NewClientFromProfile implied by profile_test.go). */
@@ -183,5 +185,6 @@ export function clientFromProfile(profile: Profile, signer: Signer, options?: Cl
     ...(options?.clock !== undefined ? { clock: options.clock } : {}),
     ...(options?.nonceSource !== undefined ? { nonceSource: options.nonceSource } : {}),
     ...(options?.windowSeconds !== undefined ? { windowSeconds: options.windowSeconds } : {}),
+    ...(options?.encryption !== undefined ? { encryption: options.encryption } : {}),
   });
 }

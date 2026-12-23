@@ -2,6 +2,8 @@ import { parseResponseAuth } from "../../core/auth-header.js";
 import { verifyRotationCarrier } from "../../client/signing/rotation-auth.js";
 import type { RotationCarrier, RotationResponseKey } from "../../client/signing/rotation-auth.js";
 import { Code, JackError } from "../../core/errors.js";
+import { RESPONSE_OVERHEAD_BYTES } from "../../enc1/codec.js";
+import { OPEN_VERIFIED_BODY } from "../../enc1/hooks.js";
 import { ROTATION_MAX_RETAINED_KEYS } from "../wire/chain.js";
 import { decodeRotationResult } from "../wire/result.js";
 import { extendedRefreshSnapshot, prepareRefreshExtension } from "./refresh-state.js";
@@ -16,6 +18,8 @@ export interface RotationResponse {
   readonly headers: readonly string[];
   readonly requestSignature: string;
   readonly body: Uint8Array;
+  /** @internal enc1: decrypts the body once its signature has been verified. */
+  readonly [OPEN_VERIFIED_BODY]?: (status: number, verified: Uint8Array) => Uint8Array;
 }
 
 export interface RotationRefreshResult {
@@ -127,7 +131,8 @@ export class RotationController {
     // Unknown carrier forbids reading the body or calling even a preliminary clock.
     if (!known.has(auth.kid)) refuse(Code.UNKNOWN_SERVER_KEY);
     const source = input.body;
-    if (!(source instanceof Uint8Array) || source.length > 1024 * 1024) refuse("rotation_result_invalid");
+    const open = input[OPEN_VERIFIED_BODY];
+    if (!(source instanceof Uint8Array) || source.length > 1024 * 1024 + (open === undefined ? 0 : RESPONSE_OVERHEAD_BYTES)) refuse("rotation_result_invalid");
     const body = Buffer.from(source);
     const status = input.status;
     const requestSignature = input.requestSignature;
@@ -135,7 +140,7 @@ export class RotationController {
     const carrier = verifyRotationCarrier(known, status, headers, requestSignature, body, raw, snapshot.window);
     const clock = this.store.checkSnapshotClock(snapshot);
     this.timeValid(snapshot, carrier, clock.highWater);
-    return { status, body, snapshot, carrier };
+    return { status, body: open === undefined ? body : Buffer.from(open(status, body)), snapshot, carrier };
   }
 
   /** Explicit single-page success; a late final error does not roll back an already confirmed ACK. */

@@ -12,3 +12,4 @@ export * from "./modern.js";
 export * from "./stream/session.js";
 export * from "./stream/pump.js";
 export * from "./stream/sse.js";
+export type { EncryptionMode } from "../enc1/mode.js";

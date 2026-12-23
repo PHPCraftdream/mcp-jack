@@ -25,6 +25,14 @@ export const Code = {
   NAME_TAKEN: "name_taken",
   KEY_EXISTS: "key_exists",
   LAST_ADMIN: "last_admin",
+  // Candidate enc1 (spec/candidate/session-encryption.md section 6).
+  ENCRYPTION_REQUIRED: "encryption_required",
+  ENCRYPTION_SESSION_UNKNOWN: "encryption_session_unknown",
+  DECRYPTION_FAILED: "decryption_failed",
+  SESSION_LIMIT_EXCEEDED: "session_limit_exceeded",
+  ENCRYPTION_UNAVAILABLE: "encryption_unavailable",
+  ENCRYPTION_PLAINTEXT_RESPONSE: "encryption_plaintext_response",
+  ENCRYPTION_BAD_RESPONSE: "encryption_bad_response",
 } as const;
 
 /** A protocol rejection carrying the HTTP status and code the spec assigns. */

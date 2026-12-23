@@ -13,6 +13,8 @@
  */
 import { BadBase64UrlError, decodeBase64URLFixed, encodeBase64URL, keyId } from "../core/encoding.js";
 import { validatePublicKey, verify } from "../core/ed25519.js";
+import { FRAME_SEALER } from "../enc1/hooks.js";
+import type { FrameSealer } from "../enc1/hooks.js";
 import type { StreamClientCode } from "./codes.js";
 import { STREAM_SIGNAL_CODES } from "./codes.js";
 import {
@@ -56,6 +58,8 @@ export interface StreamSignerOptions {
   readonly openerTs: number;
   /** Response status; only 200 opens a stream (2.1). */
   readonly status?: number;
+  /** @internal enc1: encrypts message data values before they are signed. */
+  readonly [FRAME_SEALER]?: FrameSealer;
 }
 
 /** One signed frame: the 2.15 chain inputs, the signature and the exact 2.6 wire bytes. */
@@ -80,6 +84,7 @@ export class StreamSigner {
   private readonly openTs: number;
   private readonly openSigning: string;
   private readonly openSig: string;
+  private readonly sealer: FrameSealer | undefined;
   private nextSeq = 0;
   private prev: string;
 
@@ -113,6 +118,7 @@ export class StreamSigner {
       throw new Error("server: a signed stream response must have status 200");
     }
     this.key = key;
+    this.sealer = options[FRAME_SEALER];
     this.pub = publicKey;
     this.streamKid = keyId(publicKey);
     this.streamSid = options.sid;
@@ -197,8 +203,10 @@ export class StreamSigner {
   }
 
   /** Builds, signs, chains and serializes one frame; the chain state advances only on success. */
-  private signFrame(kind: "message" | "jack-end", data: string, ts: number): SignedStreamFrame {
+  private signFrame(kind: "message" | "jack-end", plain: string, ts: number): SignedStreamFrame {
     const seq = this.nextSeq;
+    // The end frame keeps its empty data (enc1 section 4.4).
+    const data = kind === "message" && this.sealer !== undefined ? this.sealer.seal(seq, plain) : plain;
     const prev = this.prev;
     const dataHash = streamDataHash(data);
     const signingString = streamFrameSigningString({ sid: this.streamSid, seq, ts, prev, dataHash });

@@ -1,19 +1,23 @@
 /** Fetch-standard request handler adapter: body buffering, verification, native tools, response signing, signed streams (spec 05), verified-identity hand-off to the wrapped handler. */
-import { createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { createPrivateKey, createPublicKey } from "node:crypto";
 import type { KeyObject } from "node:crypto";
-import { formatResponseAuth } from "../../core/auth-header.js";
 import { keyId, encodeBase64URL } from "../../core/encoding.js";
-import { validatePublicKey, verify as verifyEd25519 } from "../../core/ed25519.js";
-import { ROTATION_MAX_TIMESTAMP } from "../../rotation/wire/record.js";
+import { ENCRYPTION_GATE } from "../../enc1/hooks.js";
+import { encryptionMode } from "../../enc1/mode.js";
+import type { EncryptionMode } from "../../enc1/mode.js";
+import { ServerEncryption } from "../encryption/gate.js";
+import type { ResponseChannel } from "../encryption/gate.js";
+import type { EncryptionLimits } from "../encryption/table.js";
+import { Responder, errorBody, openRotationStream, staticStreamKey, writeError, writeRaw } from "./respond.js";
 import type { RotationResponseAuthorization, RotationResponseKeyRequest } from "../../rotation/server/provider.js";
-import { responseSigningString } from "../../core/signing.js";
 import { STREAM_ACCEPT_HEADER, jackAcceptStreams } from "../../stream/codes.js";
 import type { StreamSigningKey } from "../../stream/signer.js";
+import { parseRequestAuth } from "../../core/auth-header.js";
 import { classifyBody } from "../verify.js";
 import type { Verifier, VerifyResult } from "../verify.js";
 import type { JackIdentity } from "../verify.js";
 import { markResponseFinish, takeResultFinish } from "../durable/finish.js";
-import { JACK_SERVER_INFO, SERVER_PROFILES, envelopeBodyText, isModernHeaderSignal, refusalBodyText } from "../../modern/server.js";
+import { JACK_SERVER_INFO, SERVER_PROFILES, isModernHeaderSignal, refusalBodyText } from "../../modern/server.js";
 import type { ServerProfile } from "../../modern/server.js";
 import { StreamAdmission, attachJackStream, resolveStreamOptions, startSignedStream, streamLimitBody } from "./stream.js";
 import type { StreamServerOptions } from "./stream.js";
@@ -94,6 +98,15 @@ export interface HandlerConfig {
    * throw at construction.
    */
   readonly streams?: StreamServerOptions;
+  /**
+   * Candidate session encryption enc1. undefined or "off" behaves exactly like a
+   * server without the feature; "optional" accepts encrypted and plain
+   * requests; "required" refuses plain ones except jack.session.open and
+   * jack.enroll. Any other value throws.
+   */
+  readonly encryption?: EncryptionMode;
+  /** Session limits of encryption; ignored when it is off. */
+  readonly encryptionLimits?: EncryptionLimits;
 }
 
 /** Go defaultMaxBodyBytes. The body must be read in full to be hashed, so the limit is a denial-of-service guard. */
@@ -145,6 +158,14 @@ const identities = new WeakMap<object, JackIdentity>();
  */
 export function jackIdentity(req: Request): JackIdentity | undefined {
   return identities.get(req);
+}
+
+/** Forwarded requests that arrived encrypted. */
+const encryptedRequests = new WeakSet<object>();
+
+/** Whether a request the wrapped handler sees arrived encrypted; false for any other request. */
+export function jackEncrypted(req: Request): boolean {
+  return encryptedRequests.has(req);
 }
 
 /**
@@ -384,141 +405,9 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
   const streamOptions = config.streams === undefined ? undefined : resolveStreamOptions(config.streams);
   const admission = streamOptions === undefined ? undefined : new StreamAdmission(streamOptions.maxConcurrentStreams);
 
-  // Renders the rejection body of spec 01 section 4 (field order code,message like Go's structs).
-  function errorBody(code: string, message: string): Uint8Array {
-    return new TextEncoder().encode(envelopeBodyText(code, message));
-  }
-
-  // Writes a Response with exactly the given headers and body. The Response
-  // constructor throws for ANY body, even zero-length, on 204/205/304, so
-  // those statuses (and empty bodies) get a null bodyInit.
-  function writeRaw(status: number, headers: Headers, body: Uint8Array, statusText = ""): Response {
-    const out = new Headers(headers);
-    out.delete("content-length");
-    out.set("content-length", String(body.length));
-    const bodyInit = status === 204 || status === 205 || status === 304 || body.length === 0 ? null : body;
-    return new Response(bodyInit, { status, statusText, headers: out });
-  }
-
-  // Signs the response over its status, the request signature and the exact
-  // body bytes that can be transmitted (spec 01 section 5). Fetch forbids
-  // response bodies for 204/205/304, so normalize before static signing or
-  // rotation authorization can observe the bytes. The static profile uses the
-  // INJECTED verifier clock; rotation uses its selected signer, fresh-sample
-  // timestamp and final gate otherwise.
-  function writeSigned(status: number, headers: Headers, body: Uint8Array, requestSig: string, tool: string, statusText = ""): Response {
-    const transmittedBody = status === 204 || status === 205 || status === 304 ? new Uint8Array(0) : body;
-    if (rotation !== undefined) {
-      return writeAuthorized(rotation, status, headers, transmittedBody, requestSig, tool, statusText);
-    }
-    if (priv === undefined) {
-      // Unreachable: the rotation profile owns every response when configured;
-      // kept defensive like the zero-value checks of the Go adapter.
-      return writeError(500, "internal_error", "internal error");
-    }
-    const now = config.verifier.clock();
-    const signing = responseSigningString(status, requestSig, kid, now, transmittedBody);
-    const sig = sign(null, Buffer.from(signing, "utf-8"), priv);
-    headers.set("jack-auth", formatResponseAuth({ kid, ts: now, sig: encodeBase64URL(sig) }));
-    return writeRaw(status, headers, transmittedBody, statusText);
-  }
-
-  // Rotation profile (Go writeAuthorized): the signer is selected and the
-  // serving lease taken BEFORE the signature is computed; the one-shot final
-  // gate re-samples the clock and re-selects the signer, and any mismatch
-  // discards the computed signature. Every failure — authorization, signer
-  // callback, final gate — answers the same UNSIGNED 503: no retry, no other
-  // key, no unsigned answer that could pass for a signed success. The lease is
-  // held until the response is built (upstream bodies are buffered before
-  // signing, so no lock or lease logic ever blocks on network I/O).
-  function writeAuthorized(provider: ResponseKeyProvider, status: number, headers: Headers, body: Uint8Array, requestSig: string, tool: string, statusText: string): Response {
-    const refuse = (): Response => writeError(503, "rotation_state_unavailable", "response authorization unavailable");
-    let authorization: RotationResponseAuthorization;
-    try {
-      authorization = provider.authorizeResponse({ status, tool, requestSignature: requestSig, body });
-    } catch {
-      return refuse();
-    }
-    try {
-      const signer = authorization.signer;
-      const publicKey = signer.publicKey();
-      // Authorization shape and pinned identity are re-checked here exactly
-      // like Go authorizeResponse/responsePublicKey; provider details never leak.
-      if (!Number.isSafeInteger(authorization.timestamp) || authorization.timestamp < 0 || authorization.timestamp > ROTATION_MAX_TIMESTAMP ||
-        publicKey.length !== 32 || validatePublicKey(publicKey) !== null) {
-        return refuse();
-      }
-      const responseKid = keyId(publicKey);
-      const message = Buffer.from(responseSigningString(status, requestSig, responseKid, authorization.timestamp, body), "utf-8");
-      const supplied = signer.sign(message);
-      // Provider callback output is never trusted: length plus an independent
-      // verification against the pinned identity (Go responseSignature).
-      if (!(supplied instanceof Uint8Array) || supplied.length !== 64 || !verifyEd25519(publicKey, message, supplied)) {
-        return refuse();
-      }
-      authorization.final();
-      headers.set("jack-auth", formatResponseAuth({ kid: responseKid, ts: authorization.timestamp, sig: encodeBase64URL(supplied) }));
-      return writeRaw(status, headers, body, statusText);
-    } catch {
-      return refuse();
-    } finally {
-      authorization.release();
-    }
-  }
-
-  // Spec 05 3.1: the static profile signs a stream with the static server key
-  // and the raw public key bytes kept next to kid. The signer re-verifies every
-  // signature against that key, so this callback is never trusted either.
-  function staticStreamKey(key: KeyObject, publicKey: Uint8Array): StreamSigningKey {
-    return {
-      sign: (message: Uint8Array): Uint8Array => new Uint8Array(sign(null, Buffer.from(message), key)),
-      publicKey: (): Uint8Array => publicKey,
-    };
-  }
-
-  // Spec 05 3.1/5.1: the rotation profile opens a stream through the same
-  // pipeline and checks as writeAuthorized. The open header is the response
-  // gate's only consumer, so final() runs before any stream byte. The stream
-  // releases the lease when it closes, so the store cannot be marked clean
-  // while a frame can still be signed; every failure releases it here and is
-  // the same undefined, which becomes the one unsigned 503.
-  function openRotationStream(provider: ResponseKeyProvider, tool: string, requestSig: string): { readonly key: StreamSigningKey; readonly openerTs: number; readonly release: () => void } | undefined {
-    let authorization: RotationResponseAuthorization;
-    try {
-      authorization = provider.authorizeResponse({ status: 200, tool, requestSignature: requestSig, body: new Uint8Array(0) });
-    } catch {
-      return undefined;
-    }
-    let opened = false;
-    try {
-      const signer = authorization.signer;
-      const publicKey = signer.publicKey();
-      // Authorization shape and pinned identity are re-checked exactly like
-      // writeAuthorized; provider details never leak into a stream.
-      if (!Number.isSafeInteger(authorization.timestamp) || authorization.timestamp < 0 || authorization.timestamp > ROTATION_MAX_TIMESTAMP ||
-        publicKey.length !== 32 || validatePublicKey(publicKey) !== null) {
-        return undefined;
-      }
-      const key: StreamSigningKey = {
-        sign: (message: Uint8Array): Uint8Array => signer.sign(message),
-        publicKey: (): Uint8Array => signer.publicKey(),
-      };
-      authorization.final();
-      opened = true;
-      return { key, openerTs: authorization.timestamp, release: () => authorization.release() };
-    } catch {
-      return undefined;
-    } finally {
-      if (!opened) authorization.release();
-    }
-  }
-
-  // Writes an unsigned JSON error for requests that never reached authentication.
-  function writeError(status: number, code: string, message: string): Response {
-    const headers = new Headers();
-    headers.set("content-type", "application/json");
-    return writeRaw(status, headers, errorBody(code, message));
-  }
+  const mode = encryptionMode(config.encryption, "server: HandlerConfig.encryption");
+  const encryption = mode === "off" ? undefined : new ServerEncryption(mode, config.encryptionLimits);
+  const responder = new Responder({ rotation, priv, kid, clock: () => config.verifier.clock() });
 
   // Answers a failed request. Once authentication has succeeded the client
   // holds a request signature to bind to, so the answer is signed; an
@@ -529,7 +418,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
   // refusal of an authenticated HEAD, such as the body-classification refusal
   // or a post-commit durable-admission refusal, where signing the JSON envelope
   // that is never transmitted could not be verified.
-  function reject(res: VerifyResult, method: string): Response {
+  function reject(res: VerifyResult, method: string, channel: ResponseChannel | undefined): Response {
     const headers = new Headers();
     headers.set("content-type", "application/json");
     // Spec 04 S10: a refusal of the modern profile is a signed JSON-RPC error
@@ -540,10 +429,10 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
         headers.set("allow", "POST");
       }
       if (method === "HEAD") {
-        return writeSigned(refusal.httpStatus, headers, new Uint8Array(0), res.requestSig, res.tool);
+        return responder.signed(refusal.httpStatus, headers, new Uint8Array(0), res.requestSig, res.tool, channel);
       }
       const body = new TextEncoder().encode(refusalBodyText(refusal.idText, refusal.code, refusal.message));
-      return writeSigned(refusal.httpStatus, headers, body, res.requestSig, res.tool);
+      return responder.signed(refusal.httpStatus, headers, body, res.requestSig, res.tool, channel);
     }
     if (res.httpStatus === 401) {
       headers.set("www-authenticate", "Jack-Auth");
@@ -552,7 +441,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
     // transmits a body it cannot carry; every non-HEAD path keeps its bytes.
     const body = method === "HEAD" ? new Uint8Array(0) : errorBody(res.code, res.message);
     if (res.nonceRecorded) {
-      return writeSigned(res.httpStatus, headers, body, res.requestSig, res.tool);
+      return responder.signed(res.httpStatus, headers, body, res.requestSig, res.tool, channel);
     }
     return writeRaw(res.httpStatus, headers, body, "");
   }
@@ -562,7 +451,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
   // built by EXACT string composition so the field order mirrors the Go
   // structs (jsonrpc,id,result{content,structuredContent,isError}) and id is
   // the RAW id text or null (Go json.RawMessage nil marshals as null).
-  function native(res: VerifyResult): Response {
+  function native(res: VerifyResult, channel: ResponseChannel | undefined): Response {
     let text: string;
     try {
       text = JSON.stringify(res.structured);
@@ -570,7 +459,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
       // BigInt / circular structures: Go's json.Marshal error path.
       const headers = new Headers();
       headers.set("content-type", "application/json");
-      return writeSigned(500, headers, errorBody("internal_error", "internal error"), res.requestSig, res.tool);
+      return responder.signed(500, headers, errorBody("internal_error", "internal error"), res.requestSig, res.tool, channel);
     }
     const modern = res.era === "modern";
     const body =
@@ -591,7 +480,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
       "}}";
     const headers = new Headers();
     headers.set("content-type", "application/json");
-    return writeSigned(200, headers, new TextEncoder().encode(body), res.requestSig, res.tool);
+    return responder.signed(200, headers, new TextEncoder().encode(body), res.requestSig, res.tool, channel);
   }
 
   // Hands an authorized request to the wrapped server and signs what it
@@ -601,6 +490,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
     body: Uint8Array,
     res: VerifyResult,
     acceptStream: boolean,
+    channel: ResponseChannel | undefined,
   ): Promise<Response> {
     // Spec 04 S9: the modern era forwards the header instances the era rules
     // returned (S8 removals applied). The legacy era forwards the ORIGINAL
@@ -609,7 +499,8 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
     // list (`undefined` marks the legacy era here).
     const forwardedList: readonly (readonly [string, string])[] | undefined =
       res.era === "modern" ? res.forwardHeaders ?? [] : undefined;
-    const forwardedHeaders = forwardedList !== undefined ? new Headers(forwardedList.map(([name, value]): [string, string] => [name, value])) : new Headers(req.headers);
+    const received: Headers | (readonly (readonly [string, string])[]) = forwardedList ?? channel?.headers ?? req.headers;
+    const forwardedHeaders = new Headers(received instanceof Headers ? received : received.map(([name, value]): [string, string] => [name, value]));
     // Spec 05 3.8: the body decides whether a stream may exist at all. A
     // JSON-RPC request without an id is a notification; a client-sent response
     // object and an unclassifiable body are neither, so neither may stream.
@@ -666,6 +557,9 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
     if (res.identity !== undefined) {
       identities.set(restored, res.identity);
     }
+    if (channel !== undefined) {
+      encryptedRequests.add(restored);
+    }
     // Hand the wrapped handler the exact forwarded instances (received order
     // and casing, S8 removals applied) through the jackHeaders() accessor:
     // a Headers object can neither keep repeats nor the received casing. The
@@ -690,6 +584,8 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
     try {
       resp = await next(restored);
     } catch {
+      // An opened envelope is never answered in the clear.
+      if (channel !== undefined) return internalError(res, channel);
       // DIVERGENCE: Go's net/http recovers a panic in the wrapped handler by
       // closing the connection with NO response at all; a Fetch handler must
       // answer something, and per Go's panic path the answer is never signed.
@@ -712,7 +608,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
       if (streamOptions !== undefined && kind === "notification" && acceptStream && res.era === "modern") {
         const headers = new Headers();
         headers.set("content-type", "application/json");
-        const out = writeSigned(202, headers, new Uint8Array(0), res.requestSig, res.tool);
+        const out = responder.signed(202, headers, new Uint8Array(0), res.requestSig, res.tool, channel);
         try {
           await resp.body?.cancel();
         } catch {
@@ -749,6 +645,7 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
           clock: (): number => config.verifier.clock(),
           requestSig: res.requestSig,
           tool: res.tool,
+          ...(channel === undefined ? {} : { frames: channel.frames(streamPath.sid) }),
           openKey: (): { key: StreamSigningKey; openerTs: number; release?: () => void } | undefined => {
             if (rotation !== undefined) return openRotationStream(rotation, res.tool, res.requestSig);
             if (priv === undefined || staticPublicKey === undefined) {
@@ -761,18 +658,21 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
           refuseLimit: (): Response => {
             const headers = new Headers();
             headers.set("content-type", "application/json");
-            return writeSigned(429, headers, streamLimitBody(rpcId), res.requestSig, res.tool);
+            return responder.signed(429, headers, streamLimitBody(rpcId), res.requestSig, res.tool, channel);
           },
           // 5.1: the stream configuration's cutoff first, then the rotation
           // provider's own activation of the opening kid.
           successorActivation: (kid: string): number | undefined => streamPath.options.successorActivation?.(kid) ?? rotation?.successorActivation?.(kid),
           // The unsigned 503 of a key that cannot be opened.
-          refuseRotation: (): Response => writeError(503, "rotation_state_unavailable", "response authorization unavailable"),
+          refuseRotation: (): Response =>
+            channel === undefined
+              ? writeError(503, "rotation_state_unavailable", "response authorization unavailable")
+              : writeRaw(503, new Headers(), new Uint8Array(0)),
         });
       }
       const headers = new Headers();
       headers.set("content-type", "application/json");
-      const out = writeSigned(501, headers, errorBody("streaming_unsupported", "streaming responses cannot be signed in v0.1"), res.requestSig, res.tool);
+      const out = responder.signed(501, headers, errorBody("streaming_unsupported", "streaming responses cannot be signed in v0.1"), res.requestSig, res.tool, channel);
       try {
         await resp.body?.cancel();
       } catch {
@@ -814,12 +714,13 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
             // Fresh headers only: nothing from the upstream answer survives.
             const headers = new Headers();
             headers.set("content-type", "application/json");
-            const out = writeSigned(
+            const out = responder.signed(
               502,
               headers,
               errorBody("response_too_large", "upstream response exceeds the configured limit"),
               res.requestSig,
               res.tool,
+              channel,
             );
             try {
               await reader.cancel();
@@ -844,7 +745,13 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
 
     const headers = new Headers(resp.headers);
     headers.delete("content-length");
-    return writeSigned(resp.status, headers, respBody, res.requestSig, res.tool, resp.statusText);
+    return responder.signed(resp.status, headers, respBody, res.requestSig, res.tool, channel, resp.statusText);
+  }
+
+  function internalError(res: VerifyResult, channel: ResponseChannel): Response {
+    const headers = new Headers();
+    headers.set("content-type", "application/json");
+    return responder.signed(500, headers, errorBody("internal_error", "internal error"), res.requestSig, res.tool, channel);
   }
 
   return async (req: Request): Promise<Response> => {
@@ -946,13 +853,32 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
     const authValues =
       rawAuth !== undefined ? rawAuth : combined === null ? [] : splitRepeatedAuthLines(combined);
 
-    const res = config.verifier.verify({
-      method,
-      target,
-      authValues,
-      body,
-      ...(profile !== "legacy" ? { profile, headers: headerInstances } : {}),
-    });
+    const gate = encryption?.gate(receivedHeaderInstances(req));
+    let res: VerifyResult;
+    try {
+      res = config.verifier.verify({
+        method,
+        target,
+        authValues,
+        body,
+        ...(profile !== "legacy" ? { profile, headers: headerInstances } : {}),
+        ...(gate === undefined ? {} : { [ENCRYPTION_GATE]: gate }),
+      });
+    } catch (error) {
+      const opened = gate?.channel;
+      if (opened === undefined) throw error;
+      const headers = new Headers();
+      headers.set("content-type", "application/json");
+      try {
+        // The request signature is the one of this envelope: the verifier had accepted it.
+        const sig = parseRequestAuth(authValues).sig;
+        return responder.signed(500, headers, errorBody("internal_error", "internal error"), sig, "", opened);
+      } finally {
+        opened.close();
+      }
+    }
+    const channel = gate?.channel;
+    const plain = channel === undefined ? body : channel.body;
     // Durable admission finishes AFTER the response is produced (Go Result.Done
     // in the middleware): the release is idempotent and runs even when the
     // response construction fails. Without the durable option there is no
@@ -961,11 +887,16 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
     const finish = takeResultFinish(res);
     let out!: Response;
     try {
-      out = !res.accepted ? reject(res, method) : res.native ? native(res) : await forward(req, body, res, acceptStream);
+      out = !res.accepted ? reject(res, method, channel) : res.native ? native(res, channel) : await forward(req, plain, res, acceptStream, channel);
     } catch (error) {
-      // Release even on response failure; idempotent with the node adapter.
-      finish?.();
-      throw error;
+      if (channel === undefined) {
+        // Release even on response failure; idempotent with the node adapter.
+        finish?.();
+        throw error;
+      }
+      out = internalError(res, channel);
+    } finally {
+      channel?.close();
     }
     // The handle travels on the Response for the node adapter, then runs here,
     // before the response is returned (Go Result.Done after the middleware
