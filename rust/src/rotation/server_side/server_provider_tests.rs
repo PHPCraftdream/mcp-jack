@@ -3,7 +3,9 @@ use super::store_tests::{options, Sandbox};
 use super::*;
 use crate::client::{ClientError, InMemorySigner, Signer};
 use crate::ed25519::verify;
+use crate::encoding::encode_b64url;
 use crate::server::response_keys::{ResponseKeyRequest, ResponseKeys};
+use crate::server::verify::TOOL_SERVER_KEY;
 use crate::signing::response_signing_string;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -157,6 +159,7 @@ fn selector_request() -> ResponseKeyRequest<'static> {
         tool: "not-a-key-authority",
         request_signature: "",
         body: b"untrusted selector",
+        plaintext: None,
     }
 }
 
@@ -611,4 +614,55 @@ fn successor_activation_follows_the_ring_and_the_store_state() {
         );
         (authorization.release)();
     }
+}
+
+#[test]
+fn the_page_check_reads_the_plaintext_of_an_encrypted_answer() {
+    let sandbox = Sandbox::new();
+    let f = setup(&sandbox);
+    let provider = new_provider(&f, [None, None, None]);
+    let record = provider.announce("next", f.keys[1].kid()).unwrap().record;
+    let payload = serde_json::json!({
+        "current": {
+            "kid": f.keys[0].kid(),
+            "public_key": encode_b64url(&f.keys[0].public_key()),
+        },
+        "records": [record.wire],
+        "head": { "ordinal": record.ordinal, "hash": record.hash },
+        "complete": true,
+    });
+    let page = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {
+        "content": [{"type": "text", "text": payload.to_string()}],
+        "structuredContent": payload,
+        "isError": false,
+    }})
+    .to_string()
+    .into_bytes();
+    // Stands for the envelope: not a page, and above the page limit.
+    let sealed = vec![b'J'; MAX_RESULT_BODY_BYTES + 100];
+    let authorized = |body: &[u8], plaintext: Option<&[u8]>| {
+        let request = ResponseKeyRequest {
+            status: 200,
+            tool: TOOL_SERVER_KEY,
+            request_signature: "request-signature",
+            body,
+            plaintext,
+        };
+        provider
+            .authorize_response(&request)
+            .map(|authorization| (authorization.release)())
+            .is_ok()
+    };
+    let padded = |size: usize| {
+        let mut plain = page.clone();
+        plain.resize(size, b' ');
+        plain
+    };
+    assert!(authorized(&sealed, Some(&padded(MAX_RESULT_BODY_BYTES))));
+    assert!(!authorized(
+        &sealed,
+        Some(&padded(MAX_RESULT_BODY_BYTES + 1))
+    ));
+    assert!(authorized(&page, None));
+    assert!(!authorized(&sealed, None));
 }

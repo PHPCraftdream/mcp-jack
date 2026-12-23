@@ -14,6 +14,8 @@
  * acyclic.
  */
 import { keyId } from "../../core/encoding.js";
+import { FRAME_OPENER } from "../../enc1/hooks.js";
+import type { FrameOpener } from "../../enc1/hooks.js";
 import { STREAM_DEFAULT_IDLE_MS, StreamVerifyError } from "../../stream/codes.js";
 import { StreamVerifier } from "../../stream/verify.js";
 import type { StreamServerKey, StreamVerifyOptions, StreamVerifyResult } from "../../stream/verify.js";
@@ -89,6 +91,7 @@ export function startVerifiedStream(input: VerifiedStreamInput): StreamPump {
     return pump;
   } catch (err) {
     // 4.1: no frame is read when the open header failed, and the connection closes.
+    input.options[FRAME_OPENER]?.close();
     input.abort.abort();
     const body = input.body;
     if (body !== null) {
@@ -107,6 +110,7 @@ export class StreamPump {
   private readonly verifier: StreamVerifier;
   private readonly body: ReadableStream<Uint8Array> | null;
   private readonly abort: AbortController;
+  readonly #opener: FrameOpener | undefined;
   private readonly idleMs: number;
   private readonly startedAt: number;
   private readonly settled = deferred<StreamVerifyResult>();
@@ -142,6 +146,7 @@ export class StreamPump {
     this.idleMs = input.options.streamIdleMs ?? STREAM_DEFAULT_IDLE_MS;
     this.body = input.body;
     this.abort = input.abort;
+    this.#opener = input.options[FRAME_OPENER];
     this.sid = this.verifier.open(input.status, input.headers);
     this.startedAt = nowMs();
     this.done = this.settled.promise;
@@ -392,6 +397,7 @@ export class StreamPump {
     this.finished = true;
     this.abort.signal.removeEventListener("abort", this.onAbort);
     const result = this.verifier.end(arrivedAtMs);
+    this.#opener?.close(); // no frame is verified after the terminal
     this.failure =
       failure ?? (result.terminal.state === "error" ? new StreamVerifyError(result.terminal.code, result.terminal.framesVerified) : undefined);
     // end() may sink the frames the reader still held, so trim once here too.

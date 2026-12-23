@@ -54,16 +54,17 @@ use tower_service::Service;
 
 use crate::auth_header::{format_response_auth, ResponseAuth};
 use crate::encoding::{encode_b64url, key_id};
+use crate::encryption::{Encryption, SessionLimits};
 use crate::modern::{IMPLEMENTATION_NAME, IMPLEMENTATION_VERSION};
-use crate::server::modern::{
-    classify_request, decide_era, request_era, Era, ModernOutcome, ModernRequest, Profile,
-};
+use crate::server::modern::{decide_era, Era, Profile};
 use crate::server::response_keys::{ReleaseGuard, ResponseKeyRequest, ResponseKeys};
-use crate::server::verify::{Authentication, Verifier, VerifyResult};
+use crate::server::sessions::SessionTable;
+use crate::server::verify::{Verifier, VerifyResult};
 use crate::user_key::ServerSigningKey;
 
 mod forward;
 mod modern;
+mod pipeline;
 mod stream;
 mod stream_layer;
 mod wire;
@@ -106,6 +107,8 @@ pub struct HandlerBuilder {
     max_body_bytes: usize,
     max_response_bytes: usize,
     profile: Profile,
+    encryption: Encryption,
+    session_limits: SessionLimits,
 }
 impl HandlerBuilder {
     pub fn new(verifier: Arc<Verifier>, server_key: ServerSigningKey) -> Self {
@@ -115,6 +118,8 @@ impl HandlerBuilder {
             max_body_bytes: 0,
             max_response_bytes: 0,
             profile: Profile::default(),
+            encryption: Encryption::Off,
+            session_limits: SessionLimits::default(),
         }
     }
     pub fn max_body_bytes(mut self, v: usize) -> Self {
@@ -123,6 +128,15 @@ impl HandlerBuilder {
     }
     pub fn max_response_bytes(mut self, v: usize) -> Self {
         self.max_response_bytes = v;
+        self
+    }
+    /// The `enc1` setting; [`Encryption::Off`] by default.
+    pub fn encryption(mut self, v: Encryption) -> Self {
+        self.encryption = v;
+        self
+    }
+    pub fn session_limits(mut self, v: SessionLimits) -> Self {
+        self.session_limits = v;
         self
     }
     pub fn with_profile(mut self, v: Profile) -> Self {
@@ -140,6 +154,7 @@ impl HandlerBuilder {
             self.max_response_bytes,
             self.profile,
         )
+        .encrypted(self.encryption, self.session_limits)
     }
 }
 
@@ -151,6 +166,8 @@ pub struct RotatingHandlerBuilder {
     max_body_bytes: usize,
     max_response_bytes: usize,
     profile: Profile,
+    encryption: Encryption,
+    session_limits: SessionLimits,
 }
 impl RotatingHandlerBuilder {
     pub fn new(verifier: Arc<Verifier>, response_keys: Arc<dyn ResponseKeys>) -> Self {
@@ -160,6 +177,8 @@ impl RotatingHandlerBuilder {
             max_body_bytes: 0,
             max_response_bytes: 0,
             profile: Profile::default(),
+            encryption: Encryption::Off,
+            session_limits: SessionLimits::default(),
         }
     }
     pub fn max_body_bytes(mut self, v: usize) -> Self {
@@ -168,6 +187,15 @@ impl RotatingHandlerBuilder {
     }
     pub fn max_response_bytes(mut self, v: usize) -> Self {
         self.max_response_bytes = v;
+        self
+    }
+    /// The `enc1` setting; [`Encryption::Off`] by default.
+    pub fn encryption(mut self, v: Encryption) -> Self {
+        self.encryption = v;
+        self
+    }
+    pub fn session_limits(mut self, v: SessionLimits) -> Self {
+        self.session_limits = v;
         self
     }
     pub fn with_profile(mut self, v: Profile) -> Self {
@@ -184,6 +212,7 @@ impl RotatingHandlerBuilder {
             self.max_response_bytes,
             self.profile,
         )
+        .encrypted(self.encryption, self.session_limits)
     }
 }
 
@@ -219,6 +248,9 @@ pub struct JackLayer {
     /// Deployment setting of the modern profile (spec 04 section 1); the
     /// default [`Profile::Legacy`] runs no rule of section 5.
     profile: Profile,
+    encryption: Encryption,
+    /// Shared by every service of this layer.
+    sessions: Arc<SessionTable>,
 }
 
 impl JackLayer {
@@ -243,7 +275,15 @@ impl JackLayer {
                 max_response_bytes
             },
             profile,
+            encryption: Encryption::Off,
+            sessions: Arc::new(SessionTable::new(SessionLimits::default())),
         }
+    }
+
+    fn encrypted(mut self, encryption: Encryption, limits: SessionLimits) -> Self {
+        self.encryption = encryption;
+        self.sessions = Arc::new(SessionTable::new(limits));
+        self
     }
 }
 
@@ -257,6 +297,8 @@ impl<S> Layer<S> for JackLayer {
             limit: self.limit,
             response_limit: self.response_limit,
             profile: self.profile,
+            encryption: self.encryption,
+            sessions: Arc::clone(&self.sessions),
             inner,
         }
     }
@@ -272,6 +314,8 @@ pub struct JackService<S> {
     response_limit: usize,
     /// Modern-profile deployment setting of the layer that built this service.
     profile: Profile,
+    encryption: Encryption,
+    sessions: Arc<SessionTable>,
     inner: S,
 }
 
@@ -323,6 +367,8 @@ where
             limit: self.limit,
             response_limit: self.response_limit,
             profile: self.profile,
+            encryption: self.encryption,
+            sessions: Arc::clone(&self.sessions),
             inner: ready_inner,
         };
         Box::pin(async move { this.serve(req).await })
@@ -454,119 +500,7 @@ where
             auth_values,
             body: buffered.to_vec(),
         };
-        // The legacy profile keeps the one-shot path, byte-identical to 0.1.x.
-        // The era-aware profiles split it: authentication and body
-        // classification first, then the era decision and the rules `S1`-`S12`,
-        // and only THEN the native dispatch or the forward — so a modern native
-        // call with wrong mirrors can never commit state before its refusal.
-        let response = if self.profile == Profile::Legacy {
-            let mut res = self.verifier.verify(&vreq);
-            let response = if !res.accepted {
-                self.reject(&res, head)
-            } else if res.native {
-                self.native(&res, Era::Legacy, head)
-            } else {
-                self.forward(parts, buffered, &res, false, head).await?
-            };
-            // The durable admission is finished only after the response is
-            // produced, on every path (Go middleware: `defer res.Done()`).
-            res.finish_admission();
-            response
-        } else {
-            match self.verifier.authenticate(&vreq) {
-                Authentication::Refused(mut res) => {
-                    // The verifier emits the 0.1.x generic body message on
-                    // every profile, so the legacy bytes (and their
-                    // signatures) stay untouched. On the era-aware profiles a
-                    // body-classification refusal is replaced by the fixed
-                    // message of spec 04 `S6` when the engine, asked with the
-                    // same profile/method/target/headers/body, reports
-                    // `ClassificationRefusal` AND the era it decides for the
-                    // same request is modern. The classification runs BEFORE
-                    // `S3`, so a legacy-era request under `Both` keeps the
-                    // 0.1.x bytes even though its body triggers the same
-                    // classification.
-                    let response = if res.http_status == 400
-                        && res.code == crate::error::codes::INVALID_REQUEST
-                    {
-                        let headers = header_fields(&parts.headers);
-                        let request = ModernRequest {
-                            method: &method,
-                            target: &target,
-                            headers: &headers,
-                            body: &buffered,
-                        };
-                        match classify_request(self.profile, &request) {
-                            ModernOutcome::ClassificationRefusal { message }
-                                if request_era(self.profile, &request) == Era::Modern =>
-                            {
-                                self.invalid_request(&res, message, head)
-                            }
-                            // Header/era refusals are not body classification,
-                            // and the verifier's refusal stands as it is; the
-                            // same holds for a legacy-era classification.
-                            _ => self.reject(&res, head),
-                        }
-                    } else {
-                        self.reject(&res, head)
-                    };
-                    res.finish_admission();
-                    response
-                }
-                Authentication::Pending(pending) => {
-                    let headers = header_fields(&parts.headers);
-                    let classified = classify_request(
-                        self.profile,
-                        &ModernRequest {
-                            method: &method,
-                            target: &target,
-                            headers: &headers,
-                            body: &buffered,
-                        },
-                    );
-                    match classified {
-                        // Unreachable after authentication classified the body;
-                        // kept for parity with the engine. The pending request
-                        // is answered here, so it must not be dispatched, and
-                        // it carries no native effect.
-                        ModernOutcome::ClassificationRefusal { message } => {
-                            let mut res = pending.into_refusal_base();
-                            let response = self.invalid_request(&res, message, head);
-                            res.finish_admission();
-                            response
-                        }
-                        ModernOutcome::Refuse(refusal) => {
-                            let mut res = pending.into_refusal_base();
-                            let response = self.refuse_modern(&res, &refusal, head);
-                            res.finish_admission();
-                            response
-                        }
-                        ModernOutcome::Forward { era, headers: _ } => {
-                            // Only the modern era filters the inner header
-                            // list: `S8` removes the session headers, and the
-                            // forward path re-derives exactly that removal
-                            // from the ORIGINAL entries so value bytes and
-                            // repetition survive. The engine's header list
-                            // above is validation input only. A legacy-era
-                            // request under `Both` keeps the map as received,
-                            // byte-identical to 0.1.x.
-                            let modern = era == Era::Modern;
-                            let mut res = self.verifier.dispatch(pending);
-                            let response = if !res.accepted {
-                                self.reject(&res, head)
-                            } else if res.native {
-                                self.native(&res, era, head)
-                            } else {
-                                self.forward(parts, buffered, &res, modern, head).await?
-                            };
-                            res.finish_admission();
-                            response
-                        }
-                    }
-                }
-            }
-        };
-        Ok(response)
+        self.process(parts, buffered, vreq, head).await
     }
 
     /// Reads the whole body into memory enforcing `limit` on the fly
@@ -622,7 +556,7 @@ where
         if res.http_status == 401 {
             headers.insert("WWW-Authenticate", HeaderValue::from_static("Jack-Auth"));
         }
-        if res.nonce_recorded {
+        if res.nonce_recorded || res.seal.is_some() {
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             return self.signed_with_headers(head, res.http_status, res, headers, body);
         }
@@ -731,6 +665,40 @@ where
         // the signature covers the empty body (what every client hashes for a
         // HEAD). No other response byte changes.
         let body = if head { Bytes::new() } else { body };
+        // Encrypted before signing, so the signature and the rotation gates
+        // cover the bytes that are sent. The gates also get what was sealed.
+        let mut plaintext = None;
+        let (status, headers, body) = match &res.seal {
+            None => (status, headers, body),
+            Some(context) => match Self::seal_answer(context, status, &headers, &body) {
+                Some((headers, sealed)) => {
+                    // A status without a body carries no envelope.
+                    plaintext = (!sealed.is_empty()).then_some(body);
+                    (status, headers, sealed)
+                }
+                None => {
+                    // Headers the envelope cannot carry: the answer is replaced,
+                    // never sent in the clear.
+                    let mut json = http::HeaderMap::new();
+                    json.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                    let text = error_body("internal_error", "internal error");
+                    match Self::seal_answer(context, 500, &json, text.as_bytes()) {
+                        Some((headers, sealed)) => {
+                            plaintext = Some(Bytes::from(text));
+                            (500, headers, sealed)
+                        }
+                        None => {
+                            return unsigned_rejection(
+                                head,
+                                500,
+                                "internal_error",
+                                "internal error",
+                            )
+                        }
+                    }
+                }
+            },
+        };
         match &self.signing {
             SigningProfile::Static { key, kid } => {
                 let now = self.verifier.now();
@@ -759,7 +727,7 @@ where
                     .expect("static status and header values cannot fail")
             }
             SigningProfile::Rotating { keys } => {
-                self.write_authorized(head, keys, status, res, headers, body)
+                self.write_authorized(head, keys, status, res, headers, body, plaintext)
             }
         }
     }
@@ -768,6 +736,8 @@ where
     /// the signature is computed, a fresh completion sample re-confirms
     /// eligibility at the final gate, and any failure discards the signature
     /// and answers with the UNSIGNED 503 refusal — no other key is ever used.
+    // allow(too_many_arguments): the parts of one answer, used nowhere else.
+    #[allow(clippy::too_many_arguments)]
     fn write_authorized(
         &self,
         head: bool,
@@ -776,6 +746,7 @@ where
         res: &VerifyResult,
         headers: http::HeaderMap,
         body: Bytes,
+        plaintext: Option<Bytes>,
     ) -> http::Response<Full<Bytes>> {
         // Go refuse(): writeError(w, 503, ...) — UNSIGNED, Content-Type only,
         // no WWW-Authenticate, no Jack-Auth; the inner `headers` are discarded.
@@ -795,6 +766,7 @@ where
             tool: &res.tool,
             request_signature: &res.request_sig,
             body: &body,
+            plaintext: plaintext.as_deref(),
         };
         let Ok(auth) = keys.authorize_response(&input) else {
             return refuse();

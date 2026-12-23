@@ -90,16 +90,21 @@ func decodeNativeResponse(input server.ResponseKeyRequest) (*rotation.DecodedRes
 	if input.Tool != server.ToolServerKey || input.Status != 200 {
 		return nil, nil
 	}
-	if len(input.Body) > rotation.MaxResultBodyBytes {
+	// An encrypted answer is signed as an envelope; the page is what was sealed.
+	body := input.Body
+	if input.Plaintext != nil {
+		body = input.Plaintext
+	}
+	if len(body) > rotation.MaxResultBodyBytes {
 		return nil, ErrUnavailable
 	}
 	var envelope struct {
 		ID json.RawMessage `json:"id"`
 	}
-	if json.Unmarshal(input.Body, &envelope) != nil {
+	if json.Unmarshal(body, &envelope) != nil {
 		return nil, ErrUnavailable
 	}
-	decoded, err := rotation.DecodeResult(input.Body, envelope.ID)
+	decoded, err := rotation.DecodeResult(body, envelope.ID)
 	if err != nil {
 		return nil, ErrUnavailable
 	}

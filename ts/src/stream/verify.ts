@@ -17,7 +17,10 @@ import {
   StreamVerifyError,
   isStreamResponse,
 } from "./codes.js";
-import type { StreamClientCode } from "./codes.js";
+import type { StreamClientCode, StreamErrorCode } from "./codes.js";
+import { encodedFrameBytes } from "../enc1/codec.js";
+import { FRAME_OPENER } from "../enc1/hooks.js";
+import type { FrameOpener } from "../enc1/hooks.js";
 import {
   StreamEventOverflow,
   StreamEventReader,
@@ -53,12 +56,14 @@ export interface StreamVerifyOptions {
   readonly consumer?: "mcp" | "stdio"; // default "mcp" (6.1 / 6.2)
   /** Receives each verified data value instead of retaining it, so a long stream keeps no history. */
   readonly onMessage?: (data: string) => void;
+  /** @internal enc1: decrypts verified message values; `frameMaxBytes` then limits the decrypted value. */
+  readonly [FRAME_OPENER]?: FrameOpener;
 }
 
 /** How verification ended: `ok` only after an end frame (or a measured live silence), else the 4.6 code. */
 export type StreamTerminal =
   | { readonly state: "ok" }
-  | { readonly state: "error"; readonly code: StreamClientCode; readonly framesVerified: number };
+  | { readonly state: "error"; readonly code: StreamErrorCode; readonly framesVerified: number };
 
 /** The messages delivered to the MCP layer plus the terminal state of the stream. */
 export interface StreamVerifyResult {
@@ -113,12 +118,17 @@ export class StreamVerifier {
   private pendingCrAtMs: number | undefined;
   private pendingOverflow = false;
   private sawEnd = false;
+  readonly #opener: FrameOpener | undefined;
+  /** 2.17 bounds the wire value; an encrypted one is longer than what it carries. */
+  private readonly wireMaxBytes: number;
 
   constructor(options: StreamVerifyOptions) {
     this.options = resolveOptions(options);
+    this.#opener = options[FRAME_OPENER];
+    this.wireMaxBytes = this.#opener === undefined ? this.options.frameMaxBytes : encodedFrameBytes(this.options.frameMaxBytes);
     // 2.17: the reader caps an event while its last line is still incomplete,
     // so a peer that never terminates one cannot buffer past the cap.
-    this.reader = new StreamEventReader({ maxEventBytes: streamEventMaxBytes(this.options.frameMaxBytes) });
+    this.reader = new StreamEventReader({ maxEventBytes: streamEventMaxBytes(this.wireMaxBytes) });
   }
 
   /** Verifies the open header of the response (4.1/4.2) and returns the sid. */
@@ -181,6 +191,7 @@ export class StreamVerifier {
       this.fail("stream_bad_signature"); // 4.2 step 7
     }
     this.streamSid = open.sid;
+    this.#opener?.start(open.sid);
     this.streamKey = key;
     this.prevSig = open.sig;
     return open.sid;
@@ -282,7 +293,7 @@ export class StreamVerifier {
       }
       const frame = parsed.value;
       // 2.17: the cap bounds the data value as UTF-8, not the bytes of the event.
-      if (ENCODER.encode(frame.data).length > this.options.frameMaxBytes) {
+      if (ENCODER.encode(frame.data).length > this.wireMaxBytes) {
         this.fail("stream_frame_too_large");
       }
       if (frame.seq !== this.expectedSeq) {
@@ -313,10 +324,22 @@ export class StreamVerifier {
       this.expectedSeq += 1;
       this.previousTs = frame.ts;
       this.prevSig = frame.sig;
+      // enc1 section 4.4: the signature is checked first, the value decrypted second.
+      let data = frame.data;
+      if (frame.kind === "message" && this.#opener !== undefined) {
+        const opened = this.#opener.open(frame.seq, frame.data);
+        if (opened === undefined) {
+          this.fail("encryption_bad_response");
+        }
+        data = opened;
+        if (ENCODER.encode(data).length > this.options.frameMaxBytes) {
+          this.fail("stream_frame_too_large");
+        }
+      }
       // 4.3 step 6: a 2.18 signal counts as verified, is never delivered, and no
       // later frame is verified, so the stream is not `stream_truncated`.
       if (frame.kind === "message") {
-        const signal = streamSignalCode(frame.data);
+        const signal = streamSignalCode(data);
         if (signal !== null) {
           this.fail(signal);
         }
@@ -326,7 +349,7 @@ export class StreamVerifier {
         continue;
       }
       // 6.2: a stdio consumer writes one line per data value, so a raw CR or LF aborts.
-      if (this.options.consumer === "stdio" && (frame.data.includes("\n") || frame.data.includes("\r"))) {
+      if (this.options.consumer === "stdio" && (data.includes("\n") || data.includes("\r"))) {
         this.fail("stream_bad_frame");
       }
       // 4.7: only a verified message frame reaches the MCP layer. A sink takes
@@ -334,11 +357,11 @@ export class StreamVerifier {
       this.deliveredCount += 1;
       const sink = this.options.onMessage;
       if (sink === undefined) {
-        this.delivered.push(frame.data);
+        this.delivered.push(data);
       } else {
-        sink(frame.data);
+        sink(data);
       }
-      delivered.push(frame.data);
+      delivered.push(data);
     }
     return delivered;
   }
@@ -411,7 +434,7 @@ export class StreamVerifier {
   }
 
   /** Latches the 4.6 error terminal and throws it; the caller stops reading. */
-  private fail(code: StreamClientCode): never {
+  private fail(code: StreamErrorCode): never {
     this.latched = { state: "error", code, framesVerified: this.verifiedCount };
     throw new StreamVerifyError(code, this.verifiedCount);
   }

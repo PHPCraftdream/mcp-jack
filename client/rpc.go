@@ -156,7 +156,24 @@ type Config struct {
 	// EraAuto probes modern first and settles per C9. No other value is
 	// accepted.
 	Era Era
+	// Encryption is the client mode of encrypted sessions
+	// (spec/candidate/session-encryption.md section 5). The zero value inherits
+	// from a prewrapped *Transport chain, else it is off.
+	Encryption Encryption
 }
+
+// Encryption is the mode of Config.Encryption and Transport.Encryption.
+type Encryption = jack.Encryption
+
+const (
+	// EncryptionOff is the default: no session is opened.
+	EncryptionOff = jack.EncryptionOff
+	// EncryptionOptional encrypts when the server supports it, and never falls
+	// back once a session was opened.
+	EncryptionOptional = jack.EncryptionOptional
+	// EncryptionRequired never sends a plain request (section 5.4).
+	EncryptionRequired = jack.EncryptionRequired
+)
 
 // Client performs signed, response-verified MCP tool calls over JSON-RPC.
 type Client struct {
@@ -213,6 +230,9 @@ func NewClient(cfg Config) (*Client, error) {
 	case EraLegacy, EraModern, EraAuto:
 	default:
 		return nil, fmt.Errorf("jack client: era must be legacy, modern or auto")
+	}
+	if !cfg.Encryption.Valid() {
+		return nil, fmt.Errorf("jack client: encryption must be off, optional or required")
 	}
 	if err := urlpolicy.CheckDestination(cfg.BaseURL); err != nil {
 		return nil, err
@@ -277,16 +297,17 @@ const maxTransportChain = 16
 
 // tuning is the effective Now/Nonce/Window; zero values mean the defaults.
 type tuning struct {
-	now    func() time.Time
-	nonce  NonceSource
-	window time.Duration
+	now        func() time.Time
+	nonce      NonceSource
+	window     time.Duration
+	encryption Encryption
 }
 
 // newSecuredHTTPClient builds the client NewClient uses: a shallow copy of
 // cfg.HTTP (or a fresh client) whose Transport is exactly one new SDK
 // *Transport, plus the effective tuning shared with the Client.
 func newSecuredHTTPClient(cfg Config) (*http.Client, tuning, error) {
-	tn := tuning{now: cfg.Now, nonce: cfg.Nonce, window: cfg.Window}
+	tn := tuning{now: cfg.Now, nonce: cfg.Nonce, window: cfg.Window, encryption: cfg.Encryption}
 	var cp http.Client
 	var rt http.RoundTripper
 	if cfg.HTTP != nil {
@@ -320,12 +341,19 @@ func newSecuredHTTPClient(cfg Config) (*http.Client, tuning, error) {
 		if tn.window <= 0 {
 			tn.window = t.Window
 		}
+		if tn.encryption == "" {
+			tn.encryption = t.Encryption
+		}
 		rt = t.Base
 	}
 	tr := NewTransport(base, cfg.Aud, cfg.Signer, cfg.ServerKey)
 	tr.Now = tn.now
 	tr.Nonce = tn.nonce
 	tr.Window = tn.window
+	tr.Encryption = tn.encryption
+	if !tr.Encryption.Valid() {
+		return nil, tuning{}, fmt.Errorf("jack client: encryption must be off, optional or required")
+	}
 	cp.Transport = tr
 	cp.CheckRedirect = noFollowRedirects
 	return &cp, tn, nil

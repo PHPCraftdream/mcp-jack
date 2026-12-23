@@ -13,6 +13,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
 )
 
@@ -31,6 +32,10 @@ type Response struct {
 	Headers          []string
 	RequestSignature string
 	Body             []byte
+	// sealed marks an envelope answer: Body is what was signed, plain is what
+	// it decrypts to.
+	sealed bool
+	plain  []byte
 }
 
 func localError(code string) error {
@@ -126,7 +131,11 @@ func (controller *Controller) outer(response Response) (Response, rotation.Trust
 	if _, known := knownKeys(snapshot)[auth.Kid]; !known {
 		return Response{}, snapshot, client.RotationCarrier{}, localError(jack.CodeUnknownServerKey)
 	}
-	if len(response.Body) > 1<<20 {
+	limit := 1 << 20
+	if response.sealed {
+		limit += enc1.MaxOverhead
+	}
+	if len(response.Body) > limit {
 		return Response{}, snapshot, client.RotationCarrier{}, localError("rotation_result_invalid")
 	}
 	response.Body = append([]byte(nil), response.Body...)
@@ -144,6 +153,10 @@ func (controller *Controller) outer(response Response) (Response, rotation.Trust
 	}
 	if err := controller.timeValid(snapshot, carrier, clock.HighWater); err != nil {
 		return Response{}, snapshot, client.RotationCarrier{}, err
+	}
+	// Only a verified envelope gives way to its plaintext.
+	if response.sealed {
+		response.Body = append([]byte(nil), response.plain...)
 	}
 	return response, snapshot, carrier, nil
 }

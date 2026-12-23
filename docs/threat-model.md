@@ -4,7 +4,7 @@
 
 ## Purpose and security objectives
 
-mcp-jack authenticates each HTTP request and response, checks freshness and replay, offers protocol-native user administration, and hands verified caller identity to the wrapped MCP handler. Signatures do not provide confidentiality. TLS is required for non-loopback connections and supplies transport confidentiality/certificate validation. Ordinary authenticated MCP is passed through; authorization for it is application-owned. The protocol `admin` flag gates only reserved native administrative tools ([01](../spec/01-authentication.md), [02](../spec/02-authorization.md)).
+mcp-jack authenticates each HTTP request and response, checks freshness and replay, offers protocol-native user administration, and hands verified caller identity to the wrapped MCP handler. Signatures do not provide confidentiality. Encrypted sessions are optional (section "Encrypted sessions"). TLS is required for non-loopback connections and supplies transport confidentiality/certificate validation. Ordinary authenticated MCP is passed through; authorization for it is application-owned. The protocol `admin` flag gates only reserved native administrative tools ([01](../spec/01-authentication.md), [02](../spec/02-authorization.md)).
 
 A client independently configures its endpoint, audience and server public-key pin. First-server trust is out of band; a credential's embedded server key is data, not a trust root. Profiles default to one static server pin; a rotation-enabled client pins the out-of-band anchor (ordinal zero) and accepts only chain-verified successors. User-key rotation (`jack.key.rotate`) changes a user key and is distinct from server response-key rotation.
 
@@ -116,6 +116,21 @@ The additional Jack `w1` signature binds configured audience, subscription id, w
 
 SSRF controls require HTTPS, validate URL and literal-host syntax, resolve at delivery time, classify every answer, reject any prohibited address, connect to the validated address with original host/SNI and certificate validation, never follow redirects, and reject a changed connected address as DNS rebinding. IPv4/IPv6 tables reject non-globally-reachable special-purpose ranges; mapped IPv4 and well-known NAT64 addresses inherit embedded-address classification; 6to4, Teredo, local-use NAT64, multicast, private, loopback, link-local, shared, documentation, benchmarking, reserved/unspecified and other non-global classes are rejected according to the tables in spec 06 §§6.3-6.10. `allowedRanges` may explicitly override classified address blocks (up to 64 CIDRs); this is a deliberate operator risk, not a substitute for URL/HTTPS checks (spec 06 §6.11).
 
+### Encrypted sessions
+
+`enc1` ([profile](../spec/candidate/session-encryption.md)) is off by default. It hides MCP bodies, stream messages and `Mcp-*` headers from components between client and server, a TLS-terminating proxy or a body log included.
+
+| Threat | Protection | Remaining exposure |
+|---|---|---|
+| Reading traffic at a proxy | ChaCha20-Poly1305 under keys known to both ends only. | `kid`, times, method, target, status, sizes, timing and other HTTP headers. Enrollment shows the name and public key. |
+| Key substitution in the opening | The request signature covers the client's X25519 key, the response signature the server's; both are in the key derivation. | A stolen signing key lets its holder open new sessions as its owner. |
+| Later theft of a signing key | Session keys come from fresh X25519 keys that are never stored. | Memory of a live process holds session keys for up to one hour, in Rust until the first request after that; erasure is best effort in all three SDKs. No protection against a future quantum computer. |
+| Switching encryption off | `optional` goes on in the clear only after a verified, signed refusal of its own opening; `required` never does. | An attacker can block the connection. An `optional` side accepts a peer that does not encrypt; only `required` on both sides forces encryption. |
+| Replay, reordering, moving a message | Every envelope is signed and its nonce consumed as before; additional data binds method, target, session, status and request signature; each message has its own key. | None beyond those of the signed protocol. |
+| Exhausting the server | Opening needs a registered key; sessions are limited per user and in total, and live in memory only; key rotation does not raise the limit. | With many registered users the total limit can refuse new sessions with `429`. |
+
+The parts are standard, the combination is our own. It has had no independent cryptographic review.
+
 ### S1-S12 security roles (spec 04 §§3,5)
 
 | Rule | Security purpose | Remaining exposure |
@@ -146,7 +161,7 @@ Other limits: compromised signing keys can forge authenticated content; TLS and 
 
 The v0.1.x wire profile is frozen: the repository owner accepted the freeze on 2026-11-16 at commit `c8ea1a0b37e68ab6dcdfb19fd0e427668cf1f343`; SDK/API/version decisions remain governed by [versioning](versioning.md). Nothing is published and no release has been made; there has been no human or third-party audit (only AI source reviews, see [independent review](independent-review.md)).
 
-Current residual limitations include: message signatures cover defined fields only and provide no confidentiality; ordinary MCP authorization belongs to the application; stolen user/admin keys inherit their registry authority; without the durable profile, nonce state is in-memory and lost on restart — with the profile, stores are durable but recovery after an abnormal stop is manual and serving stays refused until operator action; one owner of nonce/ring state per deployment, no cluster/HA; upstream event streams are refused with signed 501 unless a request uses `Jack-Accept: s1` in gateway profile `modern` or `both`; the gateway, bridge and events receiver fail closed on Windows (the management commands run there, with directory protection left to the operator); optional audit delivery is best effort; Rust/TypeScript rely on deterministic property/mutation tests plus a shared corpus rather than coverage-guided fuzzing.
+Current residual limitations include: message signatures cover defined fields only and provide no confidentiality (encrypted sessions are optional and not independently reviewed); ordinary MCP authorization belongs to the application; stolen user/admin keys inherit their registry authority; without the durable profile, nonce state is in-memory and lost on restart — with the profile, stores are durable but recovery after an abnormal stop is manual and serving stays refused until operator action; one owner of nonce/ring state per deployment, no cluster/HA; upstream event streams are refused with signed 501 unless a request uses `Jack-Accept: s1` in gateway profile `modern` or `both`; the gateway, bridge and events receiver fail closed on Windows (the management commands run there, with directory protection left to the operator); optional audit delivery is best effort; Rust/TypeScript rely on deterministic property/mutation tests plus a shared corpus rather than coverage-guided fuzzing.
 
 Further limitations found by the internal pre-review (see [security review package](security-review-package.md) for all findings and their disposition):
 

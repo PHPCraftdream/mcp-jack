@@ -4,6 +4,7 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REPO_ROOT, loadTargets, resolveArgv, runScenario, SDK_OF } from './lib.mjs';
+import { encryptionScenarios } from './scenarios/encryption.mjs';
 import { groupScenarios } from './scenarios/groups.mjs';
 import { localScenarios } from './scenarios/local.mjs';
 import { remoteScenarios } from './scenarios/remote.mjs';
@@ -12,7 +13,7 @@ import { selfTest } from './selftest/index.mjs';
 
 const USAGE = 'usage: node interop/commands/identity.mjs [--subjects <s,s,...>] [--scenario <prefix>] [--list] [--self-test]';
 
-export const allScenarios = () => [...localScenarios(), ...groupScenarios(), ...remoteScenarios(), ...storeScenarios()];
+export const allScenarios = () => [...localScenarios(), ...groupScenarios(), ...remoteScenarios(), ...encryptionScenarios(), ...storeScenarios()];
 
 export function loadSubjects(names) {
   const targets = loadTargets();

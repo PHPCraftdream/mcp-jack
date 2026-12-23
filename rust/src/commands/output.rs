@@ -40,7 +40,7 @@ impl fmt::Display for Fail {
 const NOTES: [(&str, &[&str]); 8] = [
     ("Every FILE is an absolute path. TIME is in Unix seconds.", &[]),
     (
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         REMOTE,
     ),
     (

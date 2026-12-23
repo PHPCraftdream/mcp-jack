@@ -9,6 +9,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
 	auditimpl "github.com/PHPCraftdream/mcp-jack/server/internal/audit"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/invite"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/jsonvalue"
@@ -168,6 +169,9 @@ func RawNow(v *Verifier) int64 { return v.cfg.Now() }
 // whole seconds (spec 01 section 4), after defaults are applied.
 func Window(v *Verifier) int64 { return v.cfg.Window }
 
+// Aud returns the verifier's audience string.
+func Aud(v *Verifier) string { return v.cfg.Aud }
+
 // HasServerKeys reports whether the verifier serves the candidate
 // jack.server.key tool through its separate ServerKeys profile.
 func HasServerKeys(v *Verifier) bool { return v.cfg.ServerKeys != nil }
@@ -228,6 +232,8 @@ type Request struct {
 	// Body is the exact request body.
 	Body  []byte
 	phase phase
+	// sessionOpen lets the transport answer jack.session.open itself.
+	sessionOpen bool
 }
 
 // phase selects how far Verify goes; the public Verify always runs all of it.
@@ -299,6 +305,47 @@ type Result struct {
 	Audit     *AuditEvent
 	admission *admissionLease
 	pending   *pendingDispatch
+	// authenticated is set by Authenticate for Resume.
+	authenticated *pendingDispatch
+}
+
+// EffectiveNow is the monotone request time of v.
+func EffectiveNow(v *Verifier) int64 { return v.effectiveNow(v.cfg.Now()) }
+
+// Resume classifies body for a request that Authenticate accepted, without a
+// second nonce or signature check: it is the plaintext of an authenticated
+// envelope, or the authenticated body itself. The result is as from Classify.
+// sessionOpen admits jack.session.open, which the caller then answers itself.
+func Resume(v *Verifier, res Result, method string, body []byte, sessionOpen bool) Result {
+	a := res.authenticated
+	if a == nil || a.issuer != v || !res.Accepted {
+		res.Accepted, res.authenticated = false, nil
+		res.HTTPStatus, res.Code, res.Message = 500, "internal_error", "internal error"
+		return res
+	}
+	res.Accepted, res.authenticated = false, nil
+	req := Request{Method: method, Body: body, phase: phaseClassify, sessionOpen: sessionOpen}
+	return v.authorize(req, a.auth, a.now, a.caller, res)
+}
+
+// SessionCall returns the arguments of a pending jack.session.open.
+func SessionCall(res Result) (json.RawMessage, bool) {
+	p := res.pending
+	if p == nil || !p.msg.HasTool || p.msg.Tool != enc1.ToolOpen {
+		return nil, false
+	}
+	return p.msg.Arguments, true
+}
+
+// CompleteSession ends a pending jack.session.open with its outcome.
+func CompleteSession(res Result, structured any, refused *jack.Error) Result {
+	res.pending = nil
+	if refused != nil {
+		res.HTTPStatus, res.Code, res.Message = refused.HTTPStatus, refused.Code, refused.Message
+		return res
+	}
+	res.Accepted, res.Structured = true, structured
+	return res
 }
 
 // pendingDispatch carries the authenticated, classified request to dispatch.
@@ -471,6 +518,7 @@ func (v *Verifier) authorize(req Request, auth jack.RequestAuth, now int64, call
 	}
 	if req.phase == phaseAuthenticate {
 		res.Accepted = true
+		res.authenticated = &pendingDispatch{issuer: v, auth: auth, now: now, caller: caller}
 		return res
 	}
 	if req.Method == "GET" {
@@ -494,6 +542,10 @@ func (v *Verifier) authorize(req Request, auth jack.RequestAuth, now int64, call
 
 	if msg.HasTool && strings.HasPrefix(msg.Tool, "jack.") {
 		res.Native = true
+		if msg.Tool == enc1.ToolOpen && req.sessionOpen && caller != nil && req.Method == "POST" {
+			res.pending = &pendingDispatch{issuer: v, auth: auth, now: now, caller: caller, msg: msg}
+			return res
+		}
 		native := v.cfg.Native
 		if msg.Tool == ToolServerKey {
 			native = v.cfg.ServerKeys

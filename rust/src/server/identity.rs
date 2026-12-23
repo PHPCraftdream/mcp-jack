@@ -24,13 +24,29 @@ pub struct VerifiedIdentity {
     kid: String,
     name: String,
     admin: bool,
+    encrypted: bool,
 }
 
 impl VerifiedIdentity {
     /// Crate-only constructor: consumers cannot fabricate an identity (spec
     /// 02 section 3: no public constructor or setter exists).
     pub(crate) fn new(kid: String, name: String, admin: bool) -> Self {
-        Self { kid, name, admin }
+        Self {
+            kid,
+            name,
+            admin,
+            encrypted: false,
+        }
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn mark_encrypted(&mut self) {
+        self.encrypted = true;
+    }
+
+    /// Whether the request of this identity arrived in an `enc1` envelope.
+    pub fn encrypted(&self) -> bool {
+        self.encrypted
     }
 
     /// Kid of the verified caller.

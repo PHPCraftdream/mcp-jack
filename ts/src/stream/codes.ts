@@ -103,12 +103,15 @@ export function grantedHeartbeatMs(requested: number | undefined, windowSeconds:
   return Math.min(requested ?? cap, cap);
 }
 
+/** A code of section 4.6, or the enc1 refusal of a frame that verified but does not decrypt. */
+export type StreamErrorCode = StreamClientCode | "encryption_bad_response";
+
 /** A stream verification terminal error, carrying the code and how many frames had verified before it (spec 05 section 4.6). */
 export class StreamVerifyError extends Error {
-  readonly code: StreamClientCode;
+  readonly code: StreamErrorCode;
   readonly framesVerified: number;
 
-  constructor(code: StreamClientCode, framesVerified: number) {
+  constructor(code: StreamErrorCode, framesVerified: number) {
     super(`jack stream: ${code} after ${framesVerified} verified frames`);
     this.name = "StreamVerifyError";
     this.code = code;

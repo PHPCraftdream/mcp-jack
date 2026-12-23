@@ -37,7 +37,9 @@ use super::{add_client_info, build_mirrors, ClientEra, PrivateResultCache, Proje
 use crate::client::error::{parse_error_body, ClientError, HttpError, ReplyError, RpcError};
 use crate::client::rpc::{Client, ModernState};
 use crate::client::signer::Signer;
+use crate::client::tools::TOOL_ENROLL;
 use crate::client::transport::{HttpRequest, HttpResponse};
+use crate::encryption::Encryption;
 use crate::modern::{Era, IMPLEMENTATION_NAME, IMPLEMENTATION_VERSION, MODERN_MIN};
 
 /// The legacy protocol version this client implements (spec 04 section 2).
@@ -410,7 +412,8 @@ fn accept_initialize(resp: &HttpResponse, id: i64) -> Result<Negotiated, ClientE
         )));
     }
     let parsed: Value = serde_json::from_slice(&resp.body)
-        .map_err(|e| handshake_error(format!("the reply is not JSON: {e}")))?;
+        // No parser message or reply text: either may quote decrypted content.
+        .map_err(|_| handshake_error("the reply is not JSON".to_owned()))?;
     let Some(members) = parsed.as_object() else {
         return Err(handshake_error("the reply is not a JSON object".to_owned()));
     };
@@ -446,9 +449,9 @@ fn accept_initialize(resp: &HttpResponse, id: i64) -> Result<Negotiated, ClientE
         ));
     };
     if !IMPLEMENTED_VERSIONS.contains(&version) {
-        return Err(handshake_error(format!(
-            "result.protocolVersion {version} is not an implemented version"
-        )));
+        return Err(handshake_error(
+            "result.protocolVersion is not an implemented version".to_owned(),
+        ));
     }
     Ok(Negotiated {
         version: version.to_owned(),
@@ -464,10 +467,21 @@ pub(crate) fn build_modern_parts(
     params: &Value,
     version: &str,
 ) -> Result<(String, Vec<(String, String)>), ClientError> {
+    modern_parts(method, params, version, true)
+}
+
+fn modern_parts(
+    method: &str,
+    params: &Value,
+    version: &str,
+    client_info: bool,
+) -> Result<(String, Vec<(String, String)>), ClientError> {
     let mirrors = build_mirrors(version, method, params)
         .map_err(|e| ClientError::Client(format!("jack client: {e}")))?;
     let mut meta = mirrors.meta;
-    add_client_info(&mut meta, IMPLEMENTATION_NAME, IMPLEMENTATION_VERSION);
+    if client_info {
+        add_client_info(&mut meta, IMPLEMENTATION_NAME, IMPLEMENTATION_VERSION);
+    }
     let mut members = match params {
         Value::Object(members) => members.clone(),
         _ => Map::new(),
@@ -520,9 +534,12 @@ fn send_body(
         headers,
         body: body.into_bytes(),
     };
-    Ok(client
-        .transport
-        .round_trip_as(signer.unwrap_or(client.signer.as_ref()), pinned_ts, req)?)
+    Ok(client.encryption.round_trip_as(
+        &client.transport,
+        signer.unwrap_or(client.signer.as_ref()),
+        pinned_ts,
+        req,
+    )?)
 }
 
 /// Sends one modern request for any method: `_meta` plus the mirror headers
@@ -547,7 +564,12 @@ fn send_modern_with(
     params: &Value,
     extra_headers: &[(String, String)],
 ) -> Result<HttpResponse, ClientError> {
-    let (params_text, mut headers) = build_modern_parts(method, params, MODERN_MIN)?;
+    // With encryption on, an enrollment goes out in the clear only with exactly
+    // the required `_meta` members (enc1 section 5.3).
+    let enrollment = client.encryption.mode() != Encryption::Off
+        && method == "tools/call"
+        && params.get("name").and_then(Value::as_str) == Some(TOOL_ENROLL);
+    let (params_text, mut headers) = modern_parts(method, params, MODERN_MIN, !enrollment)?;
     headers.extend(extra_headers.iter().cloned());
     let id = next_id(client);
     send_rpc(
@@ -603,8 +625,8 @@ impl ModernExchange for TransportExchange<'_> {
             &params_text,
             &headers,
         )?;
-        let json = serde_json::from_slice(&resp.body).map_err(|e| {
-            ClientError::Client(format!("jack client: decoding json-rpc response: {e}"))
+        let json = serde_json::from_slice(&resp.body).map_err(|_| {
+            ClientError::Client("jack client: decoding json-rpc response".to_owned())
         })?;
         Ok(ExchangeResponse {
             status: resp.status,

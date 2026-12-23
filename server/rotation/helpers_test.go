@@ -241,3 +241,19 @@ func releaseOnCleanup(t *testing.T, held chan struct{}) func() {
 	t.Cleanup(release)
 	return release
 }
+
+type requestSigner struct{ testSigner }
+
+func (key requestSigner) KID() string { return jack.KeyID(key.PublicKey()) }
+
+type handlerSlot struct{ handler http.Handler }
+type capturedRequest struct {
+	body   []byte
+	auth   []string
+	target string
+}
+
+func integrationDirectory(t *testing.T) string {
+	t.Helper()
+	return privateDirectory(t)
+}

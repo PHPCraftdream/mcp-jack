@@ -34,7 +34,7 @@ The server holds a registry of keys it trusts:
 
 ## 2. Evaluation and dispatch
 
-After authentication succeeds:
+After authentication succeeds (inside an encrypted session of [candidate/session-encryption.md](candidate/session-encryption.md), these rules apply to the decrypted request):
 
 1. An HTTP `GET` carries no JSON-RPC and is accepted (it opens a stream or fetches a resource). HTTP methods other than `GET` and `POST` are not defined by v0.1; a server SHOULD answer them with `405`.
 2. For `POST` the body MUST be a single UTF-8 JSON-RPC 2.0 object, otherwise `400 invalid_request`. That covers: invalid UTF-8 (RFC 3629: overlong encodings, encodings of surrogate code points and truncated multibyte sequences are invalid before any JSON parsing), non-JSON, a non-object (including a batch array), a missing or wrong `jsonrpc` member, and an empty body. Within any string of the body, a `\uXXXX` escape that does not form a Unicode scalar value (a lone or unpaired surrogate) makes the body unacceptable, as does nesting deeper than 128 levels of arrays and objects; both are `400 invalid_request`. A UTF-8 byte order mark at the start of the body also makes the body unacceptable. The object is one of:

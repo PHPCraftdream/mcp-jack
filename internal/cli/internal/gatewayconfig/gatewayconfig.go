@@ -89,4 +89,6 @@ type Config struct {
 	WebhookEgressIPRanges []string            `json:"webhook_egress_ip_ranges,omitempty"`
 	Profile               string              `json:"profile,omitempty"`
 	Streams               *StreamConfig       `json:"streams,omitempty"`
+	// Encryption is the server mode of encrypted sessions; absent means off.
+	Encryption command.Encryption `json:"encryption,omitempty"`
 }

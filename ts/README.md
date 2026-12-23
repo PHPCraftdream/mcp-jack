@@ -194,6 +194,16 @@ export async function readStream(signer: client.Signer, serverKey: Uint8Array) {
 
 `streams` accepts `frameMaxBytes`, `maxConcurrentStreams` (per key, default 4), `maxStreamDurationMs` (default one hour) and `heartbeatMs`. The session also offers `sse()` (the verified data as SSE bytes) and `cancel()`.
 
+## Encrypted sessions
+
+Candidate profile `enc1` ([specification](https://github.com/PHPCraftdream/mcp-jack/blob/main/spec/candidate/session-encryption.md)): bodies, stream values and `Mcp-*` headers are encrypted inside TLS. Both sides have the option `encryption`: `"off"` (default), `"optional"` or `"required"`.
+
+- Client: set it on `client.Client`, `createSigningFetch`, `openSignedStream`, `clientFromProfile` options or `rotation.RotationHTTPClient`. Sessions are opened and renewed inside; they belong to the configuration object, so reuse it between calls to share them.
+- Server: `HandlerConfig.encryption`, with `encryptionLimits` (`lifetimeSeconds`, `sessionsPerKey`, counted per registered user, and `totalSessions`). The wrapped handler receives the decrypted request; `jackEncrypted(req)` tells how it arrived.
+- Management commands read the member `encryption` of the client configuration.
+
+With `"required"` a client refuses, before signing, what it cannot encrypt (`GET`, a repeated or non-ASCII `Mcp-*` header). The construction has not had an independent cryptographic review.
+
 ## Webhooks
 
 `WebhookSender` delivers signed events to a subscriber; `WebhookReceiver` verifies them ([spec 06](https://github.com/PHPCraftdream/mcp-jack/blob/main/spec/06-webhooks.md)). The SDK has no subscription store and no `events/subscribe` endpoint: your application owns subscriptions, events and cursors. It must also rate-limit endpoint verification per destination host and publish the webhook public keys.

@@ -11,6 +11,8 @@
     "webhook_receiver": ["interop/bin/go-webhook-receiver"],
     "stream_server": ["interop/bin/go-stream-server"],
     "stream_client": ["interop/bin/go-stream-client"],
+    "encryption_server": ["interop/bin/go-encryption-server"],
+    "encryption_client": ["interop/bin/go-encryption-client"],
     "command_host": ["interop/bin/go-command-host"]
   },
   "rust": {
@@ -25,6 +27,8 @@
     "webhook_receiver": ["interop/rust/target/release/interop-server", "--mode", "webhook-receiver"],
     "stream_server": ["interop/rust/target/release/interop-server", "--mode", "stream-server"],
     "stream_client": ["interop/rust/target/release/interop-client", "--mode", "stream-client"],
+    "encryption_server": ["interop/rust/target/release/interop-server", "--mode", "encryption-server"],
+    "encryption_client": ["interop/rust/target/release/interop-client", "--mode", "encryption-client"],
     "command_host": ["interop/rust/target/release/command-host"]
   },
   "typescript": {
@@ -39,6 +43,8 @@
     "webhook_receiver": ["node", "ts/dist/interop/webhook/receiver.js"],
     "stream_server": ["node", "ts/dist/interop/stream/server.js"],
     "stream_client": ["node", "ts/dist/interop/stream/client.js"],
+    "encryption_server": ["node", "ts/dist/interop/encryption/server.js"],
+    "encryption_client": ["node", "ts/dist/interop/encryption/client.js"],
     "command_host": ["node", "interop/ts/commandhost.mjs"]
   }
 }

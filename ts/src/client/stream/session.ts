@@ -4,25 +4,16 @@
  * per-request option resolution live in `pump.ts`, which both this module and
  * the transport import (one runtime edge each, no cycle).
  *
- * The request itself goes through the transport's one signing path
- * (`prepareSignedRequest`), so the open binding of 2.5 is the same `request-sig`
+ * The request itself goes through the transport's one exchange
+ * (`exchangeSigned`), so the open binding of 2.5 is the same `request-sig`
  * the v1 path would have sent.
  */
-import { Code, JackError } from "../../core/errors.js";
+import { FRAME_OPENER } from "../../enc1/hooks.js";
 import { STREAM_ACCEPT_HEADER, STREAM_SCHEME, isStreamResponse } from "../../stream/codes.js";
 import type { StreamServerKey, StreamVerifyResult } from "../../stream/verify.js";
-import { verifyResponse } from "../signing/auth.js";
-import {
-  MAX_BODY_BYTES,
-  UnauthenticatedResponseError,
-  forwardAbort,
-  headerPairs,
-  jackAuthHeaderValues,
-  prepareSignedRequest,
-  readBodyCapped,
-} from "../transport/transport.js";
+import { exchangeSigned, forwardAbort, headerPairs } from "../transport/transport.js";
 import type { SigningFetchConfig, SigningFetchInit } from "../transport/transport.js";
-import { startVerifiedStream, streamVerifyOptions, wallClockSeconds } from "./pump.js";
+import { startVerifiedStream, streamVerifyOptions } from "./pump.js";
 
 /** Per-request stream settings, alongside the transport configuration (spec 05 sections 4.5, 2.17, 5.2, 6.1/6.2 and 6.3). */
 export interface StreamClientOptions {
@@ -82,38 +73,36 @@ export async function openSignedStream(
   let unlink: () => void = () => undefined;
   let keepLink = false;
   try {
-    const signed = await prepareSignedRequest(config, url, init, abort.signal);
-    unlink = forwardAbort(signed.callerSignal, abort);
-    // 1.1: the token is unsigned and belongs to no signing string, so adding it
-    // after signing leaves the signed bytes untouched.
-    signed.headers.set(STREAM_ACCEPT_HEADER, STREAM_SCHEME);
-
-    const resp = await fetchImpl(signed.url, signed.init);
-    const headers = headerPairs(resp.headers);
-    const status = resp.status;
-
-    if (!isStreamResponse(status, headers)) {
-      const respBody = await readBodyCapped(resp, MAX_BODY_BYTES);
-      // Verified as a v1 response first, then reported as the 1.4 misroute.
-      const verifyNow = (config.clock ?? wallClockSeconds)();
-      try {
-        verifyResponse(config.serverKey, status, jackAuthHeaderValues(resp.headers), signed.requestSig, respBody, verifyNow, config.windowSeconds ?? 0);
-      } catch (err) {
-        if (err instanceof JackError && err.code === Code.MISSING_AUTH && status === 401) {
-          throw new UnauthenticatedResponseError(status);
-        }
-        throw err;
-      }
+    const answer = await exchangeSigned(config, url, init, {
+      fetchImpl,
+      overrideSignal: abort.signal,
+      link: (signal) => {
+        unlink = forwardAbort(signal, abort);
+      },
+      // 1.1: the token is unsigned and belongs to no signing string, so adding it
+      // after signing leaves the signed bytes untouched.
+      decorate: (headers) => headers.set(STREAM_ACCEPT_HEADER, STREAM_SCHEME),
+      refuseRedirects: false,
+      route: async (resp) => isStreamResponse(resp.status, headerPairs(resp.headers)),
+    });
+    // Verified as a v1 response first, then reported as the 1.4 misroute.
+    if (!answer.stream) {
       throw new Error("jack client: response is not an s1 response; verify it with the v1 response path");
     }
+    const { resp } = answer;
+    const headers = headerPairs(resp.headers);
+    const status = resp.status;
 
     const pump = startVerifiedStream({
       status,
       headers,
       body: resp.body,
-      requestSig: signed.requestSig,
+      requestSig: answer.requestSig,
       requestId: config.requestId,
-      options: streamVerifyOptions(config, config, signed.requestSig),
+      options: {
+        ...streamVerifyOptions(config, config, answer.requestSig),
+        ...(answer.frames === undefined ? {} : { [FRAME_OPENER]: answer.frames }),
+      },
       abort,
     });
     keepLink = true;

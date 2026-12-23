@@ -3,6 +3,7 @@ import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
 import { Agent as HTTPSAgent, request as requestHTTPS } from "node:https";
 import { performance } from "node:perf_hooks";
 import { JackError } from "../../core/errors.js";
+import { ENCRYPTED_CONTENT_TYPE } from "../../enc1/codec.js";
 import type { RotationResponse } from "../trust-store/controller.js";
 
 const addAbortListener = EventTarget.prototype.addEventListener;
@@ -49,7 +50,7 @@ export class RotationDeadline {
 /** One physical POST, fresh connection; no proxy, redirect, compression, or retry. */
 export function exchange(
   endpoint: URL, target: string, header: string, signature: string,
-  body: Uint8Array, limit: number, deadline: RotationDeadline,
+  body: Uint8Array, limit: number, deadline: RotationDeadline, encrypted = false,
 ): Promise<RotationResponse> {
   deadline.check();
   return new Promise((resolve, reject) => {
@@ -108,9 +109,11 @@ export function exchange(
       method: "POST", path: target, maxHeaderSize: 16384,
       signal: deadline.controller.signal,
       headers: {
-        "Jack-Auth": header, "Content-Type": "application/json",
+        "Jack-Auth": header, "Content-Type": encrypted ? ENCRYPTED_CONTENT_TYPE : "application/json",
         "Content-Length": body.length, "Accept": "application/json, text/event-stream",
-        "Accept-Encoding": "identity", "Connection": "close", "MCP-Protocol-Version": "2025-11-25",
+        "Accept-Encoding": "identity", "Connection": "close",
+        // Inside an envelope the MCP headers travel in H only.
+        ...(encrypted ? {} : { "MCP-Protocol-Version": "2025-11-25" }),
       },
     };
     try {

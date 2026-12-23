@@ -27,6 +27,10 @@ mod durable;
 mod webhook_receiver;
 
 #[allow(dead_code)]
+#[path = "encryption/mod.rs"]
+mod encryption;
+
+#[allow(dead_code)]
 #[path = "stream/mod.rs"]
 mod stream;
 
@@ -252,6 +256,9 @@ fn main() {
     }
     if stream::mode_from_args().as_deref() == Some("stream-server") {
         stream::run_server();
+    }
+    if stream::mode_from_args().as_deref() == Some("encryption-server") {
+        encryption::server::run();
     }
     // Rotation dispatch happens before the runtime: rotation-server builds
     // its own tokio runtime and must not run inside block_on.

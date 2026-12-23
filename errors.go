@@ -79,6 +79,28 @@ const CodeKeyExists = "key_exists"
 // CodeLastAdmin: the change would leave no active admin entry (HTTP 409, spec 03 section 4 rule 4).
 const CodeLastAdmin = "last_admin"
 
+// Table of spec/candidate/session-encryption.md section 6.
+// CodeEncryptionRequired: the server accepts only encrypted requests (HTTP 403).
+const CodeEncryptionRequired = "encryption_required"
+
+// CodeEncryptionSessionUnknown: no live session of this key has the sid (HTTP 409).
+const CodeEncryptionSessionUnknown = "encryption_session_unknown"
+
+// CodeDecryptionFailed: the envelope does not decrypt or its plaintext is invalid (HTTP 400).
+const CodeDecryptionFailed = "decryption_failed"
+
+// CodeSessionLimitExceeded: the server holds as many sessions as it may (HTTP 429).
+const CodeSessionLimitExceeded = "session_limit_exceeded"
+
+// CodeEncryptionUnavailable: client only, encryption is required and the server does not support it.
+const CodeEncryptionUnavailable = "encryption_unavailable"
+
+// CodeEncryptionPlaintextResponse: client only, a verified answer that had to be encrypted is not.
+const CodeEncryptionPlaintextResponse = "encryption_plaintext_response"
+
+// CodeEncryptionBadResponse: client only, a response or frame does not decrypt or is malformed.
+const CodeEncryptionBadResponse = "encryption_bad_response"
+
 // newError is a small helper for constructing rejections.
 func newError(status int, code, message string) *Error {
 	return &Error{HTTPStatus: status, Code: code, Message: message}

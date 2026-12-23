@@ -3,9 +3,26 @@
 package command
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
+
+	jack "github.com/PHPCraftdream/mcp-jack"
 )
+
+// Encryption is the "encryption" member of a configuration: off, optional or
+// required. An absent member stays off; "", null and other values are refused.
+type Encryption jack.Encryption
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (e *Encryption) UnmarshalJSON(data []byte) error {
+	var value string
+	if json.Unmarshal(data, &value) != nil || value == "" || !jack.Encryption(value).Valid() {
+		return ErrConfig
+	}
+	*e = Encryption(value)
+	return nil
+}
 
 var (
 	ErrUsage          = errors.New("invalid command or options; see help")

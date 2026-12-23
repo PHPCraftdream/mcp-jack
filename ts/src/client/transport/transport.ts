@@ -1,5 +1,6 @@
 /** Signing, response-verifying fetch wrapper (spec 01 sections 4 and 5; port of Go client/transport.go). */
 import { rememberVerifiedBody } from "./verified-body.js";
+import { keyId } from "../../core/encoding.js";
 import { parseRequestAuth } from "../../core/auth-header.js";
 import { Code, JackError } from "../../core/errors.js";
 import { STREAM_ACCEPT_HEADER, STREAM_SCHEME } from "../../stream/codes.js";
@@ -13,6 +14,14 @@ import { RedirectRefusedError } from "../errors.js";
 // `pump.ts` imports nothing from here, so the runtime graph stays acyclic.
 import type { StreamClientOptions } from "../stream/session.js";
 import { streamVerifyOptions, verifiedStreamResponse } from "../stream/pump.js";
+import { methodRefusal, openRequest, sealOutbound, sessionEndpoint, sessionsOf } from "../encryption/transport.js";
+import { exemptCall, outerHeaders } from "../encryption/channel.js";
+import type { RequestChannel } from "../encryption/channel.js";
+import type { SendOpen } from "../encryption/sessions.js";
+import { RESPONSE_OVERHEAD_BYTES } from "../../enc1/codec.js";
+import { FRAME_OPENER } from "../../enc1/hooks.js";
+import type { FrameOpener } from "../../enc1/hooks.js";
+import type { EncryptionMode } from "../../enc1/mode.js";
 
 // The lib is ES2022 without DOM: derive the fetch types from the Node globals.
 type HeadersInit = NonNullable<RequestInit["headers"]>;
@@ -78,6 +87,13 @@ export interface SigningFetchConfig {
    * byte for byte, `StreamingUnsupportedError` included.
    */
   readonly streams?: StreamClientOptions;
+  /**
+   * Candidate session encryption enc1; default "off". "optional" encrypts when
+   * the server supports it, "required" never sends a plain request except
+   * jack.session.open and jack.enroll. Sessions belong to this configuration
+   * object: pass the same object to share them.
+   */
+  readonly encryption?: EncryptionMode;
 }
 
 /** Per-request init for the signing fetch: exactly these fields are accepted and each is forwarded to the underlying fetch (method/headers/body are consumed by signing). Deliberately NOT the whole RequestInit: anything not listed here fails to compile instead of being silently dropped. `redirect` is forced to "error" (a signed request must never be replayed to another origin through a redirect) and has no override; `window`, `duplex` and `dispatcher` have no field here, so the type cannot promise what the wrapper drops. */
@@ -266,11 +282,14 @@ export function forwardAbort(signal: AbortSignal | null | undefined, controller:
   return () => signal.removeEventListener("abort", abort);
 }
 
-/** Response headers minus every Jack-Auth: the stream open value is consumed by the verifier and never re-exposed. */
-function responseHeadersWithoutJackAuth(headers: Headers): Headers {
+/**
+ * Response headers minus every Jack-Auth: the stream open value is consumed by the verifier and never re-exposed.
+ * The answer to an encrypted request also loses its unsigned outer `Mcp-*` headers.
+ */
+function streamResponseHeaders(headers: Headers, encrypted: boolean): Headers {
   const out = new Headers();
   headers.forEach((value, name) => {
-    if (name.toLowerCase() !== "jack-auth") {
+    if (name.toLowerCase() !== "jack-auth" && !(encrypted && name.toLowerCase().startsWith("mcp-"))) {
       out.set(name, value);
     }
   });
@@ -297,7 +316,8 @@ export interface PreparedSignedRequest {
  * request: checkDestination first, then normalize, then the signer/clock/nonce,
  * then signRequest, then parseRequestAuth. `overrideSignal` replaces the
  * caller's signal in the returned init, so a stream path can own the response
- * lifetime through one AbortController.
+ * lifetime through one AbortController. It signs what it is given: encryption
+ * is applied by `createSigningFetch` and `openSignedStream`.
  */
 export async function prepareSignedRequest(
   config: SigningFetchConfig,
@@ -306,7 +326,16 @@ export async function prepareSignedRequest(
   overrideSignal?: AbortSignal,
 ): Promise<PreparedSignedRequest> {
   checkDestination(rawDestination(input));
-  const normalized = await normalizeInput(input, init);
+  return signNormalized(config, await normalizeInput(input, init), init, overrideSignal);
+}
+
+/** Signs one normalized request; its headers receive the Jack-Auth value. */
+async function signNormalized(
+  config: SigningFetchConfig,
+  normalized: NormalizedRequest,
+  init: SigningFetchInit | undefined,
+  overrideSignal: AbortSignal | undefined,
+): Promise<PreparedSignedRequest> {
   const signer = init?.jackSigner ?? config.signer;
   const now = init?.jackFixedNow ?? (config.clock ?? defaultClock)();
   const nonce = await (config.nonceSource ?? randomNonce)();
@@ -340,6 +369,111 @@ export async function prepareSignedRequest(
     ...(normalized.body.length > 0 ? { body: normalized.body } : {}),
   };
   return { url: normalized.url, headers: normalized.headers, init: requestInit, requestSig, callerSignal: normalized.forwarded.signal };
+}
+
+/** Verifies a buffered answer with the pinned key; an unsigned 401 surfaces its status only (spec 01 section 5). */
+function verifyAnswer(config: SigningFetchConfig, resp: Response, requestSig: string, body: Uint8Array): void {
+  try {
+    // Response freshness reads the clock at verification time (Go calls the
+    // clock again here), not at request time.
+    const verifyNow = (config.clock ?? defaultClock)();
+    verifyResponse(config.serverKey, resp.status, jackAuthHeaderValues(resp.headers), requestSig, body, verifyNow, config.windowSeconds ?? 0);
+  } catch (err) {
+    if (err instanceof JackError && err.code === Code.MISSING_AUTH && resp.status === 401) {
+      // The unsigned 401 body is never trusted: status only (spec 01 section 5).
+      throw new UnauthenticatedResponseError(resp.status);
+    }
+    throw err;
+  }
+}
+
+/** One exchange as the two doors of the transport see it. */
+export type Exchange = { readonly resp: Response; readonly requestSig: string; readonly url: string } & (
+  | { readonly stream: true; readonly frames: FrameOpener | undefined }
+  /** Verified, and decrypted when the request was encrypted. */
+  | { readonly stream: false; readonly headers: Headers; readonly body: Uint8Array }
+);
+
+export interface ExchangeOptions {
+  readonly fetchImpl: typeof fetch;
+  readonly overrideSignal: AbortSignal | undefined;
+  /** Receives the caller's signal before anything is sent. */
+  readonly link: (signal: AbortSignal | null | undefined) => void;
+  /** Adds unsigned headers. */
+  readonly decorate: (headers: Headers) => void;
+  readonly refuseRedirects: boolean;
+  /** True when the answer is a stream to be verified frame by frame; may refuse it. */
+  readonly route: (resp: Response) => Promise<boolean>;
+}
+
+/**
+ * @internal: signs, sends and verifies one request, inside a session when
+ * encryption is on. `encryption_session_unknown` is answered by one new
+ * session and one resend, signed anew.
+ */
+export async function exchangeSigned(
+  config: SigningFetchConfig,
+  input: RequestInfo | URL,
+  init: SigningFetchInit | undefined,
+  options: ExchangeOptions,
+): Promise<Exchange> {
+  checkDestination(rawDestination(input));
+  const store = sessionsOf(config);
+  const normalized = await normalizeInput(input, init);
+  options.link(normalized.forwarded.signal);
+  const refused = store === undefined ? undefined : methodRefusal(store, normalized.method);
+  if (refused !== undefined) {
+    return { resp: refused.resp, requestSig: "", url: normalized.url, stream: false, headers: refused.resp.headers, body: refused.body };
+  }
+  const signer = init?.jackSigner ?? config.signer;
+  const owner = { aud: config.aud, kid: signer.kid(), serverKid: keyId(config.serverKey) };
+  // Neither exempt call belongs to an MCP session, whose id must not be shown.
+  if (store !== undefined && exemptCall(normalized.method, normalized.body)) normalized.headers.delete("mcp-session-id");
+
+  const openSession: SendOpen = async (args, signal) => {
+    const call = openRequest(normalized.headers, args);
+    const signed = await signNormalized(config, { url: normalized.url, method: "POST", headers: call.headers, body: call.body,
+      forwarded: {} }, { jackSigner: signer }, signal);
+    const resp = await options.fetchImpl(signed.url, signed.init);
+    await refuseRedirected(resp, signed.url);
+    const body = await readBodyCapped(resp, MAX_BODY_BYTES);
+    verifyAnswer(config, resp, signed.requestSig, body);
+    return { status: resp.status, body, requestSig: signed.requestSig };
+  };
+
+  for (let attempt = 0; ; attempt++) {
+    let channel: RequestChannel | undefined;
+    if (store !== undefined) {
+      channel = await sealOutbound(store, { method: normalized.method, url: new URL(normalized.url), headers: normalized.headers,
+        rawHeaders: init?.headers, body: normalized.body }, owner, openSession, normalized.forwarded.signal);
+    }
+    try {
+      const outbound = channel === undefined
+        ? normalized
+        : { ...normalized, headers: outerHeaders(normalized.headers), body: channel.envelope };
+      const signed = await signNormalized(config, outbound, init, options.overrideSignal);
+      options.decorate(signed.headers);
+      const resp = await options.fetchImpl(signed.url, signed.init);
+      // Refuse redirect answers before anything is read or verified.
+      if (options.refuseRedirects) await refuseRedirected(resp, signed.url);
+      const common = { resp, requestSig: signed.requestSig, url: signed.url };
+      if (await options.route(resp)) {
+        return { ...common, stream: true, frames: channel?.frames(signed.requestSig) };
+      }
+      const raw = await readBodyCapped(resp, channel === undefined ? MAX_BODY_BYTES : MAX_BODY_BYTES + RESPONSE_OVERHEAD_BYTES);
+      verifyAnswer(config, resp, signed.requestSig, raw);
+      if (channel === undefined) {
+        store?.sessions.notePlainAnswer({ ...owner, endpoint: sessionEndpoint(new URL(normalized.url)) }, resp.status, raw);
+        return { ...common, stream: false, headers: resp.headers, body: raw };
+      }
+      const opened = channel.open(signed.requestSig, resp.status, resp.headers, raw);
+      if (opened.sessionUnknown && attempt === 0) continue;
+      if (opened.body.length > MAX_BODY_BYTES) throw new Error(`jack client: response body exceeds ${MAX_BODY_BYTES} bytes`);
+      return { ...common, stream: false, headers: opened.headers, body: opened.body };
+    } finally {
+      channel?.close();
+    }
+  }
 }
 
 /** The raw string form of a fetch input, as the URL policy sees it: a string as given, a URL by its serialised href, a Request by its (already normalised) url. */
@@ -432,82 +566,76 @@ async function refuseRedirected(resp: Response, requested: string): Promise<void
  * stream. Without `config.streams` nothing of that applies.
  */
 export function createSigningFetch(config: SigningFetchConfig, fetchImpl: typeof fetch = globalThis.fetch): SigningFetch {
+  sessionsOf(config); // an unknown encryption mode is a construction error
   return async (input: RequestInfo | URL, init?: SigningFetchInit): Promise<Response> => {
     // With streams opted in, one controller owns the response lifetime, so a
     // cancelled stream closes the connection; without it exactly the caller's
     // signal is forwarded, as before.
     const abort = config.streams !== undefined ? new AbortController() : undefined;
-    const signed = await prepareSignedRequest(config, input, init, abort?.signal);
-    // 1.1: the opt-in token is unsigned and appears in no signing string, so it
-    // is set after signing; without `streams` no header is added.
-    if (config.streams !== undefined) {
-      signed.headers.set(STREAM_ACCEPT_HEADER, STREAM_SCHEME);
-    }
     let unlink: () => void = () => undefined;
-    if (abort !== undefined) {
-      unlink = forwardAbort(signed.callerSignal, abort);
-    }
     let keepLink = false;
     try {
-      const resp = await fetchImpl(signed.url, signed.init);
+      const answer = await exchangeSigned(config, input, init, {
+        fetchImpl,
+        overrideSignal: abort?.signal,
+        link: (signal) => {
+          if (abort !== undefined) unlink = forwardAbort(signal, abort);
+        },
+        // 1.1: the opt-in token is unsigned and appears in no signing string, so it
+        // is set after signing; without `streams` no header is added.
+        decorate: (headers) => {
+          if (config.streams !== undefined) headers.set(STREAM_ACCEPT_HEADER, STREAM_SCHEME);
+        },
+        refuseRedirects: true,
+        route: async (resp) => {
+          // Headers.get already joins duplicate Content-Type lines with ", ": any
+          // member whose media type is text/event-stream (text before the first
+          // ';', SP/HTAB trimmed, ASCII case-insensitive) matches.
+          const contentType = resp.headers.get("content-type");
+          const eventStream = contentType !== null && isEventStreamValue(contentType);
+          // 1.4: a 200 with a text/event-stream media type is the signed stream.
+          if (config.streams !== undefined && resp.status === 200 && eventStream) return true;
+          // Streaming guard BEFORE buffering: a stream cannot be body-hashed, so it
+          // cannot be verified (spec 01 section 5, open question Q1). Only the v1
+          // path refuses, so streams-absent behaviour is unchanged.
+          if (config.streams === undefined && eventStream) {
+            await cancelBody(resp);
+            throw new StreamingUnsupportedError();
+          }
+          return false;
+        },
+      });
+      const { resp } = answer;
 
-      // Refuse redirect answers before anything is read or verified.
-      await refuseRedirected(resp, signed.url);
-
-      // Headers.get already joins duplicate Content-Type lines with ", ": any
-      // member whose media type is text/event-stream (text before the first
-      // ';', SP/HTAB trimmed, ASCII case-insensitive) matches.
-      const contentType = resp.headers.get("content-type");
-      const eventStream = contentType !== null && isEventStreamValue(contentType);
-
-      // 1.4: a 200 with a text/event-stream media type is the signed stream.
-      if (config.streams !== undefined && abort !== undefined && resp.status === 200 && eventStream) {
-        const headers = headerPairs(resp.headers);
+      if (answer.stream) {
+        const streams = config.streams as StreamClientOptions;
+        const controller = abort as AbortController;
         const verified = verifiedStreamResponse({
           status: resp.status,
-          headers,
+          headers: headerPairs(resp.headers),
           body: resp.body,
-          requestSig: signed.requestSig,
+          requestSig: answer.requestSig,
           requestId: undefined,
-          options: streamVerifyOptions(config, config.streams, signed.requestSig),
-          abort,
+          options: {
+            ...streamVerifyOptions(config, streams, answer.requestSig),
+            ...(answer.frames === undefined ? {} : { [FRAME_OPENER]: answer.frames }),
+          },
+          abort: controller,
         });
         void verified.done.then(unlink);
         keepLink = true;
         return new Response(verified.sse, {
           status: resp.status,
           statusText: resp.statusText,
-          headers: responseHeadersWithoutJackAuth(resp.headers),
+          headers: streamResponseHeaders(resp.headers, answer.frames !== undefined),
         });
-      }
-
-      // Streaming guard BEFORE buffering: a stream cannot be body-hashed, so it
-      // cannot be verified (spec 01 section 5, open question Q1). Only the v1
-      // path refuses, so streams-absent behaviour is unchanged.
-      if (config.streams === undefined && eventStream) {
-        await cancelBody(resp);
-        throw new StreamingUnsupportedError();
-      }
-
-      const respBody = await readBodyCapped(resp, MAX_BODY_BYTES);
-
-      try {
-        // Response freshness reads the clock at verification time (Go calls the
-        // clock again here), not at request time.
-        const verifyNow = (config.clock ?? defaultClock)();
-        verifyResponse(config.serverKey, resp.status, jackAuthHeaderValues(resp.headers), signed.requestSig, respBody, verifyNow, config.windowSeconds ?? 0);
-      } catch (err) {
-        if (err instanceof JackError && err.code === Code.MISSING_AUTH && resp.status === 401) {
-          // The unsigned 401 body is never trusted: status only (spec 01 section 5).
-          throw new UnauthenticatedResponseError(resp.status);
-        }
-        throw err;
       }
 
       // Hand the caller the verified bytes as a fresh Response. A null body is
       // required for statuses 204/205/304 (any body, even zero-length, throws
       // there), and carries no meaning for empty bodies otherwise.
-      const verifiedResponse = new Response(respBody.length > 0 ? respBody : null, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+      const respBody = answer.body;
+      const verifiedResponse = new Response(respBody.length > 0 ? respBody : null, { status: resp.status, statusText: resp.statusText, headers: answer.headers });
       rememberVerifiedBody(verifiedResponse, respBody);
       return verifiedResponse;
     } finally {

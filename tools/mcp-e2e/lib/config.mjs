@@ -23,7 +23,7 @@ export const TOLERANCES = {
   ts: '405 benign; 501 (either content type) fatal ClientHttpFailedToOpenStream',
   rust: '405 -> ServerDoesNotSupportSse (benign); 501 (either content type) HTTP status error',
 };
-export const USAGE = 'usage: node tools/mcp-e2e/run.mjs [--clients go,ts,rust] [--servers go,ts,rust] [--list] [--keep] [--allow-skip-ts-server]';
+export const USAGE = 'usage: node tools/mcp-e2e/run.mjs [--clients go,ts,rust] [--servers go,ts,rust] [--list] [--keep] [--allow-skip-ts-server] [--encrypted]';
 
 export const POLL_MS = 200;
 export const READY_TIMEOUT_MS = 10000;

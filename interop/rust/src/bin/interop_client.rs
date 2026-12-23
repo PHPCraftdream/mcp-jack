@@ -23,6 +23,10 @@ mod modern;
 use std::collections::HashMap;
 
 #[allow(dead_code)]
+#[path = "encryption/mod.rs"]
+mod encryption;
+
+#[allow(dead_code)]
 #[path = "stream/mod.rs"]
 mod stream;
 
@@ -232,6 +236,9 @@ fn main() {
     }
     if stream::mode_from_args().as_deref() == Some("stream-client") {
         stream::run_client();
+    }
+    if stream::mode_from_args().as_deref() == Some("encryption-client") {
+        encryption::client::run();
     }
     let flags = parse_flags();
     if !flags.mode.is_empty() {

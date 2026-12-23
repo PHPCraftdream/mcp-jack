@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use super::files::path_ok;
 use super::output::Fail;
 use crate::encoding::{decode_b64url_fixed, key_id};
+use crate::encryption::Encryption;
 use crate::rotation::{MAX_RETAINED_KEYS, MAX_SIGNER_REFERENCE_BYTES};
 use crate::server::durable_format::DurableReceipt;
 
@@ -124,6 +125,7 @@ pub(super) struct ClientDocument {
     pub(super) key_format: KeyFormat,
     pub(super) timeout: Duration,
     pub(super) modern: bool,
+    pub(super) encryption: Encryption,
 }
 
 pub(super) fn client(bytes: &[u8]) -> Result<ClientDocument, Fail> {
@@ -156,6 +158,16 @@ pub(super) fn client(bytes: &[u8]) -> Result<ClientDocument, Fail> {
     } else {
         false
     };
+    let encryption = if members.0.contains_key("encryption") {
+        match members.string("encryption")?.as_str() {
+            "off" => Encryption::Off,
+            "optional" => Encryption::Optional,
+            "required" => Encryption::Required,
+            _ => return Err(Fail::Config),
+        }
+    } else {
+        Encryption::Off
+    };
     members.end()?;
     Ok(ClientDocument {
         endpoint,
@@ -167,6 +179,7 @@ pub(super) fn client(bytes: &[u8]) -> Result<ClientDocument, Fail> {
         key_format,
         timeout,
         modern,
+        encryption,
     })
 }
 

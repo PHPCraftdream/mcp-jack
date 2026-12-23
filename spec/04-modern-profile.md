@@ -1,6 +1,6 @@
 # 04. Modern profile (MCP 2026-07-28)
 
-Status: v0.2 draft for the 0.1.0 release line, dated 2026-11-22. Normative unless marked *informative*. The `mcp-jack/v1` request and response signatures of [01-authentication.md](01-authentication.md) and the dispatch rules of [02-authorization.md](02-authorization.md) are unchanged: this document only adds request-level selection and header rules around those same signed bytes and never reinterprets a v1 signature. The era rules run strictly after authentication.
+Status: v0.2 draft for the 0.1.0 release line, dated 2026-11-22. Normative unless marked *informative*. The `mcp-jack/v1` request and response signatures of [01-authentication.md](01-authentication.md) and the dispatch rules of [02-authorization.md](02-authorization.md) are unchanged: this document only adds request-level selection and header rules around those same signed bytes and never reinterprets a v1 signature. The era rules run strictly after authentication. In an encrypted session of [candidate/session-encryption.md](candidate/session-encryption.md) the `Mcp-*` headers travel encrypted; the rules here then apply to the decrypted values.
 
 The key words MUST, MUST NOT, SHOULD, MAY are used as in RFC 2119.
 

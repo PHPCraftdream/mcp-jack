@@ -15,6 +15,8 @@ use crate::client::rotation_auth::RotationResponseKey;
 use crate::client::transport::Clock;
 use crate::ed25519::{validate_public_key, verify};
 use crate::encoding::{decode_b64url_fixed, key_id};
+use crate::encryption::keys::{Secret, SessionKeys};
+use crate::encryption::message;
 
 use super::grammar::{
     data_hash, frame_signing_string, open_signing_string, parse_frame, parse_open_auth,
@@ -47,6 +49,13 @@ pub struct StreamVerifierBuilder {
     stream_idle_ms: i64,
     consumer: StreamConsumer,
     now: Clock,
+    encrypted: Option<Encrypted>,
+}
+
+/// What an encrypted request contributes to the frame key of its stream.
+struct Encrypted {
+    keys: Arc<SessionKeys>,
+    request_sig: [u8; 64],
 }
 
 impl StreamVerifierBuilder {
@@ -63,6 +72,7 @@ impl StreamVerifierBuilder {
             stream_idle_ms: 0,
             consumer: StreamConsumer::Message,
             now: Arc::new(system_now_seconds),
+            encrypted: None,
         }
     }
 
@@ -109,6 +119,13 @@ impl StreamVerifierBuilder {
         self
     }
 
+    /// The stream of an encrypted request: message values are decrypted after
+    /// their signature verified (`enc1` section 4.4).
+    pub(crate) fn encrypted(mut self, keys: Arc<SessionKeys>, request_sig: [u8; 64]) -> Self {
+        self.encrypted = Some(Encrypted { keys, request_sig });
+        self
+    }
+
     /// Resolved idle timeout used by the client stream wrapper.
     pub(crate) fn resolved_idle_ms(&self) -> i64 {
         if self.stream_idle_ms > 0 {
@@ -120,7 +137,7 @@ impl StreamVerifierBuilder {
 
     /// Builds the incremental state machine without sampling its clock.
     pub fn build(self) -> StreamVerifier {
-        StreamVerifier::from_parts(
+        let mut verifier = StreamVerifier::from_parts(
             self.keys,
             self.request_sig,
             self.window_seconds,
@@ -128,7 +145,15 @@ impl StreamVerifierBuilder {
             self.stream_idle_ms,
             self.consumer,
             self.now,
-        )
+        );
+        if let Some(encrypted) = self.encrypted {
+            // The cap bounds the decrypted value; the wire cap follows from it.
+            verifier.plain_max_bytes = verifier.frame_max_bytes;
+            verifier.frame_max_bytes = message::encoded_frame_len(verifier.frame_max_bytes);
+            verifier.reader = SseReader::with_max_pending_bytes(verifier.frame_max_bytes);
+            verifier.encrypted = Some(encrypted);
+        }
+        verifier
     }
 }
 
@@ -188,6 +213,10 @@ pub struct StreamVerifier {
     last_verified_ms: i64,
     ended: bool,
     started: bool,
+    encrypted: Option<Encrypted>,
+    /// Derived from the stream id of the verified open header.
+    frame_key: Option<Secret>,
+    plain_max_bytes: usize,
 }
 
 impl StreamVerifier {
@@ -238,6 +267,9 @@ impl StreamVerifier {
             last_verified_ms: 0,
             ended: false,
             started: false,
+            encrypted: None,
+            frame_key: None,
+            plain_max_bytes: frame_max_bytes,
         }
     }
 
@@ -301,6 +333,18 @@ impl StreamVerifier {
         );
         if !self.signature_ok(&public_key, &signing_string, &auth.sig) {
             return Err(StreamCode::BadSignature);
+        }
+        // Taken: the stream may outlive the session, and needs the frame key only.
+        if let Some(encrypted) = self.encrypted.take() {
+            let sid: [u8; 16] = decode_b64url_fixed(&auth.sid, 16)
+                .ok()
+                .and_then(|sid| sid.try_into().ok())
+                .ok_or(StreamCode::EncryptionBadResponse)?;
+            self.frame_key = Some(message::stream_key(
+                &encrypted.keys.s2c,
+                &encrypted.request_sig,
+                &sid,
+            ));
         }
         self.public_key = public_key;
         self.cutoff = cutoff;
@@ -498,10 +542,26 @@ impl StreamVerifier {
         self.expected_seq += 1;
         self.previous_ts = Some(frame.ts);
         self.expected_prev = frame.sig.clone();
+        // The verified value of an encrypted stream is decrypted before it is
+        // read as a signal or a message; the end frame stays empty.
+        let mut data = frame.data;
+        if frame.kind == FrameKind::Message {
+            if let Some(key) = &self.frame_key {
+                let Some(plain) = message::open_frame(key, frame.seq, &data)
+                    .and_then(|plain| String::from_utf8(plain).ok())
+                else {
+                    return Some(self.fail(StreamCode::EncryptionBadResponse));
+                };
+                if plain.len() > self.plain_max_bytes {
+                    return Some(self.fail(StreamCode::FrameTooLarge));
+                }
+                data = plain;
+            }
+        }
         // 4.3 step 6: only a message frame can be a signal; it is never
         // delivered and no later event is read.
         if frame.kind == FrameKind::Message {
-            if let Some(code) = parse_signal(&frame.data) {
+            if let Some(code) = parse_signal(&data) {
                 return Some(self.fail(code));
             }
         }
@@ -511,13 +571,11 @@ impl StreamVerifier {
             return None;
         }
         // 6.2: one stdout line per data value, so a raw CR or LF aborts.
-        if self.consumer == StreamConsumer::Stdio
-            && (frame.data.contains('\n') || frame.data.contains('\r'))
-        {
+        if self.consumer == StreamConsumer::Stdio && (data.contains('\n') || data.contains('\r')) {
             return Some(self.fail(StreamCode::BadFrame));
         }
         // 4.7: only a fully verified frame reaches the consumer.
-        messages.push(frame.data);
+        messages.push(data);
         None
     }
 

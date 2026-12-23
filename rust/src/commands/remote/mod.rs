@@ -6,6 +6,7 @@ pub(super) mod identity;
 
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
@@ -13,9 +14,11 @@ use super::documents::{self, KeyFormat, MAX_DOCUMENT_BYTES};
 use super::files::read_private;
 use super::output::{canonical, Fail};
 use crate::client::http_transport::HttpTransport;
+use crate::client::one_shot;
 use crate::client::transport::{
     HttpRequest, HttpResponse, SigningTransport, Transport, TransportError,
 };
+use crate::encryption::Encryption;
 use crate::user_key::{self, ClientSigningKey, ExpectedIdentity};
 
 const MAX_KEY_FILE_BYTES: usize = 4096;
@@ -23,6 +26,7 @@ const LEGACY_VERSION: &str = "2025-11-25";
 const MODERN_VERSION: &str = crate::modern::MODERN_MIN;
 /// Levels of arrays and objects an answer may reach, the outer object included.
 const MAX_ANSWER_DEPTH: usize = 64;
+const TOOL_SESSION_OPEN: &str = "jack.session.open";
 
 /// A client configuration with its loaded key.
 pub(super) struct Connection {
@@ -33,6 +37,7 @@ pub(super) struct Connection {
     pub(super) signer: Arc<ClientSigningKey>,
     timeout: std::time::Duration,
     modern: bool,
+    encryption: Encryption,
 }
 
 impl Connection {
@@ -65,6 +70,7 @@ impl Connection {
             signer: Arc::new(signer),
             timeout: document.timeout,
             modern: document.modern,
+            encryption: document.encryption,
         })
     }
 
@@ -119,10 +125,19 @@ impl Connection {
                 .build()
                 .map_err(|_| Fail::Config)?,
             status: Arc::clone(&status),
+            // The opening and the call share one `call_timeout_ms`.
+            deadline: Instant::now() + self.timeout,
         };
         let signer = self.signer.clone();
         let signing = SigningTransport::new(transport, self.aud.clone(), signer, self.server_key);
-        let answer = signing.round_trip_buffered(self.signer.as_ref(), ts, request);
+        let answer = one_shot(
+            &signing,
+            self.encryption,
+            self.signer.as_ref(),
+            ts,
+            request,
+            |arguments| self.request(TOOL_SESSION_OPEN, arguments).ok(),
+        );
         // Signed or not: the hint is about the invite, not a verified fact.
         if enroll && status.load(Ordering::SeqCst) == 401 {
             return Err(Fail::EnrollUnauthorized);
@@ -135,11 +150,12 @@ impl Connection {
 struct StatusTap {
     inner: HttpTransport,
     status: Arc<AtomicU16>,
+    deadline: Instant,
 }
 
 impl Transport for StatusTap {
     fn round_trip(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
-        let response = self.inner.round_trip(request)?;
+        let response = self.inner.round_trip_until(request, self.deadline)?;
         self.status.store(response.status, Ordering::SeqCst);
         Ok(response)
     }

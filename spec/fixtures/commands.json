@@ -562,7 +562,7 @@
     "{program} help",
     "",
     "Every FILE is an absolute path. TIME is in Unix seconds.",
-    "Commands with --config that reach a server send one signed request and never repeat it.",
+    "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
     "After a failed remote command the result is unknown: look at the server's state before you try again.",
     "invite-create writes the code only to the new private file; after an error the file is kept.",
     "key-rotate writes the new key before the request and does not change the config.",
@@ -2017,6 +2017,60 @@
       "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000.0}"
     },
     {
+      "id": "client-encryption-off",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":\"off\"}"
+    },
+    {
+      "id": "client-encryption-optional",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":\"optional\"}"
+    },
+    {
+      "id": "client-encryption-required",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":\"required\"}"
+    },
+    {
+      "id": "client-encryption-unknown",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":\"on\"}"
+    },
+    {
+      "id": "client-encryption-case",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":\"Required\"}"
+    },
+    {
+      "id": "client-encryption-empty",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":\"\"}"
+    },
+    {
+      "id": "client-encryption-null",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":null}"
+    },
+    {
+      "id": "client-encryption-boolean",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":true}"
+    },
+    {
+      "id": "client-encryption-duplicate",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"endpoint\":\"https://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000,\"encryption\":\"off\",\"encryption\":\"off\"}"
+    },
+    {
       "id": "nonce-window-120",
       "type": "nonce",
       "accepted": true,
@@ -2168,7 +2222,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "key-rotate writes the new key before the request and does not change the config."
       ]
@@ -2201,7 +2255,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "invite-create writes the code only to the new private file; after an error the file is kept."
       ]
@@ -2274,7 +2328,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "invite-create writes the code only to the new private file; after an error the file is kept.",
         "key-rotate writes the new key before the request and does not change the config."
@@ -2313,7 +2367,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "key-rotate writes the new key before the request and does not change the config.",
         "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
@@ -2366,7 +2420,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "invite-create writes the code only to the new private file; after an error the file is kept.",
         "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
@@ -2426,7 +2480,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "invite-create writes the code only to the new private file; after an error the file is kept.",
         "key-rotate writes the new key before the request and does not change the config.",

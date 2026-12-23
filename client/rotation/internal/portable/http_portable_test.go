@@ -3,7 +3,9 @@ package portable
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +17,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	rotationclient "github.com/PHPCraftdream/mcp-jack/client/rotation"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
 )
 
@@ -254,5 +257,108 @@ func TestPortableHTTPLostResponse(t *testing.T) {
 	}
 	if !bytes.Equal(before, store.encoded) {
 		t.Fatal("lost response modified snapshot")
+	}
+}
+
+// The server-key client works inside a session: the call and the refresh are
+// encrypted, and a plain answer to an envelope is refused.
+func TestPortableHTTPEncryptedSession(t *testing.T) {
+	anchor, next := portableKey(41), portableKey(42)
+	binding := rotation.Binding{Audience: "portable-http"}
+	var record rotation.Record
+	var keys enc1.Keys
+	var opens, plain atomic.Int32
+	var answerInClear atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		auth, err := jack.ParseRequestAuth(r.Header.Values("Jack-Auth"))
+		if err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		switch {
+		case enc1.IsRequest(body):
+			_, inner, err := keys.OpenRequest("POST", r.URL.RequestURI(), body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			answer := []byte("http ordinary")
+			if bytes.Contains(inner, []byte("jack.server.key")) {
+				answer = pageEnvelope(t, anchor, []rotation.Record{record}, rotation.ResultCursor{Ordinal: 1, Hash: record.Hash})
+			}
+			if !answerInClear.Load() {
+				signature, _ := jack.DecodeBase64URLFixed(auth.Sig, 64)
+				plaintext, _ := enc1.EncodePlaintext(nil, answer)
+				answer, err = keys.SealResponse([16]byte{byte(plain.Load())}, signature, 200, plaintext)
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			httpPortableResponse(w, r, anchor, answer)
+		case bytes.Contains(body, []byte("jack.session.open")):
+			opens.Add(1)
+			var call struct {
+				Params struct {
+					Arguments struct {
+						Public string `json:"public_key"`
+					} `json:"arguments"`
+				} `json:"params"`
+			}
+			_ = json.Unmarshal(body, &call)
+			peer, _ := jack.DecodeBase64URLFixed(call.Params.Arguments.Public, 32)
+			private, err := ecdh.X25519().GenerateKey(rand.Reader)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			sid := enc1.SID{1}
+			keys, err = enc1.Derive(private, peer, enc1.Transcript{Aud: binding.Audience, ClientKID: auth.Kid, RequestSig: auth.Sig,
+				ClientPublic: peer, ServerPublic: private.PublicKey().Bytes(), SID: sid})
+			if err != nil {
+				t.Error(err)
+			}
+			httpPortableResponse(w, r, anchor, []byte(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"suite":"enc1","sid":"`+
+				jack.EncodeBase64URL(sid[:])+`","public_key":"`+jack.EncodeBase64URL(private.PublicKey().Bytes())+`","expires_in":3600}}}`))
+		default:
+			plain.Add(1)
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	binding.Endpoint = server.URL + "/mcp"
+	checkpoint := rotation.Checkpoint{Hash: "-", KID: anchor.KID()}
+	copy(checkpoint.PublicKey[:], anchor.PublicKey())
+	record, err := rotation.CreateRecord(binding, checkpoint, anchor, next, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newMemStore(binding, 30, checkpoint, anchor, 1200)
+	sender, err := rotationclient.NewHTTP(store, portableKey(43), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sender.SetEncryption("on") == nil {
+		t.Fatal("an unknown mode was accepted")
+	}
+	if err := sender.SetEncryption(jack.EncryptionRequired); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := sender.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	if err != nil || string(reply.Body) != "http ordinary" {
+		t.Fatalf("call %q %v", reply.Body, err)
+	}
+	result, err := sender.Refresh(context.Background())
+	if err != nil || !result.Committed {
+		t.Fatalf("refresh %+v %v", result, err)
+	}
+	answerInClear.Store(true)
+	_, err = sender.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	var refused *jack.Error
+	if !errors.As(err, &refused) || refused.Code != jack.CodeEncryptionPlaintextResponse {
+		t.Fatalf("a plain answer: %v", err)
+	}
+	if opens.Load() != 1 || plain.Load() != 0 {
+		t.Fatal("openings", opens.Load(), "plain requests", plain.Load())
 	}
 }

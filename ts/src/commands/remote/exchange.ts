@@ -15,7 +15,8 @@ export interface Reply {
   readonly answer: { readonly rawHeaders: readonly string[]; readonly body: Buffer } | undefined;
 }
 
-export function post(url: URL, target: string, headers: Readonly<Record<string, string>>, body: Uint8Array, timeoutMs: number): Promise<Reply> {
+export function post(url: URL, target: string, headers: Readonly<Record<string, string>>, body: Uint8Array, timeoutMs: number,
+  maxBytes = MAX_RESPONSE_BYTES): Promise<Reply> {
   return new Promise<Reply>((resolve) => {
     let status: number | undefined;
     let request: ClientRequest | undefined;
@@ -36,7 +37,7 @@ export function post(url: URL, target: string, headers: Readonly<Record<string, 
       let total = 0;
       response.on("data", (chunk: Buffer) => {
         total += chunk.length;
-        if (total > MAX_RESPONSE_BYTES) fail();
+        if (total > maxBytes) fail();
         else if (!settled) chunks.push(chunk);
       });
       response.on("end", () => finish(response.complete ? response.rawHeaders : undefined));

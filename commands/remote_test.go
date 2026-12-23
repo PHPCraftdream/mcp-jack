@@ -17,6 +17,7 @@ import (
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/commands"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/cmdtest"
+	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
 	"github.com/PHPCraftdream/mcp-jack/server"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
@@ -322,5 +323,103 @@ func TestCallTimeoutAndHostCancellation(t *testing.T) {
 				t.Fatalf("%q after %d requests", r.stderr, seen.count())
 			}
 		})
+	}
+}
+
+// Spec 07 section 6: with encryption on, one opening precedes the one request.
+func TestRemoteCommandsWithEncryption(t *testing.T) {
+	modes := []jack.Encryption{jack.EncryptionOff, jack.EncryptionOptional, jack.EncryptionRequired}
+	for _, era := range []string{"legacy", "modern"} {
+		for _, serverMode := range modes {
+			for _, clientMode := range modes {
+				t.Run(era+"/server-"+string(serverMode)+"/client-"+string(clientMode), func(t *testing.T) {
+					testRemoteEncryption(t, era, serverMode, clientMode)
+				})
+			}
+		}
+	}
+}
+
+// encrypting serves the fixture with a server mode; forget answers every
+// envelope with a server that has no session.
+func (f *fixture) encrypting(t *testing.T, era string, serverMode, clientMode jack.Encryption, forget bool) string {
+	t.Helper()
+	profile := server.ProfileLegacy
+	if era == "modern" {
+		profile = server.ProfileModern
+	}
+	build := func() http.Handler {
+		h, err := server.NewHandler(server.HandlerConfig{Verifier: f.verifier, ServerKey: f.serverKey, Profile: profile, Encryption: serverMode}, http.NotFoundHandler())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	opened, other := build(), build()
+	s := httptest.NewServer(f.recorder.wrap(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if forget && q.Header.Get("Content-Type") == "application/jack-encrypted" {
+			other.ServeHTTP(w, q)
+			return
+		}
+		opened.ServeHTTP(w, q)
+	})))
+	t.Cleanup(s.Close)
+	return f.configFor(t, "encrypting.json", func(c *transport.Config) {
+		c.Endpoint, c.Encryption = s.URL+"/mcp", command.Encryption(clientMode)
+	})
+}
+
+func testRemoteEncryption(t *testing.T, era string, serverMode, clientMode jack.Encryption) {
+	f := newFixture(t, era, false)
+	config := f.encrypting(t, era, serverMode, clientMode, false)
+	got := run(t, context.Background(), "whoami", "--config", config)
+	whoami := `{"kid":"` + f.kid + `","name":"alice","admin":false,"not_before":null,"not_after":null}` + "\n"
+	sent := 1
+	if clientMode.Enabled() {
+		sent = 2
+	}
+	switch {
+	case clientMode == jack.EncryptionOff && serverMode == jack.EncryptionRequired:
+		if got.stderr != statusLine("403") {
+			t.Fatal(got.stderr)
+		}
+	case clientMode == jack.EncryptionRequired && serverMode == jack.EncryptionOff:
+		sent = 1
+		if got.stderr != remoteLine {
+			t.Fatal(got.stderr)
+		}
+	default:
+		if got.stdout != whoami {
+			t.Fatal(got.stdout, got.stderr)
+		}
+	}
+	if f.recorder.count() != sent {
+		t.Fatalf("%d requests, want %d", f.recorder.count(), sent)
+	}
+	if !clientMode.Enabled() {
+		return
+	}
+	first := f.recorder.requests[0]
+	first.body = regexp.MustCompile(`"public_key":"[A-Za-z0-9_-]{43}"`).ReplaceAllString(first.body, `"public_key":"*"`)
+	checkRequest(t, first, era, "jack.session.open", `{"public_key":"*","suite":"enc1"}`)
+	if serverMode.Enabled() {
+		last := f.recorder.last(t)
+		if last.header.Get("Content-Type") != "application/jack-encrypted" || strings.Contains(last.body, "jack.whoami") {
+			t.Fatal("the request went out in the clear", last.header)
+		}
+		for name := range last.header {
+			if strings.HasPrefix(strings.ToLower(name), "mcp-") {
+				t.Fatal("an Mcp header outside", name)
+			}
+		}
+	}
+}
+
+func TestEncryptedCommandIsNotRepeated(t *testing.T) {
+	f := newFixture(t, "legacy", false)
+	config := f.encrypting(t, "legacy", jack.EncryptionRequired, jack.EncryptionRequired, true)
+	refuse(t, statusLine("409"), "whoami", "--config", config)
+	if f.recorder.count() != 2 {
+		t.Fatal("requests", f.recorder.count())
 	}
 }

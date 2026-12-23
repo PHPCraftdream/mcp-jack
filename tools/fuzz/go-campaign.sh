@@ -23,6 +23,8 @@ targets=(
   "internal/jacktest FuzzParseRequestAuth"
   "internal/jacktest FuzzParseResponseAuth"
   "server/internal/rpcbody FuzzClassifyBody"
+  "internal/enc1 FuzzPlaintext"
+  "internal/enc1 FuzzEnvelope"
   "client FuzzLoadProfile"
   "userkey/internal/transfertest FuzzImportEnvelopes"
   "userkey/internal/transfertest FuzzValidateCredential"

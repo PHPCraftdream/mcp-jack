@@ -11,6 +11,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/session"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/stream"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/verify"
 )
@@ -29,7 +30,11 @@ type ResponseKeyRequest struct {
 	Status           int
 	Tool             string
 	RequestSignature string
-	Body             []byte
+	// Body holds the exact bytes that are signed.
+	Body []byte
+	// Plaintext is the body before encryption when Body is an enc1 envelope,
+	// else nil.
+	Plaintext []byte
 }
 
 // ResponseKeyAuthorization pins identity/time and the lease until the write completes.
@@ -147,9 +152,9 @@ func releaseResponseAuthorization(release func()) {
 	release()
 }
 
-func (h *handler) writeAuthorized(w http.ResponseWriter, status int, header http.Header, body []byte, requestSignature, tool string) {
+func (h *handler) writeAuthorized(w http.ResponseWriter, status int, header http.Header, body, plain []byte, requestSignature, tool string) {
 	payload := append([]byte(nil), body...)
-	input := ResponseKeyRequest{Status: status, Tool: tool, RequestSignature: requestSignature, Body: append([]byte(nil), payload...)}
+	input := ResponseKeyRequest{Status: status, Tool: tool, RequestSignature: requestSignature, Body: append([]byte(nil), payload...), Plaintext: append([]byte(nil), plain...)}
 	authorization, err := authorizeResponse(h.keys, input)
 	defer releaseResponseAuthorization(authorization.Release)
 	refuse := func() {
@@ -296,6 +301,20 @@ func (s *streamHook) start(status int) bool {
 		s.refusal = func() { s.handler.writeStreamUnavailable(s.w, s.result) }
 		return false
 	}
+	var seal func(uint64, string) string
+	if sealed, ok := s.w.(*session.Writer); ok {
+		raw, err := jack.DecodeBase64URLFixed(sid, 16)
+		if err != nil {
+			s.refusal = func() { s.handler.writeStreamUnavailable(s.w, s.result) }
+			return false
+		}
+		frames, err := sealed.Frames(raw)
+		if err != nil {
+			s.refusal = func() { s.handler.writeStreamUnavailable(s.w, s.result) }
+			return false
+		}
+		seal = frames.Seal
+	}
 	flush := func() {}
 	if flusher, ok := s.w.(http.Flusher); ok {
 		flush = flusher.Flush
@@ -315,6 +334,7 @@ func (s *streamHook) start(status int) bool {
 		Cutoff:     signing.cutoff,
 		Final:      signing.gate,
 		Flush:      flush,
+		Seal:       seal,
 		Stop:       s.cancel,
 		Interrupt:  s.interruptWriter,
 		Deadline: func(expire func()) func() {
@@ -605,9 +625,9 @@ func (h *handler) writeStreamUnavailable(w http.ResponseWriter, res verify.Resul
 	writeError(w, http.StatusServiceUnavailable, "rotation_state_unavailable", "response authorization unavailable")
 }
 
-// streamIdentity is the concurrency key of 3.3: the stable registry name of the
-// caller, else its kid, else the authenticated kid.
-func streamIdentity(res verify.Result) string {
+// callerName is what per-user limits count (05 section 3.3, enc1 section 3.3):
+// the stable registry name of the caller, else its kid, else the authenticated kid.
+func callerName(res verify.Result) string {
 	if res.Identity != nil {
 		if name := res.Identity.Name(); name != "" {
 			return name

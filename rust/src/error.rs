@@ -77,6 +77,20 @@ pub mod codes {
     pub const KEY_EXISTS: &str = "key_exists";
     /// The change would leave no active admin entry (HTTP 409, spec 03 section 4 rule 4).
     pub const LAST_ADMIN: &str = "last_admin";
+    /// A required server refused a request that is not encrypted (HTTP 403, enc1 section 5.3).
+    pub const ENCRYPTION_REQUIRED: &str = "encryption_required";
+    /// No live session of this key has the envelope's id (HTTP 409, enc1 section 6).
+    pub const ENCRYPTION_SESSION_UNKNOWN: &str = "encryption_session_unknown";
+    /// The envelope does not decrypt or violates the plaintext format (HTTP 400).
+    pub const DECRYPTION_FAILED: &str = "decryption_failed";
+    /// The server holds as many sessions as it may (HTTP 429).
+    pub const SESSION_LIMIT_EXCEEDED: &str = "session_limit_exceeded";
+    /// Client side only: encryption is required and the server does not support it.
+    pub const ENCRYPTION_UNAVAILABLE: &str = "encryption_unavailable";
+    /// Client side only: a verified answer that had to be encrypted is not.
+    pub const ENCRYPTION_PLAINTEXT_RESPONSE: &str = "encryption_plaintext_response";
+    /// Client side only: a response or frame does not decrypt or is malformed.
+    pub const ENCRYPTION_BAD_RESPONSE: &str = "encryption_bad_response";
 }
 
 #[cfg(test)]

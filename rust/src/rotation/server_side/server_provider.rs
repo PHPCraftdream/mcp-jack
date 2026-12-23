@@ -412,11 +412,13 @@ impl<C: FnMut() -> Result<u64, RotationError> + Send + 'static> RotationServerPr
         if input.tool != TOOL_SERVER_KEY || input.status != 200 {
             return Ok(None);
         }
-        if input.body.len() > MAX_RESULT_BODY_BYTES {
+        // The signed bytes of an encrypted answer are not the page.
+        let body = input.plaintext.unwrap_or(input.body);
+        if body.len() > MAX_RESULT_BODY_BYTES {
             return Err(unavailable());
         }
-        let envelope: EnvelopeId = serde_json::from_slice(input.body).map_err(|_| unavailable())?;
-        decode_result(input.body, envelope.id.get().as_bytes())
+        let envelope: EnvelopeId = serde_json::from_slice(body).map_err(|_| unavailable())?;
+        decode_result(body, envelope.id.get().as_bytes())
             .map(Some)
             .map_err(|_| unavailable())
     }
