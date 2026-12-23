@@ -112,6 +112,22 @@ test("enc1: inside an envelope every answer is encrypted, errors included", asyn
   await expect(call("echo"), 400, "-32020", [["mcp-protocol-version", "2026-07-28"]]);
 });
 
+test("enc1: a 204, 205 or 304 is an empty body and its Mcp-* headers are dropped", async (context) => {
+  const w = await world(context, { encryption: "optional" });
+  const session = await openManual(w, ALICE);
+  for (const status of [204, 205, 304]) {
+    const answer = await post(w, ALICE, envelope(session, call("bodiless", { status })));
+    assert.equal(answer.status, status);
+    assert.ok(answer.headers.get("jack-auth") !== null, "signed");
+    assert.equal(answer.body.length, 0);
+    assert.equal(answer.headers.get("mcp-session-id"), null);
+    assert.equal(answer.headers.get("content-type"), null);
+    const reply = await w.client(ALICE, "required").signedRequest("tools/call", JSON.stringify({ name: "bodiless", arguments: { status } }));
+    assert.equal(reply.status, status);
+    assert.equal(reply.bodyText, "");
+  }
+});
+
 test("enc1: outer Mcp-* headers are discarded in favour of H", async (context) => {
   const w = await world(context, { encryption: "required" });
   const session = await openManual(w, ALICE);

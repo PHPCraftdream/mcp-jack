@@ -65,11 +65,21 @@ export async function sealOutbound(
   return RequestChannel.seal(lease, request.method, request.url.pathname + request.url.search, inner, request.body);
 }
 
-/** The opening call in the era of the request that needs it (07 section 6 form). */
+/**
+ * The opening call in the era of the request that needs it (07 section 6 form).
+ * The caller's other outer headers go with it, because a proxy may need them;
+ * `Content-*`, `Jack-*` and `Mcp-*` are the call's own (section 3.1).
+ */
 export function openRequest(headers: Headers, args: { readonly public_key: string; readonly suite: string }): { body: Uint8Array; headers: Headers } {
   const version = headers.get("mcp-protocol-version");
   const params: { [name: string]: unknown } = { name: "jack.session.open", arguments: args };
-  const out = new Headers({ "content-type": "application/json", accept: "application/json, text/event-stream" });
+  const out = new Headers();
+  for (const [name, value] of headers) {
+    if (!name.startsWith("content-") && !name.startsWith("jack-") && !name.startsWith("mcp-")) out.append(name, value);
+  }
+  out.set("content-type", "application/json");
+  if (!out.has("accept")) out.set("accept", "application/json, text/event-stream");
+  if (version !== null && !isModernVersion(version)) out.set("mcp-protocol-version", version);
   if (version !== null && isModernVersion(version)) {
     const mirrors = buildRequestMirrors({ version, method: "tools/call", params: { name: "jack.session.open" } });
     params["_meta"] = mirrors.meta;

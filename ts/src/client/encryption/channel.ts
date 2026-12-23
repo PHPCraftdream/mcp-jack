@@ -16,7 +16,7 @@ import type { SessionLease } from "./sessions.js";
 
 /** A request this client cannot encrypt, refused before it is signed or sent. */
 export function unencryptable(reason: string): JackError {
-  return new JackError(0, Code.ENCRYPTION_UNAVAILABLE, `jack client: the request cannot be encrypted: ${reason}`);
+  return new JackError(0, Code.ENCRYPTION_REQUIRED, `jack client: the request cannot be encrypted: ${reason}`);
 }
 
 /** The two calls of section 5.3, read from the bytes about to be signed, never from a caller's hint. */
@@ -123,24 +123,13 @@ export class RequestChannel {
   frames(requestSig: string): FrameOpener {
     const s2c = Buffer.from(this.#s2c);
     const sig = decodeBase64URLFixed(requestSig, 64);
-    const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
     let key: Buffer | undefined;
     return {
       start: (sid) => {
         key = streamKey(s2c, sig, decodeBase64URLFixed(sid, ID_BYTES));
         s2c.fill(0);
       },
-      open: (seq, data) => {
-        const plain = key === undefined ? undefined : openFrame(key, seq, data);
-        if (plain === undefined) return undefined;
-        try {
-          const text = utf8.decode(plain);
-          // A raw CR would end a line when the value is re-emitted as SSE.
-          return text.includes("\r") ? undefined : text;
-        } catch {
-          return undefined;
-        }
-      },
+      open: (seq, data) => (key === undefined ? undefined : openFrame(key, seq, data)?.toString("utf8")),
       close: () => {
         s2c.fill(0);
         key?.fill(0);

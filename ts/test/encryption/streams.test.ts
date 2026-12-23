@@ -78,15 +78,18 @@ test("enc1 stream: a signed value that does not decrypt ends the stream", () => 
   assert.throws(() => verifier.push(plain.frame("{}", NOW).bytes, 1), { code: "encryption_bad_response" });
 });
 
-test("enc1 stream: a decrypted value with a raw CR never reaches the re-emitted events", () => {
-  const { signer } = server();
-  const key = codec.streamKey(s2c, decodeBase64URLFixed(requestSig, 64), decodeBase64URLFixed(streamSid, 16));
-  const raw = new StreamSigner({ key: SERVER, requestSig, sid: streamSid, openerTs: NOW });
-  const verifier = client();
-  verifier.open(200, [["content-type", "text/event-stream"], ["jack-auth", signer.openAuthValue()]]);
-  const frame = raw.frame(codec.sealFrame(key, 0, Buffer.from("a\rdata: forged")), NOW);
-  assert.throws(() => verifier.push(frame.bytes, 1), { code: "encryption_bad_response" });
-});
+for (const [what, value] of [["empty", Buffer.alloc(0)], ["with a raw CR", Buffer.from("a\rdata: forged")],
+  ["not UTF-8", Buffer.from([0x22, 0xff, 0x22])]] as const) {
+  test(`enc1 stream: a decrypted value that is ${what} never reaches the re-emitted events`, () => {
+    const { signer } = server();
+    const key = codec.streamKey(s2c, decodeBase64URLFixed(requestSig, 64), decodeBase64URLFixed(streamSid, 16));
+    const raw = new StreamSigner({ key: SERVER, requestSig, sid: streamSid, openerTs: NOW });
+    const verifier = client();
+    verifier.open(200, [["content-type", "text/event-stream"], ["jack-auth", signer.openAuthValue()]]);
+    const frame = raw.frame(codec.sealFrame(key, 0, value), NOW);
+    assert.throws(() => verifier.push(frame.bytes, 1), { code: "encryption_bad_response" });
+  });
+}
 
 test("enc1 stream: a sequence number is never encrypted twice", () => {
   const { sealer } = server();

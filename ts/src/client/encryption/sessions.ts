@@ -207,6 +207,7 @@ export class ClientSessions {
       if (reply.status !== 200) {
         const { code, message } = parseErrorBody(reply.body);
         if (reply.status === 403 && code === Code.OPERATION_DENIED) return undefined;
+        if (reply.status < 400) throw badReply();
         throw new HTTPError(reply.status, code, message);
       }
       const result = openResult(reply.body);

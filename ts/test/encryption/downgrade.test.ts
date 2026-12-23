@@ -124,11 +124,11 @@ test("enc1: what cannot be encrypted is refused before it is signed or sent", as
     const signing = createSigningFetch({ ...w.config(ALICE, mode), signer: counted });
     if (mode === "optional") await signing(w.endpoint, { method: "POST", body: "{}" });
     const before = [signatures, w.received.length];
-    await assert.rejects(signing(w.endpoint), { code: "encryption_unavailable" });
+    await assert.rejects(signing(w.endpoint), { code: "encryption_required" });
     if (mode === "required") assert.deepEqual([signatures, w.received.length], before);
     for (const headers of [[["Mcp-Name", "a"], ["mcp-name", "b"]], [["mcp-name", "é"]], [["mcp-", "x"]]] as [string, string][][]) {
       const count = [signatures, w.received.length];
-      await assert.rejects(signing(w.endpoint, { method: "POST", headers, body: "{}" }), { code: "encryption_unavailable" });
+      await assert.rejects(signing(w.endpoint, { method: "POST", headers, body: "{}" }), { code: "encryption_required" });
       if (mode === "required") assert.deepEqual([signatures, w.received.length], count);
     }
   }
@@ -143,6 +143,39 @@ test("enc1: errors and inspection show no key and no content", async (context) =
   for (const dump of dumps) assert.ok(!dump.includes("c2s") && !dump.includes("s2c") && !dump.includes(MARKER), dump);
   await assert.rejects(client.signedRequest("tools/call", '{"name":"echo"}', [["mcp-x", `${MARKER}é`]]),
     (error: unknown) => !inspect(error).includes(MARKER));
+});
+
+for (const era of ["legacy", "modern"] as const) {
+  test(`enc1: the opening carries the caller's other headers and only its own Mcp-* (${era})`, async (context) => {
+    const w = await world(context, { encryption: "optional" });
+    const signing = createSigningFetch(w.config(ALICE, "required"));
+    const version = era === "modern" ? "2026-07-28" : "2025-11-25";
+    const meta = { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} };
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "echo", _meta: meta } });
+    await signing(w.endpoint, { method: "POST", body, headers: { authorization: "Bearer proxy", "x-route": "a",
+      accept: "application/json", "content-language": "en", "jack-extra": "1", "mcp-protocol-version": version,
+      "mcp-method": "tools/call", "mcp-name": "echo", "mcp-param-region": "west", "mcp-session-id": "s-1" } });
+    const open = w.received[0]!;
+    assert.equal(open.kind, "open");
+    assert.equal(open.headers["authorization"], "Bearer proxy");
+    assert.equal(open.headers["x-route"], "a");
+    assert.equal(open.headers["accept"], "application/json");
+    assert.equal(open.headers["content-type"], "application/json");
+    assert.equal(open.headers["content-language"], undefined);
+    assert.equal(open.headers["jack-extra"], undefined);
+    const mcp = Object.fromEntries(Object.entries(open.headers).filter(([name]) => name.startsWith("mcp-")));
+    assert.deepEqual(mcp, era === "modern"
+      ? { "mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": "jack.session.open" }
+      : { "mcp-protocol-version": version });
+  });
+}
+
+test("enc1: a verified opening answer that cannot be used is encryption_bad_response", async (context) => {
+  const w = await world(context, { encryption: "optional" });
+  for (const status of [200, 202]) {
+    const client = w.client(ALICE, "optional", { fetchImpl: async (_input, init) => forged(init, status, "operation_denied") });
+    await assert.rejects(client.callTool("echo"), { code: "encryption_bad_response" }, String(status));
+  }
 });
 
 /** A TCP relay that keeps both directions, like a proxy behind the TLS end. */

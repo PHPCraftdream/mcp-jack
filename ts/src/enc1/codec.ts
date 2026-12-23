@@ -2,6 +2,7 @@
  * Key schedule, envelopes and stream values of spec/candidate/session-encryption.md
  * sections 3.2 and 4, on node:crypto only. Every random value is an argument.
  */
+import { isUtf8 } from "node:buffer";
 import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman } from "node:crypto";
 import { decodeBase64URL, encodeBase64URL } from "../core/encoding.js";
 
@@ -208,7 +209,11 @@ const frameAad = (seq: number): string => `mcp-jack/enc1/stream\n${seq}`;
 export const sealFrame = (key: Uint8Array, seq: number, data: Uint8Array): string =>
   encodeBase64URL(seal(key, frameNonce(seq), frameAad(seq), data));
 
-/** undefined for a value that is not canonical base64url, does not decrypt or is empty (05 section 2.9). */
+/**
+ * undefined for a value that is not canonical base64url, does not decrypt, or
+ * holds what 05 sections 2.9 and 2.10 forbid: nothing, a raw CR (it would end a
+ * line when re-emitted as SSE) or bytes that are not UTF-8.
+ */
 export function openFrame(key: Uint8Array, seq: number, wire: string): Buffer | undefined {
   let sealed: Uint8Array;
   try {
@@ -217,7 +222,7 @@ export function openFrame(key: Uint8Array, seq: number, wire: string): Buffer | 
     return undefined;
   }
   const data = open(key, frameNonce(seq), frameAad(seq), sealed);
-  return data === undefined || data.length === 0 ? undefined : data;
+  return data === undefined || data.length === 0 || data.includes(0x0d) || !isUtf8(data) ? undefined : data;
 }
 
 /** The wire length of a data value of `bytes` decrypted bytes (section 4.4). */

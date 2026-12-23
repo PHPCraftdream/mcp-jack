@@ -112,5 +112,6 @@ test("enc1 vectors: stream frames", () => {
     assert.equal(codec.sealFrame(key, entry.seq, bytes(entry.data)), entry.wire, String(entry.seq));
     assert.deepEqual(codec.openFrame(key, entry.seq, entry.wire), bytes(entry.data), String(entry.seq));
   }
+  for (const name of ["raw-cr", "invalid-utf8"]) assert.ok(vectors.stream.open_errors.some((entry) => entry.name === name), name);
   for (const entry of vectors.stream.open_errors) assert.equal(codec.openFrame(key, entry.seq, entry.wire), undefined, entry.name);
 });

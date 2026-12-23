@@ -99,6 +99,10 @@ async function upstream(req: Request, executed: Executed[]): Promise<Response> {
   const tool = message.params?.name ?? "";
   executed.push({ encrypted: jackEncrypted(req), method: message.method ?? req.method, tool, headers: req.headers, body });
   if (message.id === undefined) return new Response(null, { status: 202 });
+  if (tool === "bodiless") {
+    const { status } = message.params?.arguments as { status: number };
+    return new Response(null, { status, headers: { "content-type": "application/json", "mcp-session-id": `${MARKER}-session` } });
+  }
   if (tool === "boom") throw new Error(`${MARKER} thrown`);
   if (tool === "large") return new Response("x".repeat(4096), { headers: { "content-type": "application/json" } });
   if (tool === "stream") {
