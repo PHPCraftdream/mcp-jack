@@ -99,7 +99,7 @@ fn exempt_calls_never_carry_the_mcp_session() {
         let arguments = if tool == "jack.enroll" {
             enrollment()
         } else {
-            json!({})
+            json!({"suite": "enc1", "public_key": encode_b64url(&[3; 32])})
         };
         request.body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": tool, "arguments": arguments}})
