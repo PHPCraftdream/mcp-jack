@@ -3,7 +3,11 @@
   "compilerOptions": {
     "rootDir": ".",
     "outDir": "dist-test",
-    "declaration": false
+    "declaration": false,
+    "paths": {
+      "mcp-jack": ["./src/index.ts"],
+      "mcp-jack/commands": ["./src/commands/index.ts"]
+    }
   },
   "include": ["src", "test"]
 }
