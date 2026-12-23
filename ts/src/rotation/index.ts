@@ -11,6 +11,7 @@ export type { RotationStoreOptions } from "./trust-store/store.js";
 export { RotationController, RotationRefreshCommittedError } from "./trust-store/controller.js";
 export type { RotationResponse, RotationRefreshResult } from "./trust-store/controller.js";
 export { RotationHTTPClient } from "./http/http.js";
+export type { RotationHTTPOptions } from "./http/http.js";
 export type { RotationHTTPReply } from "./http/http.js";
 export * from "./snapshot/server-state.js";
 export * from "./snapshot/server-key.js";

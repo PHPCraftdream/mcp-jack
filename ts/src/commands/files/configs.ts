@@ -1,4 +1,5 @@
 /** The three configurations of spec/07-commands.md section 5; parsing reads no other file. */
+import type { EncryptionMode } from "../../enc1/mode.js";
 import { checkDestination } from "../../client/transport/url-policy.js";
 import { validatePublicKey } from "../../core/ed25519.js";
 import { decodeBase64URLFixed, keyId } from "../../core/encoding.js";
@@ -17,6 +18,7 @@ export interface ClientConfig {
   readonly keyFormat: "raw-seed" | "private-envelope" | "credential";
   readonly timeoutMs: number;
   readonly modern: boolean;
+  readonly encryption: EncryptionMode;
 }
 
 export interface NonceConfig {
@@ -65,7 +67,7 @@ function pin(members: Members, keyName: string, kidName: string): { key: Uint8Ar
 }
 
 export function parseClientConfig(bytes: Uint8Array): ClientConfig {
-  const members = document(bytes, ["endpoint", "aud", "server_public_key", "server_kid", "key_file", "key_format", "call_timeout_ms"], ["era"]);
+  const members = document(bytes, ["endpoint", "aud", "server_public_key", "server_kid", "key_file", "key_format", "call_timeout_ms"], ["era", "encryption"]);
   const endpoint = textMember(members, "endpoint");
   checkDestination(endpoint);
   new URL(endpoint); // refuses what the string policy lets through and cannot be dialled
@@ -73,11 +75,13 @@ export function parseClientConfig(bytes: Uint8Array): ClientConfig {
   const server = pin(members, "server_public_key", "server_kid");
   const keyFormat = textMember(members, "key_format");
   const era = members.has("era") ? textMember(members, "era") : "legacy";
+  const encryption = members.has("encryption") ? textMember(members, "encryption") : "off";
+  if (encryption !== "off" && encryption !== "optional" && encryption !== "required") refuseDocument();
   if (aud === "" || (keyFormat !== "raw-seed" && keyFormat !== "private-envelope" && keyFormat !== "credential") ||
     (era !== "legacy" && era !== "modern" && era !== "auto")) refuseDocument();
   return { endpoint, aud, serverKey: server.key, serverPublicKey: server.publicKey, serverKid: server.kid,
     keyFile: pathMember(members, "key_file"), keyFormat, timeoutMs: integerMember(members, "call_timeout_ms", 100, 30000),
-    modern: era === "modern" };
+    modern: era === "modern", encryption };
 }
 
 export function parseNonceConfig(bytes: Uint8Array): NonceConfig {

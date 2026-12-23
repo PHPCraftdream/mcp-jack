@@ -11,6 +11,7 @@ import type { EnrollResult, Entry, InviteCreateParams, InviteCreateResult, Invit
 import type { Signer } from "./signing/signer.js";
 import { checkDestination } from "./transport/url-policy.js";
 import type { ClientEra } from "../modern/era.js";
+import type { EncryptionMode } from "../enc1/mode.js";
 import { decodeUtf8 } from "../modern/values.js";
 
 /** Any JSON value, exactly as JSON.parse can produce. */
@@ -43,6 +44,8 @@ export interface ClientConfig {
    * stays the byte-frozen 0.1.x tool call.
    */
   era?: ClientEra;
+  /** Candidate session encryption enc1 (see SigningFetchConfig.encryption); default "off". */
+  encryption?: EncryptionMode;
 }
 
 /** Narrow a decoded JsonValue (possibly absent under noUncheckedIndexedAccess) to a JSON object, if it is one. */
@@ -97,6 +100,7 @@ export class Client {
   readonly clock: Clock;
   /** Era this client speaks; "legacy" unless configured. */
   readonly era: ClientEra;
+  #encrypted: boolean;
   #base: URL;
   #fetch: SigningFetch;
   #nextID = 1;
@@ -131,6 +135,7 @@ export class Client {
     this.signer = config.signer;
     this.clock = config.clock ?? (() => Math.floor(Date.now() / 1000));
     this.era = config.era ?? "legacy";
+    this.#encrypted = config.encryption !== undefined && config.encryption !== "off";
     // Like Go's Config.HTTP, an injected fetchImpl is wrapped by OUR signing
     // layer instead of requiring the caller to pre-wrap it, so an unsigned
     // client is never silently accepted.
@@ -142,6 +147,7 @@ export class Client {
         ...(config.clock !== undefined ? { clock: config.clock } : {}),
         ...(config.nonceSource !== undefined ? { nonceSource: config.nonceSource } : {}),
         ...(config.windowSeconds !== undefined ? { windowSeconds: config.windowSeconds } : {}),
+        ...(config.encryption !== undefined ? { encryption: config.encryption } : {}),
       },
       config.fetchImpl ?? globalThis.fetch,
     );
@@ -183,7 +189,9 @@ export class Client {
     try {
       wire = JSON.parse(new TextDecoder().decode(raw)) as JsonValue;
     } catch (err) {
-      throw new Error(`jack client: decoding json-rpc response: ${err instanceof Error ? err.message : String(err)}`);
+      // The parser quotes its input, and the content of a session must not reach an error.
+      const detail = this.#encrypted ? "not valid JSON" : err instanceof Error ? err.message : String(err);
+      throw new Error(`jack client: decoding json-rpc response: ${detail}`);
     }
     const wireRecord = asRecord(wire);
 

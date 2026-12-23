@@ -38,6 +38,10 @@ import { bodyText, classifyBody } from "./internal/body.js";
 import { classifyModernRequest, INVALID_TOOL_NAME_MESSAGE, toolsCallNameInvalid } from "../modern/server.js";
 import type { ServerProfile } from "../modern/server.js";
 export { classifyBody } from "./internal/body.js";
+import { ENCRYPTION_GATE } from "../enc1/hooks.js";
+import { TOOL_SESSION_OPEN } from "./encryption/gate.js";
+import type { RequestGate } from "./encryption/gate.js";
+export { TOOL_SESSION_OPEN } from "./encryption/gate.js";
 export type { RpcKind, RpcMessage } from "./internal/body.js";
 
 // The signing string is signed over its UTF-8 encoding (Go: []byte(signing)).
@@ -178,6 +182,8 @@ export interface VerifyRequest {
    * "both" decide the era and refuse or forward before dispatch.
    */
   readonly profile?: ServerProfile;
+  /** @internal Set by jackFetchHandler when session encryption is configured. */
+  readonly [ENCRYPTION_GATE]?: RequestGate;
 }
 
 /** A spec 04 section 5 refusal: the signed JSON-RPC error a client verifies like any other response (S10). */
@@ -612,6 +618,14 @@ export class Verifier {
       return b;
     };
 
+    // enc1 section 6: after authentication, before any dispatch. Everything below reads the plaintext.
+    const gate = req[ENCRYPTION_GATE];
+    const admission = gate?.admit(req, auth.kid, auth.sig, now);
+    if (admission !== undefined) {
+      if (!("request" in admission)) return fail(admission.status, admission.code, admission.message);
+      req = admission.request;
+    }
+
     // Spec 04: a configured non-legacy profile runs the era decision and the
     // mirror rules here — after authentication and classification, before any
     // dispatch — so a refused request never reaches a native tool.
@@ -712,6 +726,9 @@ export class Verifier {
         tools = this.serverKeys;
       } else if (msg.tool === TOOL_WEBHOOK_KEY) {
         tools = this.webhookKey;
+      } else if (msg.tool === TOOL_SESSION_OPEN) {
+        // Undefined without encryption and inside an envelope: denied like an unknown tool.
+        tools = gate?.tools;
       } else if (!isNativeTool(msg.tool)) {
         // NO audit event: the call never reached a tool (spec 03 section 8).
         return fail(403, Code.OPERATION_DENIED, "operation is not permitted");

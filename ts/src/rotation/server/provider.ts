@@ -1,4 +1,5 @@
 import { validatePublicKey } from "../../core/ed25519.js";
+import { SIGNED_PLAINTEXT } from "../../enc1/hooks.js";
 import { encodeBase64URL, keyId } from "../../core/encoding.js";
 import { ROTATION_MAX_RETAINED_KEYS } from "../wire/chain.js";
 import type { RotationCheckpoint } from "../wire/chain.js";
@@ -44,7 +45,10 @@ export interface RotationResponseKeyRequest {
   readonly status: number;
   readonly tool: string;
   readonly requestSignature: string;
+  /** The bytes that are signed; an envelope when the request was encrypted. */
   readonly body: Uint8Array;
+  /** @internal enc1: the plaintext of `body`. */
+  readonly [SIGNED_PLAINTEXT]?: Uint8Array;
 }
 
 /** identity/time/lease are pinned before building the response; final is single-shot (Go server.ResponseKeyAuthorization). */
@@ -214,14 +218,16 @@ export class RotationServerProvider {
   /** Full envelope/parity parse before the signing-time clock; payload is not key authority (Go decodeNativeResponse). */
   private decodeNativeResponse(input: RotationResponseKeyRequest): DecodedRotationResult | undefined {
     if (input.tool !== TOOL_SERVER_KEY || input.status !== 200) return undefined;
-    if (!(input.body instanceof Uint8Array) || input.body.length > ROTATION_MAX_BODY_BYTES) return unavailable();
+    // An encrypted answer is signed as an envelope; the page check reads what was sealed into it.
+    const body = input[SIGNED_PLAINTEXT] ?? input.body;
+    if (!(body instanceof Uint8Array) || body.length > ROTATION_MAX_BODY_BYTES) return unavailable();
     try {
-      const root = parseCandidateJsonRaw(utf8.decode(input.body));
+      const root = parseCandidateJsonRaw(utf8.decode(body));
       const members = root.members;
       if (typeof root.value !== "object" || root.value === null || Array.isArray(root.value) || members === undefined) return unavailable();
       const id = members.get("id");
       if (id === undefined || (typeof id.value !== "string" && typeof id.value !== "number")) return unavailable();
-      return decodeRotationResult(input.body, id.value);
+      return decodeRotationResult(body, id.value);
     } catch {
       return unavailable();
     }

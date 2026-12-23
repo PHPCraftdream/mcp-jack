@@ -1,4 +1,10 @@
 import { parseRequestAuth } from "../../core/auth-header.js";
+import { RequestChannel, exemptCall } from "../../client/encryption/channel.js";
+import { ClientSessions } from "../../client/encryption/sessions.js";
+import { RESPONSE_OVERHEAD_BYTES } from "../../enc1/codec.js";
+import { OPEN_VERIFIED_BODY } from "../../enc1/hooks.js";
+import { encryptionMode } from "../../enc1/mode.js";
+import type { EncryptionMode } from "../../enc1/mode.js";
 import { randomNonce, signRequest } from "../../client/signing/auth.js";
 import type { Signer } from "../../client/signing/signer.js";
 import { checkDestination } from "../../client/transport/url-policy.js";
@@ -32,14 +38,23 @@ function capacity(snapshot: RotationTrustSnapshot, now: number): void {
   if (pending > 128 || retired > 1024) throw requestError("rotation_state_changed");
 }
 
+export interface RotationHTTPOptions {
+  /** Candidate session encryption enc1; default "off". Unknown values are refused. */
+  readonly encryption?: EncryptionMode;
+}
+
 /** Candidate single-attempt POST client; the caller owns the store and explicit refresh. */
 export class RotationHTTPClient {
   private readonly controller: RotationController;
   private readonly endpoint: URL;
   private readonly target: string;
   private readonly profile: Pick<RotationTrustSnapshot, "binding" | "window" | "checkpoint">;
+  readonly #sessions: ClientSessions | undefined;
 
-  constructor(private readonly store: RotationTrustStore, private readonly signer: Signer, private readonly timeoutMs: number) {
+  constructor(private readonly store: RotationTrustStore, private readonly signer: Signer, private readonly timeoutMs: number,
+    options: RotationHTTPOptions = {}) {
+    const mode = encryptionMode(options.encryption, "jack client: encryption");
+    this.#sessions = mode === "off" ? undefined : new ClientSessions(mode);
     try {
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw requestError("rotation_state_unknown");
       const snapshot = store.snapshot().snapshot;
@@ -61,9 +76,50 @@ export class RotationHTTPClient {
     return Buffer.from(encodeRotationTrustSnapshot(snapshot, this.profile.binding, this.profile.window, this.profile.checkpoint));
   }
 
+  /**
+   * The one request of a call, inside a session when encryption is on: then the
+   * session is opened first, and `encryption_session_unknown` is answered by one
+   * new session and one resend.
+   */
   private async send(body: Uint8Array, limit: number, deadline: RotationDeadline, expected?: RotationTrustSnapshot): Promise<RotationResponse> {
-    deadline.check();
+    const sessions = this.#sessions;
     if (!(body instanceof Uint8Array) || body.length > 1024 * 1024) throw requestError("rotation_result_invalid");
+    if (sessions === undefined || exemptCall("POST", body)) return this.post(body, limit, deadline, expected);
+    // The session is awaited first, so the caller's buffer is copied now.
+    const plain = Buffer.from(body);
+    for (let attempt = 0; ; attempt++) {
+      const lease = await sessions.lease({ aud: this.profile.binding.aud, kid: this.signer.kid(), endpoint: this.profile.binding.endpoint,
+        signal: deadline.controller.signal,
+        send: async (args) => {
+          const call = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+            params: { name: "jack.session.open", arguments: args } }));
+          const reply = await this.post(call, 64 * 1024, deadline);
+          // Verified with the rotation-known server keys, like every other answer.
+          return { status: reply.status, body: this.controller.verifyResponse(reply), requestSig: reply.requestSignature };
+        } });
+      if (lease === undefined) return this.post(plain, limit, deadline, expected);
+      const channel = RequestChannel.seal(lease, "POST", this.target, [["mcp-protocol-version", "2025-11-25"]], plain);
+      const response = await this.post(channel.envelope, limit + RESPONSE_OVERHEAD_BYTES, deadline, expected, true);
+      const open = (status: number, verified: Uint8Array): Uint8Array => {
+        const opened = channel.open(response.requestSignature, status, new Headers(), verified).body;
+        channel.close();
+        if (opened.length > limit) throw requestError("rotation_result_invalid");
+        return opened;
+      };
+      if (response.status === 409 && attempt === 0) {
+        const verified = this.controller.verifyResponse(response);
+        if (channel.open(response.requestSignature, response.status, new Headers(), verified).sessionUnknown) {
+          channel.close();
+          continue;
+        }
+      }
+      return { ...response, [OPEN_VERIFIED_BODY]: open };
+    }
+  }
+
+  private async post(body: Uint8Array, limit: number, deadline: RotationDeadline, expected?: RotationTrustSnapshot,
+    encrypted = false): Promise<RotationResponse> {
+    deadline.check();
     const owned = Buffer.from(body);
     const snapshot = this.store.snapshot().snapshot;
     if (expected !== undefined && !this.encoded(snapshot).equals(this.encoded(expected))) throw requestError("rotation_state_changed");
@@ -76,7 +132,7 @@ export class RotationHTTPClient {
     capacity(snapshot, dispatch.highWater);
     if (Math.abs(dispatch.highWater - auth.ts) > this.profile.window) throw requestError("timestamp_out_of_window");
     deadline.check();
-    return exchange(this.endpoint, this.target, header, auth.sig, owned, limit, deadline);
+    return exchange(this.endpoint, this.target, header, auth.sig, owned, limit, deadline, encrypted);
   }
 
   /** Exactly one POST; an ordinary response does not extend trust automatically. */

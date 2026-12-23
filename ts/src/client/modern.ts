@@ -465,6 +465,8 @@ export class ModernClient {
       const reply = await this.#client.signedRequest(DISCOVER_METHOD, paramsText, mirrors.headers);
       probe = { verified: true, status: reply.status, ...(reply.bodyText !== "" ? { bodyText: reply.bodyText } : {}) };
     } catch (err) {
+      // An encryption refusal is not an era signal: the caller needs its code.
+      if (err instanceof HTTPError || (err instanceof JackError && err.code.startsWith("encryption_"))) throw err;
       // A verification failure still says "unverified"; a network failure says nothing at all.
       if (!(err instanceof JackError) && !(err instanceof UnauthenticatedResponseError)) {
         return { era: "none", action: "abort", reason: "no_era_signal" };
