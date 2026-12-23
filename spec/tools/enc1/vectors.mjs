@@ -213,6 +213,8 @@ function streamCases(s) {
       { name: "plain-json", seq: 0, wire: "{}", error },
       { name: "padded-base64", seq: 0, wire: `${wire}=`, error },
       { name: "short", seq: 0, wire: b64u(Buffer.alloc(15)), error },
+      { name: "raw-cr", seq: 0, wire: ref.sealFrame(key, 0, text('{"a":\r1}')), error },
+      { name: "invalid-utf8", seq: 0, wire: ref.sealFrame(key, 0, Buffer.from([0x22, 0xff, 0x22])), error },
       { name: "empty-message", seq: 0, wire: ref.sealFrame(key, 0, Buffer.alloc(0)), error },
     ],
   };
