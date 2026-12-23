@@ -21,6 +21,7 @@ The handler answers:
 | `GET` | `200`, `application/json`, body `{}` |
 | a message without `id` | `202`, empty body |
 | tool `app.fail` | `403`, `{"error":{"code":"application_denied","message":<arguments.text>}}` |
+| tool `app.unknown-session` | `409`, `{"error":{"code":"encryption_session_unknown","message":""}}` |
 | tool `app.stream` | `text/event-stream` with two `data` events: the notification `{"jsonrpc":"2.0","method":"notifications/progress","params":{"message":<arguments.text>}}` and the result `{"jsonrpc":"2.0","id":<id>,"result":{"text":<arguments.text>}}` |
 | any other tool | `200`, header `Mcp-Session-Id: <arguments.text>`, a tool result whose `structuredContent` is `{"text":<arguments.text>,"version":V,"session":S,"method":M,"name":N}`: the request headers `MCP-Protocol-Version`, `Mcp-Session-Id`, `Mcp-Method` and `Mcp-Name`, or `null` |
 

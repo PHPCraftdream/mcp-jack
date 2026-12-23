@@ -68,6 +68,11 @@ fn answer(parts: &http::request::Parts, body: &[u8]) -> Reply {
             &[JSON],
             json!({"error": {"code": "application_denied", "message": text}}).to_string(),
         ),
+        "app.unknown-session" => reply(
+            409,
+            &[JSON],
+            json!({"error": {"code": "encryption_session_unknown", "message": ""}}).to_string(),
+        ),
         "app.stream" => {
             let progress = json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"message": text}});
             let result = json!({"jsonrpc": "2.0", "id": id, "result": {"text": text}});

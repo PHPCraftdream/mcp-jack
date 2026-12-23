@@ -124,10 +124,10 @@ SSRF controls require HTTPS, validate URL and literal-host syntax, resolve at de
 |---|---|---|
 | Reading traffic at a proxy | ChaCha20-Poly1305 under keys known to both ends only. | `kid`, times, method, target, status, sizes, timing and other HTTP headers. Enrollment shows the name and public key. |
 | Key substitution in the opening | The request signature covers the client's X25519 key, the response signature the server's; both are in the key derivation. | A stolen signing key lets its holder open new sessions as its owner. |
-| Later theft of a signing key | Session keys come from fresh X25519 keys that are never stored. | Memory of a live process holds session keys for up to one hour; erasure is best effort in Go and TypeScript and incomplete in Rust. No protection against a future quantum computer. |
+| Later theft of a signing key | Session keys come from fresh X25519 keys that are never stored. | Memory of a live process holds session keys for up to one hour, in Rust until the first request after that; erasure is best effort in all three SDKs. No protection against a future quantum computer. |
 | Switching encryption off | `optional` goes on in the clear only after a verified, signed refusal of its own opening; `required` never does. | An attacker can block the connection. An `optional` side accepts a peer that does not encrypt; only `required` on both sides forces encryption. |
 | Replay, reordering, moving a message | Every envelope is signed and its nonce consumed as before; additional data binds method, target, session, status and request signature; each message has its own key. | None beyond those of the signed protocol. |
-| Exhausting the server | Opening needs a registered key; sessions are limited per key and in total, and live in memory only. | A registered user can hold its own quota; with many keys the total limit refuses new sessions with `429`. |
+| Exhausting the server | Opening needs a registered key; sessions are limited per user and in total, and live in memory only; key rotation does not raise the limit. | With many registered users the total limit can refuse new sessions with `429`. |
 
 The parts are standard, the combination is our own. It has had no independent cryptographic review.
 

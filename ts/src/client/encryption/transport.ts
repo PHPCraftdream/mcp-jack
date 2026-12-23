@@ -24,6 +24,13 @@ export function sessionsOf(config: { readonly encryption?: EncryptionMode }): { 
   return store;
 }
 
+/** The URL a session belongs to: a fragment is never sent. */
+export function sessionEndpoint(url: URL): string {
+  const endpoint = new URL(url.href);
+  endpoint.hash = "";
+  return endpoint.href;
+}
+
 export interface Outbound {
   readonly method: string;
   readonly url: URL;
@@ -54,7 +61,7 @@ export function methodRefusal(store: { readonly mode: EncryptionMode; readonly s
 export async function sealOutbound(
   store: { readonly mode: EncryptionMode; readonly sessions: ClientSessions },
   request: Outbound,
-  who: { readonly aud: string; readonly kid: string },
+  who: { readonly aud: string; readonly kid: string; readonly serverKid: string },
   send: SendOpen,
   signal: AbortSignal | null | undefined,
 ): Promise<RequestChannel | undefined> {
@@ -70,9 +77,7 @@ export async function sealOutbound(
     if (!(error instanceof JackError) || store.mode === "required") throw error;
     refusal = error;
   }
-  const endpoint = new URL(request.url.href);
-  endpoint.hash = "";
-  const lease = await store.sessions.lease({ ...who, endpoint: endpoint.href, send, signal });
+  const lease = await store.sessions.lease({ ...who, endpoint: sessionEndpoint(request.url), send, signal });
   if (lease === undefined) return undefined;
   if (inner === undefined) throw refusal as JackError;
   return RequestChannel.seal(lease, request.method, request.url.pathname + request.url.search, inner, request.body);

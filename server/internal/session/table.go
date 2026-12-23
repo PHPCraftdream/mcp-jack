@@ -21,8 +21,8 @@ import (
 type Limits struct {
 	// Lifetime of a session, whole seconds from 1 to 3600; default 3600.
 	Lifetime time.Duration
-	// PerKey is the number of sessions of one key; the oldest is dropped for a
-	// new one. Default 8.
+	// PerKey is the number of sessions of one registered user, all of whose keys
+	// share it; the oldest is dropped for a new one. Default 8.
 	PerKey int
 	// Total is the number of sessions; a further open is refused with 429.
 	// Default 4096.
@@ -52,6 +52,7 @@ func (l Limits) Normalize() (Limits, error) {
 type entry struct {
 	keys    enc1.Keys
 	kid     string
+	owner   string
 	expires int64
 	timer   *time.Timer
 }
@@ -63,13 +64,14 @@ type Table struct {
 	// now is the server's monotone effective time in Unix seconds.
 	now      func() int64
 	sessions map[enc1.SID]*entry
-	// byKid lists the sessions of one key, oldest first.
-	byKid map[string][]enc1.SID
+	// byOwner lists the sessions of one registry name, oldest first. Key
+	// rotation keeps the name, so it cannot be used to exceed the limit.
+	byOwner map[string][]enc1.SID
 }
 
 // NewTable returns a table for normalized limits.
 func NewTable(limits Limits, now func() int64) *Table {
-	return &Table{limits: limits, now: now, sessions: map[enc1.SID]*entry{}, byKid: map[string][]enc1.SID{}}
+	return &Table{limits: limits, now: now, sessions: map[enc1.SID]*entry{}, byOwner: map[string][]enc1.SID{}}
 }
 
 // remove erases one session; the caller holds mu.
@@ -81,11 +83,11 @@ func (t *Table) remove(sid enc1.SID) {
 	e.keys.Erase()
 	e.timer.Stop()
 	delete(t.sessions, sid)
-	rest := slices.DeleteFunc(t.byKid[e.kid], func(other enc1.SID) bool { return other == sid })
+	rest := slices.DeleteFunc(t.byOwner[e.owner], func(other enc1.SID) bool { return other == sid })
 	if len(rest) == 0 {
-		delete(t.byKid, e.kid)
+		delete(t.byOwner, e.owner)
 	} else {
-		t.byKid[e.kid] = rest
+		t.byOwner[e.owner] = rest
 	}
 }
 
@@ -121,19 +123,19 @@ func (t *Table) Len() int {
 	return len(t.sessions)
 }
 
-func (t *Table) insert(kid string, keys enc1.Keys) error {
+func (t *Table) insert(owner, kid string, keys enc1.Keys) error {
 	now := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.sweep(now)
-	for len(t.byKid[kid]) >= t.limits.PerKey {
-		t.remove(t.byKid[kid][0])
+	for len(t.byOwner[owner]) >= t.limits.PerKey {
+		t.remove(t.byOwner[owner][0])
 	}
 	if len(t.sessions) >= t.limits.Total {
 		return &jack.Error{HTTPStatus: 429, Code: jack.CodeSessionLimitExceeded, Message: "no further session can be opened"}
 	}
 	sid := keys.SID
-	e := &entry{keys: keys, kid: kid, expires: now + int64(t.limits.Lifetime/time.Second)}
+	e := &entry{keys: keys, kid: kid, owner: owner, expires: now + int64(t.limits.Lifetime/time.Second)}
 	// Erases at expiry even when no request arrives.
 	e.timer = time.AfterFunc(t.limits.Lifetime+time.Second, func() {
 		now := t.now()
@@ -142,14 +144,16 @@ func (t *Table) insert(kid string, keys enc1.Keys) error {
 		t.sweep(now)
 	})
 	t.sessions[sid] = e
-	t.byKid[kid] = append(t.byKid[kid], sid)
+	t.byOwner[owner] = append(t.byOwner[owner], sid)
 	return nil
 }
 
 // Call is the authenticated jack.session.open call.
 type Call struct {
-	Aud        string
-	Kid        string
+	Aud string
+	Kid string
+	// Owner is what the per-key limit counts: the stable name of the caller.
+	Owner      string
 	RequestSig string
 	Arguments  json.RawMessage
 }
@@ -192,7 +196,7 @@ func (t *Table) Open(call Call) (map[string]any, *jack.Error) {
 		return nil, &jack.Error{HTTPStatus: 400, Code: jack.CodeKeyRejected, Message: "the public key is not acceptable"}
 	}
 	defer keys.Erase()
-	if err := t.insert(call.Kid, keys); err != nil {
+	if err := t.insert(call.Owner, call.Kid, keys); err != nil {
 		var refused *jack.Error
 		if errors.As(err, &refused) {
 			return nil, refused

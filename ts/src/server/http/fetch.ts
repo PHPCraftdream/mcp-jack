@@ -745,7 +745,9 @@ export function jackFetchHandler(config: HandlerConfig, next: (req: Request) => 
 
     const headers = new Headers(resp.headers);
     headers.delete("content-length");
-    return responder.signed(resp.status, headers, respBody, res.requestSig, res.tool, channel, resp.statusText);
+    return responder.signed(resp.status, headers, respBody, res.requestSig, res.tool, channel,
+      // The reason phrase is the handler's text and travels outside an envelope.
+      channel === undefined ? resp.statusText : "");
   }
 
   function internalError(res: VerifyResult, channel: ResponseChannel): Response {

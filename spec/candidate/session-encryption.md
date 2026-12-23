@@ -81,9 +81,9 @@ The server `kid` is not in `T`, because with key rotation it is chosen only when
 
 ### 3.3 Session state
 
-- A session belongs to the `kid` that opened it and lives in memory only. It MUST NOT be written to disk. A restart ends all sessions.
-- The server MUST bound sessions per `kid` (default 8, the oldest is dropped) and in total (default 4096, a further open is `429 session_limit_exceeded`).
-- The client SHOULD open a new session before `expires_in` runs out. At expiry each side erases the keys. A stream that is already open keeps its own key (section 4.4) and ends by its own rules.
+- A session belongs to the `kid` that opened it, on the client also to the endpoint, the `aud` and the pinned server key. It lives in memory only. It MUST NOT be written to disk. A restart ends all sessions.
+- The server MUST bound sessions per registered user, counted by the registry name, which key rotation keeps (default 8, the oldest is dropped) and in total (default 4096, a further open is `429 session_limit_exceeded`).
+- The client SHOULD open a new session before `expires_in` runs out. An expired session is unusable at once, and each side erases its keys at expiry or, without a timer, at the latest with the next authenticated request (server) or the next request (client) it handles. A stream that is already open keeps its own key (section 4.4) and ends by its own rules.
 - Several server instances behind one `aud` MUST route a session to the instance that holds it, as they already must for nonces.
 
 ## 4. Encrypted messages
@@ -177,6 +177,8 @@ After authentication (01 steps 1-8) a request that is not an envelope is refused
 - `jack.session.open`;
 - `jack.enroll`, since an unregistered key cannot open a session. It carries no secret (03 section 3.2), but the name and public key are visible.
 
+The client sends `jack.enroll` in the clear only when `params` holds an enrollment and nothing else: exactly the four arguments of 03 section 3.2 with their formats, and at most the `_meta` that [04](../04-modern-profile.md) requires, with empty client capabilities. Any other call of that name is encrypted like an ordinary one. Neither exempt call carries `Mcp-Session-Id`.
+
 The refusal protects the server's answers and stops misconfigured clients. It cannot take back a request that a client has already sent in the clear; only the client's own `required` prevents that.
 
 ### 5.4 `required` client
@@ -201,8 +203,8 @@ All these refusals are signed. Those of steps 1-4 are plain JSON, because no ses
 
 | Status | `code` | Client reaction |
 |---|---|---|
-| 403 | `encryption_required` | Error to the caller. |
-| 409 | `encryption_session_unknown` | The request was not executed: open a new session and resend it once, encrypted and signed anew. |
+| 403 | `encryption_required` | Error to the caller. An `optional` client forgets a remembered "not supported", so its next request opens a session. |
+| 409 | `encryption_session_unknown` | The request was not executed: open a new session and resend it once, encrypted and signed anew. Only the plain refusal counts; the same code inside an envelope is an answer of the application. |
 | 400 | `decryption_failed` | Error, no resend. |
 | 429 | `session_limit_exceeded` | Error, no resend. |
 
@@ -214,6 +216,8 @@ Client, for the answer to an encrypted request: verify the signature, then decry
 | `encryption_required` | Refused locally, nothing was sent: the request may not go out in the clear and cannot be encrypted (another method than `POST`, answered as in 5.4, or headers that `H` cannot carry). |
 | `encryption_plaintext_response` | A verified answer that had to be encrypted is not. |
 | `encryption_bad_response` | A response or frame does not decrypt or violates 4.1 or 4.4, or the verified answer to `jack.session.open` is not usable. |
+
+*Informative* — with volatile nonces a restarted server cannot tell a replayed envelope from a new one. An attacker who withholds an answer and replays the request after a restart, inside the time window, can therefore cause a resend of a request that was executed. Plain requests have the same limit; durable nonces remove it.
 
 Errors and logs MUST NOT contain keys, plaintext or the shared secret.
 

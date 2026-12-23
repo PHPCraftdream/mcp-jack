@@ -356,11 +356,51 @@ const replayScenario = {
   },
 };
 
+/** An application answer that looks like the server's own refusal is not one. */
+const applicationConflictScenario = {
+  id: 'sessions/application-conflict',
+  async run(world) {
+    const server = await world.server('required');
+    const answer = await world.client('required')(legacy('app.unknown-session', MARK.text));
+    same([answer.status, answer.code], [409, 'encryption_session_unknown'], 'application conflict');
+    same(server.executed().length, 1, 'calls of the handler');
+    same(kindsFrom(world.recorder, 0), ['open', 'envelope'], 'requests');
+  },
+};
+
+const requirementScenario = {
+  id: 'downgrade/optional/server-starts-to-require',
+  async run(world) {
+    await world.server('off');
+    const run = world.client('optional');
+    checkEcho(await run(ECHO));
+    const server = await world.server('required');
+    const refused = await run(ECHO);
+    same([refused.status, refused.code], [403, 'encryption_required'], 'first call after the change');
+    checkEcho(await run(ECHO), 'second call after the change');
+    same(kindsFrom(world.recorder, 0), ['open', 'plain', 'plain', 'open', 'envelope'], 'requests');
+    same(server.executed().length, 1, 'calls of the handler');
+  },
+};
+
+/** The name of an exempt call does not let other content out. */
+const enrollScenario = {
+  id: 'enroll-with-other-content',
+  async run(world) {
+    await world.server('required');
+    const answer = await world.client('required')(legacy('jack.enroll', MARK.text));
+    ensure(answer.status >= 400, `unexpected answer ${text(answer)}`);
+    same(kindsFrom(world.recorder, 0), ['open', 'envelope'], 'requests');
+    checkHidden(world.recorder);
+  },
+};
+
 function scenarios() {
   return [
     ...MODES.flatMap((client) => MODES.map((server) => modeScenario(client, server))),
     ...['optional', 'required'].flatMap((mode) => Object.keys(FAULTS).map((fault) => downgradeScenario(mode, fault))),
     restartScenario('optional'), restartScenario('required'), evictionScenario, expiryScenario, replayScenario,
+    applicationConflictScenario, requirementScenario, enrollScenario,
   ];
 }
 

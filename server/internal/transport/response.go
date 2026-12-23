@@ -625,9 +625,9 @@ func (h *handler) writeStreamUnavailable(w http.ResponseWriter, res verify.Resul
 	writeError(w, http.StatusServiceUnavailable, "rotation_state_unavailable", "response authorization unavailable")
 }
 
-// streamIdentity is the concurrency key of 3.3: the stable registry name of the
-// caller, else its kid, else the authenticated kid.
-func streamIdentity(res verify.Result) string {
+// callerName is what per-user limits count (05 section 3.3, enc1 section 3.3):
+// the stable registry name of the caller, else its kid, else the authenticated kid.
+func callerName(res verify.Result) string {
 	if res.Identity != nil {
 		if name := res.Identity.Name(); name != "" {
 			return name

@@ -21,7 +21,7 @@ No other new dependency. The codec (key schedule, envelopes, plaintext format, f
 | Server | field `Encryption` of the handler config, plus session limits | the matching builder or config member | option `encryption`, plus session limits |
 | Handler | accessor telling that the request was encrypted, next to the identity accessor | same | same |
 
-The zero value is off, and an unknown mode is a construction error. Session limits: lifetime (1..3600 s, default 3600), sessions per key (default 8), sessions in total (default 4096). Errors use the codes of section 6 of the spec.
+The zero value is off, and an unknown mode is a construction error. Session limits: lifetime (1..3600 s, default 3600), sessions per user (default 8), sessions in total (default 4096). Errors use the codes of section 6 of the spec.
 
 ## Client rules
 
@@ -39,7 +39,7 @@ The zero value is off, and an unknown mode is a construction error. Session limi
 3. A response is encrypted after its final status and body are known and immediately before it is signed. No path answers an opened envelope in the clear: `reject`, native results, era refusals, `501`, `502`, `429` and internal errors included.
 4. With the durable nonce profile and with key rotation the signing gates see the encrypted body, that is, the bytes that are signed. The request to a rotating key provider also carries the plaintext, because the provider checks the `jack.server.key` page.
 5. The session table is checked against the server's monotone effective time, so a clock step back does not revive a session.
-6. Removing or rotating a user key makes its sessions unusable at once, because the request no longer authenticates. Its table entries may wait for expiry.
+6. Removing or rotating a user key makes its sessions unusable at once, because the request no longer authenticates. Its table entries may wait for expiry, because the limit is counted per registry name and not per key.
 
 ## Configuration of the services
 

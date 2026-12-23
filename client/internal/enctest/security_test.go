@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,6 +118,42 @@ func TestEnrollIsExempt(t *testing.T) {
 	}
 }
 
+// Only an enrollment and nothing else goes out under its name.
+func TestEnrollExemptionCarriesNothingElse(t *testing.T) {
+	w := newWorld(t, required)
+	key, proof := jack.EncodeBase64URL(make([]byte, 32)), jack.EncodeBase64URL(make([]byte, 64))
+	exact := `"invite_key":"` + key + `","invite_proof":"` + proof + `","name":"carol","public_key":"` + key + `"`
+	for name, c := range map[string]struct {
+		params string
+		plain  bool
+	}{
+		"exact":            {`"name":"jack.enroll","arguments":{` + exact + `}`, true},
+		"extra argument":   {`"name":"jack.enroll","arguments":{` + exact + `,"note":"` + argMark + `"}`, false},
+		"content in name":  {`"name":"jack.enroll","arguments":{` + strings.Replace(exact, "carol", argMark+" x", 1) + `}`, false},
+		"content in proof": {`"name":"jack.enroll","arguments":{` + strings.Replace(exact, proof, argMark, 1) + `}`, false},
+		"extra parameter":  {`"name":"jack.enroll","arguments":{` + exact + `},"note":"` + argMark + `"`, false},
+		"content in _meta": {`"name":"jack.enroll","arguments":{` + exact + `},"_meta":{"note":"` + argMark + `"}`, false},
+	} {
+		before := len(w.tape.exchanges())
+		request, err := http.NewRequest(http.MethodPost, w.url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{`+c.params+`}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Mcp-Session-Id", sessMark)
+		response, err := w.transport(jack.EncryptionRequired, w.signer).RoundTrip(request)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		_ = response.Body.Close()
+		got := w.tape.exchanges()[before:]
+		if last := got[len(got)-1]; last.isEnvelope() == c.plain {
+			t.Errorf("%s: sent plain = %v", name, !last.isEnvelope())
+		}
+	}
+	w.tape.noSecrets(t)
+}
+
 // Rotation works inside a session, and the new key opens its own.
 func TestKeyRotationInsideSession(t *testing.T) {
 	w := newWorld(t, required)
@@ -193,6 +230,30 @@ func TestExpiryRestartAndLimits(t *testing.T) {
 
 	w.restart(config)
 	w.expect("restart", send(third), 409, jack.CodeEncryptionSessionUnknown)
+}
+
+// The limit is that of a user: a new key does not bring new sessions.
+func TestKeyRotationDoesNotRaiseTheSessionLimit(t *testing.T) {
+	w := newWorld(t, server.HandlerConfig{Encryption: jack.EncryptionRequired, Sessions: server.SessionLimits{PerKey: 2, Total: 3}})
+	bob := w.register("bob")
+	for range 4 {
+		for range 2 {
+			if _, answer := w.open(w.signer); answer.status != 200 {
+				t.Fatal(answer.status, answer.code())
+			}
+		}
+		fresh, err := client.GenerateSigner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.client(jack.EncryptionRequired, client.EraLegacy).RotateKey(t.Context(), fresh); err != nil {
+			t.Fatal(err)
+		}
+		w.signer = fresh
+	}
+	if _, answer := w.open(bob); answer.status != 200 {
+		t.Fatal("another user is locked out:", answer.status, answer.code())
+	}
 }
 
 func TestModeOffIsUnchanged(t *testing.T) {

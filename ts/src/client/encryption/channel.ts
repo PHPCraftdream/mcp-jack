@@ -10,6 +10,7 @@ import { ENCRYPTED_CONTENT_TYPE, ID_BYTES, isResponseEnvelope, openFrame, openRe
 import type { FrameOpener } from "../../enc1/hooks.js";
 import { decodePlaintext, encodePlaintext } from "../../enc1/plaintext.js";
 import type { HeaderPairs } from "../../enc1/plaintext.js";
+import { validName } from "../../core/syntax.js";
 import { classifyBody } from "../../server/internal/body.js";
 import { parseErrorBody } from "../errors.js";
 import type { SessionLease } from "./sessions.js";
@@ -23,7 +24,35 @@ export function unencryptable(reason: string): JackError {
 export function exemptCall(method: string, body: Uint8Array): boolean {
   if (method !== "POST") return false;
   const message = classifyBody(body);
-  return message?.method === "tools/call" && (message.tool === "jack.session.open" || message.tool === "jack.enroll");
+  return message?.method === "tools/call" && (message.tool === "jack.session.open" || (message.tool === "jack.enroll" && isEnrollment(body)));
+}
+
+const ENROLLMENT_BYTES = { public_key: 32, invite_key: 32, invite_proof: 64 } as const;
+
+/** Params that hold an enrollment (03 section 3.2) and nothing else, so that no other content can leave under its name. */
+function isEnrollment(body: Uint8Array): boolean {
+  const { params } = JSON.parse(new TextDecoder().decode(body)) as { params: { [name: string]: unknown } };
+  const args = params["arguments"] as { [name: string]: unknown } | null | undefined;
+  if (typeof args !== "object" || args === null || Object.keys(args).length !== 4) return false;
+  if (Object.keys(params).some((name) => name !== "name" && name !== "arguments" && name !== "_meta")) return false;
+  if ("_meta" in params && !isModernMeta(params["_meta"])) return false;
+  if (typeof args["name"] !== "string" || !validName(args["name"])) return false;
+  try {
+    for (const [name, size] of Object.entries(ENROLLMENT_BYTES)) decodeBase64URLFixed(args[name] as string, size);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The `_meta` object the SDK itself sends with a call. */
+function isModernMeta(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Object.keys(value).length !== 2) return false;
+  const meta = value as { [name: string]: unknown };
+  const version = meta["io.modelcontextprotocol/protocolVersion"];
+  const capabilities = meta["io.modelcontextprotocol/clientCapabilities"];
+  return typeof version === "string" && validName(version) && typeof capabilities === "object" && capabilities !== null &&
+    !Array.isArray(capabilities) && Object.keys(capabilities).length === 0;
 }
 
 /** The `Mcp-*` headers that move into `H`; throws when they cannot be carried. */

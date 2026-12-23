@@ -88,7 +88,8 @@ export class RotationHTTPClient {
     // The session is awaited first, so the caller's buffer is copied now.
     const plain = Buffer.from(body);
     for (let attempt = 0; ; attempt++) {
-      const lease = await sessions.lease({ aud: this.profile.binding.aud, kid: this.signer.kid(), endpoint: this.profile.binding.endpoint,
+      const owner = { aud: this.profile.binding.aud, kid: this.signer.kid(), endpoint: this.profile.binding.endpoint, serverKid: this.profile.checkpoint.kid };
+      const lease = await sessions.lease({ ...owner,
         signal: deadline.controller.signal,
         send: async (args) => {
           const call = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
@@ -97,7 +98,11 @@ export class RotationHTTPClient {
           // Verified with the rotation-known server keys, like every other answer.
           return { status: reply.status, body: this.controller.verifyResponse(reply), requestSig: reply.requestSignature };
         } });
-      if (lease === undefined) return this.post(plain, limit, deadline, expected);
+      if (lease === undefined) {
+        const response = await this.post(plain, limit, deadline, expected);
+        if (response.status === 403) sessions.notePlainAnswer(owner, response.status, this.controller.verifyResponse(response));
+        return response;
+      }
       const channel = RequestChannel.seal(lease, "POST", this.target, [["mcp-protocol-version", "2025-11-25"]], plain);
       const response = await this.post(channel.envelope, limit + RESPONSE_OVERHEAD_BYTES, deadline, expected, true);
       const open = (status: number, verified: Uint8Array): Uint8Array => {

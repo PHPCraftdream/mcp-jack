@@ -66,8 +66,53 @@ func Exempt(method string, body []byte) bool {
 	}
 	message, _ := value.(map[string]any)
 	params, _ := message["params"].(map[string]any)
-	name := params["name"]
-	return message["jsonrpc"] == "2.0" && message["method"] == "tools/call" && (name == enc1.ToolOpen || name == enc1.ToolEnroll)
+	if message["jsonrpc"] != "2.0" || message["method"] != "tools/call" {
+		return false
+	}
+	return params["name"] == enc1.ToolOpen || params["name"] == enc1.ToolEnroll && isEnrollment(params)
+}
+
+// isEnrollment reports params that hold an enrollment (03 section 3.2) and
+// nothing else, so that no other content can leave under its name.
+func isEnrollment(params map[string]any) bool {
+	arguments, _ := params["arguments"].(map[string]any)
+	for member := range params {
+		if member != "name" && member != "arguments" && member != "_meta" {
+			return false
+		}
+	}
+	if _, modern := params["_meta"]; modern && !isModernMeta(params["_meta"]) {
+		return false
+	}
+	name, _ := arguments["name"].(string)
+	if len(arguments) != 4 || !jack.ValidName(name) {
+		return false
+	}
+	for member, size := range map[string]int{"public_key": 32, "invite_key": 32, "invite_proof": 64} {
+		text, _ := arguments[member].(string)
+		if _, err := jack.DecodeBase64URLFixed(text, size); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// isModernMeta reports the _meta object the SDK itself sends with a call.
+func isModernMeta(value any) bool {
+	meta, _ := value.(map[string]any)
+	version, _ := meta["io.modelcontextprotocol/protocolVersion"].(string)
+	capabilities, ok := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+	return len(meta) == 2 && jack.ValidName(version) && ok && len(capabilities) == 0
+}
+
+// plain sends the request in the clear. A server that then asks for encryption
+// is no longer remembered as one without it; nothing is repeated.
+func (p Plan) plain(header http.Header) (Reply, error) {
+	reply, err := p.Send(header, p.Body, nil)
+	if err == nil && reply.Stream == nil && reply.Status == http.StatusForbidden && errorCode(reply.Body) == jack.CodeEncryptionRequired {
+		p.Cache.Forget(p.Key)
+	}
+	return reply, err
 }
 
 func cannotEncrypt(reason string) error {
@@ -88,7 +133,10 @@ func methodRefused() Reply {
 // Do sends the call of p, encrypted whenever its mode and the server allow it.
 func (p Plan) Do(ctx context.Context) (Reply, error) {
 	if Exempt(p.Method, p.Body) {
-		return p.Send(p.Header, p.Body, nil)
+		// Neither call belongs to an MCP session, whose id must not be shown.
+		header := p.Header.Clone()
+		header.Del("Mcp-Session-Id")
+		return p.plain(header)
 	}
 	required := p.Mode == jack.EncryptionRequired
 	headers, headerErr := enc1.Collect(p.Header, false)
@@ -102,7 +150,7 @@ func (p Plan) Do(ctx context.Context) (Reply, error) {
 		}
 	}
 	if p.Method != http.MethodPost {
-		return p.Send(p.Header, p.Body, nil)
+		return p.plain(p.Header)
 	}
 	for attempt := 0; ; attempt++ {
 		keys, err := p.Cache.get(ctx, p.Key, required, p.Now, p.open)
@@ -110,7 +158,7 @@ func (p Plan) Do(ctx context.Context) (Reply, error) {
 			return Reply{}, err
 		}
 		if keys == nil {
-			return p.Send(p.Header, p.Body, nil)
+			return p.plain(p.Header)
 		}
 		if headerErr != nil {
 			return Reply{}, cannotEncrypt("an Mcp header is repeated or invalid")

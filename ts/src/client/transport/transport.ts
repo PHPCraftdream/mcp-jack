@@ -1,5 +1,6 @@
 /** Signing, response-verifying fetch wrapper (spec 01 sections 4 and 5; port of Go client/transport.go). */
 import { rememberVerifiedBody } from "./verified-body.js";
+import { keyId } from "../../core/encoding.js";
 import { parseRequestAuth } from "../../core/auth-header.js";
 import { Code, JackError } from "../../core/errors.js";
 import { STREAM_ACCEPT_HEADER, STREAM_SCHEME } from "../../stream/codes.js";
@@ -13,8 +14,8 @@ import { RedirectRefusedError } from "../errors.js";
 // `pump.ts` imports nothing from here, so the runtime graph stays acyclic.
 import type { StreamClientOptions } from "../stream/session.js";
 import { streamVerifyOptions, verifiedStreamResponse } from "../stream/pump.js";
-import { methodRefusal, openRequest, sealOutbound, sessionsOf } from "../encryption/transport.js";
-import { outerHeaders } from "../encryption/channel.js";
+import { methodRefusal, openRequest, sealOutbound, sessionEndpoint, sessionsOf } from "../encryption/transport.js";
+import { exemptCall, outerHeaders } from "../encryption/channel.js";
 import type { RequestChannel } from "../encryption/channel.js";
 import type { SendOpen } from "../encryption/sessions.js";
 import { RESPONSE_OVERHEAD_BYTES } from "../../enc1/codec.js";
@@ -425,6 +426,9 @@ export async function exchangeSigned(
     return { resp: refused.resp, requestSig: "", url: normalized.url, stream: false, headers: refused.resp.headers, body: refused.body };
   }
   const signer = init?.jackSigner ?? config.signer;
+  const owner = { aud: config.aud, kid: signer.kid(), serverKid: keyId(config.serverKey) };
+  // Neither exempt call belongs to an MCP session, whose id must not be shown.
+  if (store !== undefined && exemptCall(normalized.method, normalized.body)) normalized.headers.delete("mcp-session-id");
 
   const openSession: SendOpen = async (args, signal) => {
     const call = openRequest(normalized.headers, args);
@@ -441,7 +445,7 @@ export async function exchangeSigned(
     let channel: RequestChannel | undefined;
     if (store !== undefined) {
       channel = await sealOutbound(store, { method: normalized.method, url: new URL(normalized.url), headers: normalized.headers,
-        rawHeaders: init?.headers, body: normalized.body }, { aud: config.aud, kid: signer.kid() }, openSession, normalized.forwarded.signal);
+        rawHeaders: init?.headers, body: normalized.body }, owner, openSession, normalized.forwarded.signal);
     }
     try {
       const outbound = channel === undefined
@@ -458,7 +462,10 @@ export async function exchangeSigned(
       }
       const raw = await readBodyCapped(resp, channel === undefined ? MAX_BODY_BYTES : MAX_BODY_BYTES + RESPONSE_OVERHEAD_BYTES);
       verifyAnswer(config, resp, signed.requestSig, raw);
-      if (channel === undefined) return { ...common, stream: false, headers: resp.headers, body: raw };
+      if (channel === undefined) {
+        store?.sessions.notePlainAnswer({ ...owner, endpoint: sessionEndpoint(new URL(normalized.url)) }, resp.status, raw);
+        return { ...common, stream: false, headers: resp.headers, body: raw };
+      }
       const opened = channel.open(signed.requestSig, resp.status, resp.headers, raw);
       if (opened.sessionUnknown && attempt === 0) continue;
       if (opened.body.length > MAX_BODY_BYTES) throw new Error(`jack client: response body exceeds ${MAX_BODY_BYTES} bytes`);

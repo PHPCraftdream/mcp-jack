@@ -1,8 +1,10 @@
 /** Session life: expiry, renewal, limits, eviction, concurrent opening and a cancelled opener. */
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { setSessionClockForTests } from "../../src/client/encryption/sessions.js";
+import { InMemorySigner } from "../../src/client/signing/signer.js";
 import { createSigningFetch } from "../../src/client/transport/transport.js";
 import { ALICE, BOB, ROOT, call, envelope, errorCode, openManual, post, world } from "./support.js";
 
@@ -67,6 +69,32 @@ test("enc1: a full table refuses another key with 429 and keeps serving", async 
   await alice.callTool("echo");
   // A key at its own limit replaces its session even when the table is full.
   await openManual(w, BOB);
+});
+
+test("enc1: a rotated key does not raise the session limit of its user", async (context) => {
+  const w = await world(context, { encryption: "required", encryptionLimits: { totalSessions: 3, sessionsPerKey: 2 } });
+  let key = ALICE;
+  for (let i = 0; i < 4; i++) {
+    await openManual(w, key);
+    await openManual(w, key);
+    const next = new InMemorySigner(randomBytes(32));
+    await w.client(key, "required").rotateKey(next);
+    key = next;
+  }
+  await openManual(w, BOB);
+});
+
+test("enc1: a session belongs to the audience and server key it was opened under", async (context) => {
+  const w = await world(context, { encryption: "optional" });
+  const config = { ...w.config(ALICE, "required") };
+  const signing = createSigningFetch(config);
+  const init = { method: "POST", headers: [["content-type", "application/json"]] as [string, string][], body: call("echo") };
+  assert.equal((await signing(w.endpoint, init)).status, 200);
+  w.received.length = 0;
+  // The answer to the new opening does not verify under the other key.
+  config.serverKey = BOB.publicKey();
+  await assert.rejects(signing(w.endpoint, init));
+  assert.deepEqual(kinds(w.received), ["open"]);
 });
 
 test("enc1: a removed key cannot use its session", async (context) => {

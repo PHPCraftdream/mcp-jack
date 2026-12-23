@@ -7,6 +7,7 @@ import { REDIRECT_STATUSES } from "../../client/transport/transport.js";
 import { ENCRYPTED_CONTENT_TYPE, RESPONSE_OVERHEAD_BYTES } from "../../enc1/codec.js";
 import { TOOL_ENROLL } from "../../server/verify.js";
 import { parseRequestAuth } from "../../core/auth-header.js";
+import { keyId } from "../../core/encoding.js";
 import type { RawJsonNode } from "../../core/json-raw.js";
 import { buildRequestMirrors } from "../../modern/request.js";
 import { MODERN_MIN } from "../../modern/values.js";
@@ -62,7 +63,7 @@ async function signedPost(connection: Connection, headers: Readonly<Record<strin
 async function openSession(connection: Connection, deadline: number): Promise<{ lease: SessionLease; close: () => void } | undefined> {
   const sessions = new ClientSessions(connection.encryption);
   try {
-    const lease = await sessions.lease({ aud: connection.aud, kid: connection.signer.kid(), endpoint: connection.endpoint,
+    const lease = await sessions.lease({ aud: connection.aud, kid: connection.signer.kid(), endpoint: connection.endpoint, serverKid: keyId(connection.serverKey),
       send: async (args) => {
         const call = toolCall(connection, "jack.session.open", args);
         const { reply, requestSig } = await signedPost(connection, { ...CONTENT, ...call.headers }, call.body, unixNow(), deadline);

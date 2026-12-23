@@ -112,6 +112,29 @@ func TestUnsupportedIsRemembered(t *testing.T) {
 	}
 }
 
+// A server that starts to require encryption ends the memory of "not supported"
+// at its first refusal; the refused request itself is not repeated.
+func TestRequirementEndsTheMemory(t *testing.T) {
+	w := newWorld(t, server.HandlerConfig{})
+	c := w.client(jack.EncryptionOptional, client.EraLegacy)
+	if _, err := call(c, "secret_tool_zq"); err != nil {
+		t.Fatal(err)
+	}
+	w.restart(server.HandlerConfig{Encryption: jack.EncryptionRequired})
+	before := len(w.tape.exchanges())
+	_, err := call(c, "secret_tool_zq")
+	wantCode(t, err, jack.CodeEncryptionRequired)
+	if n := len(w.tape.exchanges()) - before; n != 1 {
+		t.Fatal("requests for the refused call", n)
+	}
+	if _, err := call(c, "secret_tool_zq"); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.tape.count(exchange.isEnvelope); n != 1 {
+		t.Fatal("envelopes", n)
+	}
+}
+
 // Once a session was opened, the client object never sends a plain request.
 func TestNoFallbackAfterASession(t *testing.T) {
 	w := newWorld(t, server.HandlerConfig{Encryption: jack.EncryptionOptional})

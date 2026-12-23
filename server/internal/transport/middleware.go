@@ -383,7 +383,7 @@ func (h *handler) refuse(w http.ResponseWriter, method string, res verify.Result
 // dispatch runs the deferred step of a classified request.
 func (h *handler) dispatch(res verify.Result) verify.Result {
 	if args, ok := verify.SessionCall(res); ok {
-		result, refused := h.sessions.Open(session.Call{Aud: verify.Aud(h.v), Kid: res.Kid, RequestSig: res.RequestSig, Arguments: args})
+		result, refused := h.sessions.Open(session.Call{Aud: verify.Aud(h.v), Kid: res.Kid, Owner: callerName(res), RequestSig: res.RequestSig, Arguments: args})
 		return verify.CompleteSession(res, result, refused)
 	}
 	return verify.Dispatch(h.v, res)
@@ -660,7 +660,7 @@ func (h *handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 		}
 	}
 	hook := &streamHook{handler: h, result: res, body: body, w: w, cancel: cancel, request: r.Context(),
-		identity: streamIdentity(res), enabled: admissible, notRequest: optIn && !admissible,
+		identity: callerName(res), enabled: admissible, notRequest: optIn && !admissible,
 		timerNow: h.timerNow, timerAfterFunc: h.timerAfterFunc}
 	defer hook.finish()
 	defer func() {

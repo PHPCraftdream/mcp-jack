@@ -26,6 +26,7 @@ async function handle(request: Request): Promise<Response> {
   if (get) return json(200, {});
   if (message.id === undefined) return new Response(null, { status: 202 });
   if (executed === "app.fail") return json(403, { error: { code: "application_denied", message: text } });
+  if (executed === "app.unknown-session") return json(409, { error: { code: "encryption_session_unknown", message: "" } });
   if (executed === "app.stream") {
     const events = [{ jsonrpc: "2.0", method: "notifications/progress", params: { message: text } }, { jsonrpc: "2.0", id: message.id, result: { text } }];
     return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });

@@ -72,10 +72,11 @@ func (c Call) Do(send func(req *http.Request, keys *enc1.Keys) (encclient.Reply,
 		},
 		Send: func(header http.Header, body []byte, keys *enc1.Keys) (encclient.Reply, error) {
 			r := WithBody(c.Request, ctx, body)
+			r.Header = header
 			if keys != nil {
-				r.Header, r.Trailer = header, nil
+				r.Trailer = nil
 			} else {
-				// A plain request stays as the caller built it.
+				// The rest of a plain request stays as the caller built it.
 				r.ContentLength = c.Request.ContentLength
 			}
 			return send(r, keys)

@@ -6,7 +6,7 @@ import type { SessionKeys } from "../../enc1/codec.js";
 export interface EncryptionLimits {
   /** Session lifetime in seconds, 1..3600, default 3600. */
   readonly lifetimeSeconds?: number;
-  /** Sessions per client key, default 8; the oldest is dropped. */
+  /** Sessions per registered user, all of whose keys share the limit; default 8, the oldest is dropped. */
   readonly sessionsPerKey?: number;
   /** Sessions in total, default 4096; a further open is 429. */
   readonly totalSessions?: number;
@@ -22,6 +22,7 @@ function limit(value: number | undefined, fallback: number, max: number, name: s
 
 interface Entry {
   readonly kid: string;
+  readonly owner: string;
   readonly keys: SessionKeys;
   /** Verifier effective time: it never steps back, so a session never revives. */
   readonly expiresAt: number;
@@ -33,8 +34,9 @@ export class SessionTable {
   readonly #perKey: number;
   readonly #total: number;
   readonly #entries = new Map<string, Entry>();
-  // Insertion ordered, so the first element is the oldest session of the key.
-  readonly #byKid = new Map<string, Set<string>>();
+  // By registry name: key rotation keeps it, so it cannot be used to exceed the limit.
+  // Insertion ordered, so the first element is the oldest session of the user.
+  readonly #byOwner = new Map<string, Set<string>>();
 
   constructor(limits: EncryptionLimits = {}) {
     this.lifetimeSeconds = limit(limits.lifetimeSeconds, MAX_LIFETIME_SECONDS, MAX_LIFETIME_SECONDS, "lifetimeSeconds");
@@ -43,9 +45,9 @@ export class SessionTable {
   }
 
   /** Takes ownership of `keys`; false (and the keys erased) when the server is full. */
-  add(sid: string, kid: string, keys: SessionKeys, now: number): boolean {
+  add(sid: string, owner: string, kid: string, keys: SessionKeys, now: number): boolean {
     for (const [id, entry] of this.#entries) if (now >= entry.expiresAt) this.#remove(id);
-    const own = this.#byKid.get(kid);
+    const own = this.#byOwner.get(owner);
     while (own !== undefined && own.size >= this.#perKey) {
       this.#remove(own.values().next().value as string);
     }
@@ -57,9 +59,9 @@ export class SessionTable {
     // Erases at expiry even when no further request arrives.
     const timer = setTimeout(() => this.#remove(sid), this.lifetimeSeconds * 1000);
     timer.unref();
-    this.#entries.set(sid, { kid, keys, expiresAt: now + this.lifetimeSeconds, timer });
-    let set = this.#byKid.get(kid);
-    if (set === undefined) this.#byKid.set(kid, (set = new Set()));
+    this.#entries.set(sid, { kid, owner, keys, expiresAt: now + this.lifetimeSeconds, timer });
+    let set = this.#byOwner.get(owner);
+    if (set === undefined) this.#byOwner.set(owner, (set = new Set()));
     set.add(sid);
     return true;
   }
@@ -82,8 +84,8 @@ export class SessionTable {
     entry.keys.c2s.fill(0);
     entry.keys.s2c.fill(0);
     this.#entries.delete(sid);
-    const set = this.#byKid.get(entry.kid);
+    const set = this.#byOwner.get(entry.owner);
     set?.delete(sid);
-    if (set?.size === 0) this.#byKid.delete(entry.kid);
+    if (set?.size === 0) this.#byOwner.delete(entry.owner);
   }
 }

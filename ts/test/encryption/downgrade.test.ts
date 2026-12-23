@@ -123,6 +123,40 @@ test("enc1: a second unknown session is an error, not another resend", async (co
   assert.equal(w.executed.length, 0);
 });
 
+test("enc1: a server that starts to require encryption ends the memory of not supported", async (context) => {
+  const w = await world(context);
+  const client = w.client(ALICE, "optional");
+  await client.callTool("echo");
+  w.restart({ encryption: "required" });
+  w.received.length = 0;
+  await assert.rejects(client.callTool("echo"), { status: 403, code: "encryption_required" });
+  assert.equal(w.received.length, 1);
+  await client.callTool("echo");
+  assert.deepEqual(w.received.map((entry) => entry.kind), ["tools/call echo", "open", "envelope"]);
+});
+
+test("enc1: only an enrollment and nothing else goes out under its name", async (context) => {
+  const w = await world(context, { encryption: "required" });
+  const key = Buffer.alloc(32).toString("base64url");
+  const exact = { invite_key: key, invite_proof: Buffer.alloc(64).toString("base64url"), name: "carol", public_key: key };
+  const cases: [unknown, boolean][] = [
+    [{ arguments: exact }, true],
+    [{ arguments: { ...exact, note: MARKER } }, false],
+    [{ arguments: { ...exact, name: `${MARKER} x` } }, false],
+    [{ arguments: { ...exact, invite_proof: MARKER } }, false],
+    [{ arguments: exact, note: MARKER }, false],
+    [{ arguments: exact, _meta: { note: MARKER } }, false],
+  ];
+  const signing = createSigningFetch(w.config(ALICE, "required"));
+  for (const [params, plain] of cases) {
+    w.received.length = 0;
+    await signing(w.endpoint, { method: "POST", headers: [["content-type", "application/json"], ["mcp-session-id", MARKER]],
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "jack.enroll", ...(params as object) } }) });
+    assert.equal(w.received.at(-1)?.kind !== "envelope", plain, JSON.stringify(params));
+    assert.ok(w.received.every((entry) => !entry.body.includes(MARKER) && entry.headers["mcp-session-id"] === undefined));
+  }
+});
+
 test("enc1: what cannot be encrypted is refused before it is signed or sent", async (context) => {
   const w = await world(context, { encryption: "optional" });
   let signatures = 0;

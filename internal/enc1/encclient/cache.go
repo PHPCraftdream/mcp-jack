@@ -62,6 +62,14 @@ func (c *Cache) Drop(key Key, sid enc1.SID) {
 	}
 }
 
+// Forget drops the remembered "not supported" of key: the server has just shown
+// that it knows encryption.
+func (c *Cache) Forget(key Key) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.unsupported, key)
+}
+
 // sweep erases the expired sessions.
 func (c *Cache) sweep(now time.Time) {
 	c.mu.Lock()

@@ -173,7 +173,7 @@ export class RequestGate implements NativeTools {
         { aud: c.aud, clientKid: c.kid, requestSig: this.#requestSig, clientPublic, serverPublic, sid });
       if (keys === undefined) throw new JackError(400, Code.KEY_REJECTED, "the public key is not acceptable");
       const id = encodeBase64URL(sid);
-      if (!this.#table.add(id, c.kid, keys, c.now)) {
+      if (!this.#table.add(id, c.caller?.name ?? c.kid, c.kid, keys, c.now)) {
         throw new JackError(429, Code.SESSION_LIMIT_EXCEEDED, "too many encryption sessions");
       }
       return { structured: { suite: SUITE, sid: id, public_key: encodeBase64URL(serverPublic), expires_in: this.#table.lifetimeSeconds } };

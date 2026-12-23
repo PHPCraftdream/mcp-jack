@@ -83,6 +83,8 @@ func handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	case executed == "app.fail":
 		reply(http.StatusForbidden, map[string]any{"error": map[string]any{"code": "application_denied", "message": text}})
+	case executed == "app.unknown-session":
+		reply(http.StatusConflict, map[string]any{"error": map[string]any{"code": "encryption_session_unknown", "message": ""}})
 	case executed == "app.stream":
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, event := range []map[string]any{

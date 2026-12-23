@@ -1,5 +1,5 @@
 /**
- * The client session cache of enc1: one session per signer kid and endpoint,
+ * The client session cache of enc1: one session per signer kid, endpoint, audience and server key,
  * shared by concurrent requests, renewed before it expires and never silently
  * given up (spec/candidate/session-encryption.md sections 3 and 5.2).
  */
@@ -26,6 +26,8 @@ export interface SessionUse {
   readonly aud: string;
   readonly kid: string;
   readonly endpoint: string;
+  /** The pinned server key, or the anchor of a rotating server. */
+  readonly serverKid: string;
   readonly send: SendOpen;
   /** The caller's own signal: it stops this caller's wait, not an opening others share. */
   readonly signal?: AbortSignal | null | undefined;
@@ -98,6 +100,10 @@ interface Entry {
   unsupportedUntil?: number;
 }
 
+type SessionOwner = Pick<SessionUse, "aud" | "kid" | "endpoint" | "serverKid">;
+
+const entryId = (use: SessionOwner): string => JSON.stringify([use.kid, use.endpoint, use.aud, use.serverKid]);
+
 export class ClientSessions {
   readonly #mode: EncryptionMode;
   readonly #entries = new Map<string, Entry>();
@@ -114,7 +120,7 @@ export class ClientSessions {
 
   /** A lease of the session for `use`, or undefined when the server verifiably does not support enc1. */
   async lease(use: SessionUse): Promise<SessionLease | undefined> {
-    const id = `${use.kid}\n${use.endpoint}`;
+    const id = entryId(use);
     let opened: Session | undefined;
     for (;;) {
       let entry = this.#entries.get(id);
@@ -146,6 +152,15 @@ export class ClientSessions {
         return undefined;
       }
     }
+  }
+
+  /**
+   * Looks at the verified answer to a plain request: a server that asks for encryption is no longer
+   * remembered as one without it. Nothing is repeated.
+   */
+  notePlainAnswer(use: SessionOwner, status: number, body: Uint8Array): void {
+    if (status !== 403 || parseErrorBody(body).code !== Code.ENCRYPTION_REQUIRED) return;
+    delete this.#entries.get(entryId(use))?.unsupportedUntil;
   }
 
   /** Erases every session and its timer. */
