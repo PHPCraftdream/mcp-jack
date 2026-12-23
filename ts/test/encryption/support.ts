@@ -103,6 +103,7 @@ async function upstream(req: Request, executed: Executed[]): Promise<Response> {
     const { status } = message.params?.arguments as { status: number };
     return new Response(null, { status, headers: { "content-type": "application/json", "mcp-session-id": `${MARKER}-session` } });
   }
+  if (tool === "reason") return new Response("{}", { status: 422, statusText: `${MARKER} reason`, headers: { "content-type": "application/json" } });
   if (tool === "boom") throw new Error(`${MARKER} thrown`);
   if (tool === "large") return new Response("x".repeat(4096), { headers: { "content-type": "application/json" } });
   if (tool === "stream") {
@@ -166,6 +167,8 @@ export interface Answer {
   readonly headers: Headers;
   readonly body: Buffer;
   readonly requestSig: string;
+  /** The reason phrase of the status line. */
+  readonly reason: string;
 }
 
 export interface Signed {
@@ -201,7 +204,7 @@ export function transmit(w: World, request: Signed): Promise<Answer> {
           const status = response.statusCode ?? 0;
           const auth = headers.get("jack-auth");
           if (auth !== null) verifyResponse(SERVER.publicKey(), status, [auth], request.requestSig, body, w.now(), 0);
-          resolve({ status, headers, body, requestSig: request.requestSig });
+          resolve({ status, headers, body, requestSig: request.requestSig, reason: response.statusMessage ?? "" });
         } catch (error) {
           reject(error);
         }

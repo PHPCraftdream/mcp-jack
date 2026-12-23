@@ -94,6 +94,16 @@ test("enc1: all-zero X25519 results and wrong arguments open nothing", async (co
   }
 });
 
+test("enc1: the handler's reason phrase does not leave the envelope", async (context) => {
+  const w = await world(context, { encryption: "optional" });
+  const plain = await post(w, ALICE, call("reason"));
+  assert.deepEqual([plain.status, plain.reason], [422, `${MARKER} reason`]);
+  const session = await openManual(w, ALICE);
+  const answer = await post(w, ALICE, envelope(session, call("reason")));
+  assert.equal(answer.status, 422);
+  assert.ok(!answer.reason.includes(MARKER), answer.reason);
+});
+
 test("enc1: inside an envelope every answer is encrypted, errors included", async (context) => {
   const w = await world(context, { encryption: "optional", maxResponseBytes: 1024 });
   const session = await openManual(w, ALICE);
