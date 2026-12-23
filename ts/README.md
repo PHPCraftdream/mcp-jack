@@ -72,7 +72,7 @@ export function startServer(dir: string) {
 - The verifier authenticates and authorizes every request, answers the `jack.*` tools itself and forwards the rest to `next`. Verified answers are signed with `serverKey`. The audience check uses the configured `aud`, never the `Host` header.
 - `jackIdentity(req)` returns a frozen `{ kid, name, admin }` snapshot, taken only from a verified signature. The `admin` flag gates only the `jack.admin.*` tools; authorizing your own MCP operations is your job.
 - `FileState` rewrites its file atomically and keeps the registry in memory, so one process must own the file. Protect its directory, especially on Windows.
-- `NonceStore` is in memory: a restart forgets the replay history. For durable replay protection set `VerifierConfig.durable` (`DurableNonceStore`, see [operations](https://github.com/PHPCraftdream/mcp-jack/blob/main/docs/operations.md)) instead of `nonces`. The adapters release the durable lease themselves; if you call `verifier.verify` directly, call `finishAdmission(result)` on the returned object after answering.
+- `NonceStore` is in memory: a restart forgets the replay history. For durable replay protection set `VerifierConfig.durable` (a `DurableNonceAdmission` over a `DurableNonceStore`, see [operations](https://github.com/PHPCraftdream/mcp-jack/blob/main/docs/operations.md)) instead of `nonces`. The adapters release the durable lease themselves; if you call `verifier.verify` directly, call `finishAdmission(result)` on the returned object after answering.
 
 ### Limits
 
