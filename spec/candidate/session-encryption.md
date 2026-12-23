@@ -53,7 +53,7 @@ Result:
 - Both sides MUST reject an all-zero X25519 result. The server answers `400 key_rejected`.
 - The client MUST verify the response as in 01 section 5, with the pinned or rotation-known server key, before using any member of the result.
 - The call MUST be sent unencrypted; inside an envelope it is `403 operation_denied`.
-- The opening request carries no `Mcp-*` header other than those [04](../04-modern-profile.md) requires for this very call and, in the legacy era, `MCP-Protocol-Version`. In particular it never carries `Mcp-Session-Id` or anything of the request that caused it.
+- The opening request carries no `Mcp-*` header other than those [04](../04-modern-profile.md) requires for this very call and, in the legacy era, `MCP-Protocol-Version`. In particular it never carries `Mcp-Session-Id`. The other headers of the request that caused the opening, which travel outside the envelope anyway, are sent with the opening too, because a proxy may need them (`Authorization`, for example); `Content-*` and `Jack-*` headers are its own.
 
 ### 3.2 Key derivation
 
