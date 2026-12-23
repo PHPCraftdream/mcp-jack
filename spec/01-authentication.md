@@ -8,7 +8,7 @@ The key words MUST, MUST NOT, SHOULD, MAY are used as in RFC 2119.
 
 mcp-jack authenticates every HTTP request and every response with an Ed25519 signature. There is no bearer token and no session: a captured message cannot be reused outside its time window, against another server, or with a different body.
 
-Confidentiality and server-certificate validation are delegated to TLS. Implementations MUST use HTTPS for any non-loopback connection. The signatures here provide authentication, integrity, replay protection and an audit identity; they do not replace TLS.
+Confidentiality and server-certificate validation are delegated to TLS. Implementations MUST use HTTPS for any non-loopback connection. The signatures here provide authentication, integrity, replay protection and an audit identity; they do not replace TLS. [candidate/session-encryption.md](candidate/session-encryption.md) defines optional encryption of the MCP content; the signatures then cover the encrypted bytes and nothing in this document changes.
 
 ## 2. Keys and encodings
 

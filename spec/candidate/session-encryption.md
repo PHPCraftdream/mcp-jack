@@ -106,6 +106,8 @@ uint32be(len(H)) || H || body
 - A sender MUST move its `Mcp-*` headers into `H`, names lowercased, and MUST NOT send them outside. A client that would have to repeat one refuses the request locally.
 - A receiver MUST discard every outer `Mcp-*` header and use only `H`. The rules of [04](../04-modern-profile.md) then apply to those values unchanged.
 - Implementations MUST NOT compress the plaintext.
+- `H` of a request has no content type: an encrypted request is always MCP JSON, and the wrapped handler sees `application/json` and the length of the decrypted body.
+- A response whose `Mcp-*` or `Content-Type` headers `H` cannot carry (repeated, malformed or too long) becomes an encrypted `500`.
 
 ### 4.2 Request envelope
 
@@ -130,6 +132,7 @@ An envelope shorter than 52 bytes (request) or 36 bytes (response) is malformed.
 - `key = HKDF-Expand(K_s2c, "mcp-jack/enc1/response\n" || request-sig (64 raw bytes) || rid, 32)`; the nonce is 12 zero bytes.
 - The additional data is `mcp-jack/enc1/response`, the decimal status and `sid` (base64url), joined with LF.
 - The server signs the envelope as the response body (01 section 5).
+- The outer `Content-Type` is `application/jack-encrypted`, unsigned and informative as in 4.2.
 - A response with an empty body and an empty `H` is sent with an empty body. A `204`, `205` or `304` cannot carry an envelope: it is always sent with an empty body, and headers that would belong in `H` are dropped, never sent outside.
 
 ### 4.4 Streams
@@ -180,6 +183,8 @@ The refusal protects the server's answers and stops misconfigured clients. It ca
 
 The client MUST refuse locally, before anything is sent, every request it cannot encrypt, `GET` included, except the two calls of 5.3.
 
+Where the client stands in for an HTTP client, a method other than `POST` is refused with a local `405`, `Allow: POST` and a JSON body with the code `encryption_required`. Nothing is sent. MCP defines `405` as "no stream at this endpoint", and official clients end their session on a transport error of their standalone `GET`. The same holds for `optional` once a session has existed.
+
 ## 6. Processing order and errors
 
 Server, for a body that starts with `JKE1`, when the mode is not `off`:
@@ -190,7 +195,9 @@ Server, for a body that starts with `JKE1`, when the mode is not `off`:
 4. Decryption and the plaintext format of 4.1, otherwise `400 decryption_failed`.
 5. The decrypted body continues with 02 section 2. The body limit applies to the envelope and to the plaintext.
 
-All these refusals are signed. Those of steps 2-4 are plain JSON, because no session is established; every later response MUST be encrypted, errors included.
+A client applies its limit for answers to the decrypted body and lets the envelope exceed it by its fixed parts and the largest `H` (36 + 4 + 16384 bytes).
+
+All these refusals are signed. Those of steps 1-4 are plain JSON, because no session is established; every later signed response MUST be encrypted, errors included. An unsigned answer (01 section 5) carries fixed text only and stays plain: the client trusts nothing in it.
 
 | Status | `code` | Client reaction |
 |---|---|---|
@@ -199,12 +206,12 @@ All these refusals are signed. Those of steps 2-4 are plain JSON, because no ses
 | 400 | `decryption_failed` | Error, no resend. |
 | 429 | `session_limit_exceeded` | Error, no resend. |
 
-Client, for the answer to an encrypted request: verify the signature, then decrypt, then parse. A plain answer is acceptable only when it is one of the refusals of steps 2-4 or an empty body. Client-side codes, never sent over HTTP:
+Client, for the answer to an encrypted request: verify the signature, then decrypt, then parse. A plain answer is acceptable only when it is an empty body or one of these refusals: `400 invalid_request`, `400 decryption_failed`, `409 encryption_session_unknown`, and from the durable nonce admission of step 1 `503` with `durability_unavailable`, `state_changed`, `capacity_exhausted` or `clock_unsafe`. Client-side codes, never sent over HTTP:
 
 | `code` | Meaning |
 |---|---|
 | `encryption_unavailable` | The server verifiably does not support `enc1`, and the client may not send in the clear. |
-| `encryption_required` | Refused locally, nothing was sent: the request may not go out in the clear and cannot be encrypted (another method than `POST`, or headers that `H` cannot carry). |
+| `encryption_required` | Refused locally, nothing was sent: the request may not go out in the clear and cannot be encrypted (another method than `POST`, answered as in 5.4, or headers that `H` cannot carry). |
 | `encryption_plaintext_response` | A verified answer that had to be encrypted is not. |
 | `encryption_bad_response` | A response or frame does not decrypt or violates 4.1 or 4.4, or the verified answer to `jack.session.open` is not usable. |
 

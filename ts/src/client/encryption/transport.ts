@@ -3,13 +3,13 @@
  * plain, encrypted or not at all, and opens the sessions it needs. The sessions
  * belong to one transport configuration object.
  */
-import { JackError } from "../../core/errors.js";
+import { Code, JackError } from "../../core/errors.js";
 import { isModernVersion } from "../../modern/values.js";
 import { buildRequestMirrors } from "../../modern/request.js";
 import { encryptionMode } from "../../enc1/mode.js";
 import type { EncryptionMode } from "../../enc1/mode.js";
 import type { HeaderPairs } from "../../enc1/plaintext.js";
-import { RequestChannel, exemptCall, innerHeaders, unencryptable } from "./channel.js";
+import { RequestChannel, exemptCall, innerHeaders } from "./channel.js";
 import { ClientSessions } from "./sessions.js";
 import type { SendOpen } from "./sessions.js";
 
@@ -34,6 +34,20 @@ export interface Outbound {
 }
 
 /**
+ * The local answer to a method other than POST, which cannot be encrypted;
+ * undefined when the request may go out. Nothing is signed or sent. MCP clients
+ * open a standalone GET, take 405 for "no such stream" and report an error as a
+ * failure of the connection (section 5.4).
+ */
+export function methodRefusal(store: { readonly mode: EncryptionMode; readonly sessions: ClientSessions }, method: string):
+  { readonly resp: Response; readonly body: Uint8Array } | undefined {
+  if (method === "POST" || !(store.mode === "required" || store.sessions.opened)) return undefined;
+  const body = new TextEncoder().encode(JSON.stringify({ error: { code: Code.ENCRYPTION_REQUIRED, message: "only a POST can be encrypted" } }));
+  const headers = { allow: "POST", "content-type": "application/json" };
+  return { resp: new Response(null, { status: 405, statusText: "Method Not Allowed", headers }), body };
+}
+
+/**
  * The sealed form of `request`, or undefined when it goes out in the clear.
  * Everything that refuses does so before the caller's key signs anything.
  */
@@ -46,7 +60,6 @@ export async function sealOutbound(
 ): Promise<RequestChannel | undefined> {
   if (exemptCall(request.method, request.body)) return undefined;
   if (request.method !== "POST") {
-    if (store.mode === "required" || store.sessions.opened) throw unencryptable(`${request.method} carries no encrypted body`);
     return undefined;
   }
   let inner: HeaderPairs | undefined;

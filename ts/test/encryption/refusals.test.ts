@@ -74,6 +74,12 @@ test("enc1: an answer cannot be moved to another request or status", async (cont
     [409, Buffer.from('{"error":{"code":"decryption_failed"}}')]] as const) {
     assert.throws(() => channel.open(first.requestSig, status, new Headers(), body), { code: "encryption_plaintext_response" });
   }
+  // Refusals of the durable admission come before the session and stay plain.
+  for (const code of ["durability_unavailable", "state_changed", "capacity_exhausted", "clock_unsafe"]) {
+    const body = Buffer.from(JSON.stringify({ error: { code } }));
+    assert.deepEqual(channel.open(first.requestSig, 503, new Headers(), body).body, body);
+    assert.throws(() => channel.open(first.requestSig, 403, new Headers(), body), { code: "encryption_plaintext_response" });
+  }
 });
 
 test("enc1: all-zero X25519 results and wrong arguments open nothing", async (context) => {

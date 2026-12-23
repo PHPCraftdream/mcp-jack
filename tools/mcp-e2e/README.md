@@ -9,6 +9,8 @@ clients × 3 servers = 9 cells (Go go-sdk v1.8.0, TS client+server 2.4.0 with
 cell per client × server pair and per-cell GET recording (G4). That document is
 the source for every expectation below.
 
+With `--encrypted` the driver runs the matrix cells with `encryption: required` in the gateway and the bridge, and checks that the captured traffic shows no MCP content. CI runs it for the Go and Rust servers.
+
 ## Layout
 
 | Path | Contents |

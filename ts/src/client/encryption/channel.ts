@@ -60,6 +60,12 @@ export function outerHeaders(headers: Headers): Headers {
   return out;
 }
 
+/** Refusals of steps 1-4 of section 6, sent before the server has the session. */
+const PLAIN_REFUSALS: ReadonlySet<string> = new Set([
+  `400 ${Code.INVALID_REQUEST}`, `400 ${Code.DECRYPTION_FAILED}`,
+  "503 durability_unavailable", "503 state_changed", "503 capacity_exhausted", "503 clock_unsafe",
+]);
+
 /** An answer as the caller of an unencrypted request would have seen it. */
 export interface OpenedResponse {
   readonly headers: Headers;
@@ -102,7 +108,7 @@ export class RequestChannel {
     if (!isResponseEnvelope(body)) {
       const code = parseErrorBody(body).code;
       const unknown = status === 409 && code === Code.ENCRYPTION_SESSION_UNKNOWN;
-      if (!unknown && !(status === 400 && (code === Code.INVALID_REQUEST || code === Code.DECRYPTION_FAILED))) {
+      if (!unknown && !PLAIN_REFUSALS.has(`${status} ${code}`)) {
         throw new JackError(0, Code.ENCRYPTION_PLAINTEXT_RESPONSE, "jack client: the answer is not encrypted");
       }
       if (unknown) this.#discard();

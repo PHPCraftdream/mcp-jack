@@ -104,6 +104,8 @@ Client config (`/etc/jack/client.json`, written by the operator; `jack enroll` o
 }
 ```
 
+Encryption: both configurations accept the optional member `encryption` with the values `off` (default), `optional` and `required` ([README](../README.md#encrypted-sessions)). To switch a running deployment to forced encryption without an interruption: set `optional` in the gateway and restart it, set `required` in every client, then set `required` in the gateway and restart it. A gateway with `required` answers a plain request with the signed `403 encryption_required`; a client with `required` ends with a failed remote call when the gateway does not support encryption. Sessions live in memory: a restart ends them, and clients open new ones.
+
 Invite handling: `jack invite-create` reserves a private output file first; the invite code is written only after a verified reply. A failed or unknown operation leaves the reservation file in place; it is not reset or retried automatically.
 
 `jack enroll` never sends the invite code; it sends a proof made with a key derived from it. If the command fails without a verified answer, the key may or may not be enrolled: run `jack invite-list-used` as an administrator and compare `used_by` with the key id of the new user before issuing another invite.

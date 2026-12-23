@@ -16,7 +16,7 @@ Toolchain floors: Go 1.25.0 (`go.mod`), Rust 1.88 (MSRV, `rust/Cargo.toml`), Nod
 | Rust SDK | `rust/` | `mcp-jack` crate; client and server SDKs, client HTTP transport, rotation trust store, single-page refresh HTTP client, management commands (feature `commands`) |
 | TypeScript SDK | `ts/` | client, Fetch and Node server adapters, rotation trust store, bounded rotation HTTP client, management commands (`mcp-jack/commands`) |
 | Spec and fixtures | `spec/` | contract documents and conformance fixtures |
-| Interop harnesses | `interop/` | 3x3 request/response matrix, 3x3 rotation matrix, credential-transfer matrix, management-command identity and cross tests |
+| Interop harnesses | `interop/` | 3x3 request/response matrix, 3x3 rotation matrix, 3x3 encryption matrix, credential-transfer matrix, management-command identity and cross tests |
 | MCP end-to-end | `tools/mcp-e2e/` | CI job against official MCP SDK clients and servers |
 
 The repository-root Go package `jack` contains shared protocol primitives only; it is not the client or server SDK. `client/` owns signing/verification transport, connection profiles, and typed native-tool calls. `server/` owns verification, middleware, identity hand-off, nonce/state stores, native tools, and audit sinks. `userkey/` provides role-specific key and transfer utilities independently of the client package. `spec/` supplies fixture loaders and conformance data. `durable/` holds the bbolt-backed durable nonce and ring stores (private-file backend: strict profile on Linux, operator-protected directory on Windows and on the portable profile for macOS and every other platform). `rotation/` holds the rotation record/chain/page codec and the client rotation controller. This separation is intentional.
@@ -180,6 +180,24 @@ Rust client: see [rust/README.md](rust/README.md). TypeScript client: see [ts/RE
 
 The server can rotate its response-signing key without re-pinning clients. One `jack server-key-announce` publishes exactly one next key with a single fixed publication time P; the successor activates at A = P + 172800 s (48 h). Both keys verify during the overlap; verification cuts over strictly when the successor activates. Clients refresh explicitly by fetching a single page; ordinary traffic never triggers a refresh, and there is no hidden retry or reset. The gateway enables it via the `server_rotation_file` profile and serves the native tool `jack.server.key` (domain `mcp-jack/server-key-rotation/min1`). Runbook: [docs/operations.md](docs/operations.md). Design: [spec/candidate/server-key-rotation.md](spec/candidate/server-key-rotation.md). The Go SDK client (`client/rotation`) accepts the public `rotationclient.ClientTrustState` interface for client trust state. `*durable.TrustStore` is the reference bbolt file-store implementation, available on Linux (strict private-file profile), Windows and the portable profile (macOS and every other platform); outside Linux the operator protects the store directory, so consumers may also supply their own `ClientTrustState` implementation.
 
+## Encrypted sessions
+
+Client and server can encrypt MCP bodies, stream messages and `Mcp-*` headers end to end, inside TLS. Each side has one setting, `encryption`:
+
+| Value | Server | Client |
+|---|---|---|
+| `off` (default) | does not know encryption | never encrypts |
+| `optional` | accepts encrypted and plain requests | encrypts if the server supports it |
+| `required` | refuses plain requests | never sends a plain request |
+
+To force encryption, set `required` on both sides. The server's `required` protects its answers; only the client's `required` keeps a request from leaving in the clear. Enrollment and the opening of a session stay unencrypted: they carry no secret, but the name and the public key of a new user are visible. In `gateway.json` and in the client configuration of `jack bridge` and the management commands:
+
+```json
+"encryption": "required"
+```
+
+In the SDKs it is a field or option of the client and of the server; the wrapped handler can ask how a request arrived. Sessions live in memory: after a restart of the server a client opens a new one by itself. Specification: [spec/candidate/session-encryption.md](spec/candidate/session-encryption.md). The construction has had no independent cryptographic review.
+
 ## Limitations
 
 | # | Limitation |
@@ -188,7 +206,7 @@ The server can rotate its response-signing key without re-pinning clients. One `
 | 2 | One owner of the nonce/ring state per deployment; no cluster or HA mode. |
 | 3 | Legacy gateway profile refuses upstream event-stream answers with signed 501; modern-capable profiles support signed streams only with `Jack-Accept: s1` (see [operations](docs/operations.md)). |
 | 4 | Legacy CLI profile: bounded Streamable HTTP 2025-11-25 entered through stdio, one JSON-RPC object per POST, no sessions, no GET stream. |
-| 5 | Signatures do not cover arbitrary headers and provide no confidentiality; TLS is the transport's job. |
+| 5 | Signatures do not cover arbitrary headers and provide no confidentiality. TLS protects the connection; encrypted sessions (off by default) also hide MCP content from a component that terminates TLS, but not `kid`, sizes, timing, status or other HTTP headers. |
 | 6 | The gateway, bridge and events receiver do not run on Windows; the management commands do. The SDKs are tested on Windows and macOS in CI, and their durable nonce and rotation stores run on Linux (strict profile), on Windows (Windows profile) and on every other platform (portable profile), with no privacy checks outside Linux (the operator protects the store directory). |
 | 7 | Audit delivery is best effort. |
 | 8 | Rust and TypeScript are covered by deterministic property/mutation tests and a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign). |

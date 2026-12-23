@@ -74,6 +74,17 @@ func cannotEncrypt(reason string) error {
 	return &jack.Error{Code: jack.CodeEncryptionRequired, Message: "the request is not sent: " + reason}
 }
 
+// methodRefused is the local answer to a method other than POST: nothing is
+// sent. MCP clients open a standalone GET, take 405 for "no such stream" and end
+// their session on a transport error (section 5.4).
+func methodRefused() Reply {
+	return Reply{
+		Status: http.StatusMethodNotAllowed,
+		Header: http.Header{"Allow": {http.MethodPost}, "Content-Type": {"application/json"}},
+		Body:   []byte(`{"error":{"code":"` + jack.CodeEncryptionRequired + `","message":"only a POST can be encrypted"}}`),
+	}
+}
+
 // Do sends the call of p, encrypted whenever its mode and the server allow it.
 func (p Plan) Do(ctx context.Context) (Reply, error) {
 	if Exempt(p.Method, p.Body) {
@@ -84,7 +95,7 @@ func (p Plan) Do(ctx context.Context) (Reply, error) {
 	// What can be refused locally is refused before anything is signed or sent.
 	if required || p.Cache.Established() {
 		if p.Method != http.MethodPost {
-			return Reply{}, cannotEncrypt("only POST can be encrypted")
+			return methodRefused(), nil
 		}
 		if headerErr != nil {
 			return Reply{}, cannotEncrypt("an Mcp header is repeated or invalid")
@@ -163,7 +174,8 @@ func errorCode(body []byte) string {
 	return refusal.Error.Code
 }
 
-// plainRefusal reports the answers that may stay plain: steps 2 to 4.
+// plainRefusal reports the answers that may stay plain: those of steps 1 to 4
+// (section 6).
 func plainRefusal(status int, body []byte) bool {
 	code := errorCode(body)
 	switch status {
@@ -171,6 +183,11 @@ func plainRefusal(status int, body []byte) bool {
 		return code == jack.CodeInvalidRequest || code == jack.CodeDecryptionFailed
 	case http.StatusConflict:
 		return code == jack.CodeEncryptionSessionUnknown
+	case http.StatusServiceUnavailable:
+		switch code {
+		case "durability_unavailable", "state_changed", "capacity_exhausted", "clock_unsafe":
+			return true
+		}
 	}
 	return false
 }

@@ -3,7 +3,7 @@ import { USAGE, fail } from './config.mjs';
 // ---- cli --------------------------------------------------------------------
 
 export function parseArgs(argv) {
-  const out = { clients: null, servers: null, list: false, keep: false, allowSkipTsServer: false };
+  const out = { clients: null, servers: null, list: false, keep: false, encrypted: false, allowSkipTsServer: false };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const val = () => {
@@ -16,6 +16,7 @@ export function parseArgs(argv) {
       case '--servers': out.servers = val(); break;
       case '--list': out.list = true; break;
       case '--keep': out.keep = true; break;
+      case '--encrypted': out.encrypted = true; break;
       case '--allow-skip-ts-server': out.allowSkipTsServer = true; break;
       default: fail(`unknown flag: ${flag}\n${USAGE}`);
     }

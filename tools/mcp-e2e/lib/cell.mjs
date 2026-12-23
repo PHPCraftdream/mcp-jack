@@ -64,7 +64,7 @@ export function serverArgv(lang, sockPath, artifacts) {
 }
 
 export function cellName(cell) {
-  return `${cell.client}-client x ${cell.server}-server${cell.tamper ? ' tamper' : ''}`;
+  return `${cell.client}-client x ${cell.server}-server${cell.tamper ? ' tamper' : ''}${cell.encrypted ? ' encrypted' : ''}`;
 }
 
 // SDK client fixture run with SIGTERM-then-SIGKILL escalation at the timeout.
@@ -148,6 +148,26 @@ export function assertHops(chk, g4, captures, marker) {
   chk.ok('hop assertions: 4 signed POSTs verified (initialize, notifications/initialized, tools/list, tools/call)');
 }
 
+// The same four messages inside one encrypted session: one opening, then only
+// envelopes, and nothing of the content between bridge and gateway.
+export function assertEncryptedHops(chk, g4, captures, marker) {
+  g4.bridge_get_count = captures.filter((c) => c.method !== 'POST').length;
+  chk.fatal(captures.length === 5, 'proxy captured one opening and the 4 SDK client requests', '5', String(captures.length));
+  chk.fatal(g4.bridge_get_count === 0, 'bridge never GETs (all captured methods POST)', '0 GET requests', String(g4.bridge_get_count));
+  const [opening, ...calls] = captures;
+  chk.fatal(opening.request_body.includes('"jack.session.open"') && opening.status === 200, 'hop 0 opens a session', 'jack.session.open, 200', String(opening.status));
+  calls.forEach((cap, i) => {
+    chk.fatal(cap.request_body.startsWith('JKE1'), `hop ${i + 1} is an envelope`, 'JKE1', clipText(cap.request_body, "''"));
+    chk.fatal(cap.mcp_protocol_version === null, `hop ${i + 1} shows no MCP header`, 'none', String(cap.mcp_protocol_version));
+    chk.fatal(cap.response_body === '' || cap.response_body.startsWith('JKR1'), `hop ${i + 1} answer is encrypted`, 'JKR1 or empty', clipText(cap.response_body, "''"));
+  });
+  chk.fatal(calls.map((c) => c.status).join() === '200,202,200,200', 'statuses of the encrypted hops', '200,202,200,200', calls.map((c) => c.status).join());
+  const wire = captures.map((c) => c.request_body + c.response_body).join('\n');
+  for (const hidden of [marker, 'initialize', 'tools/list', '"echo"']) {
+    chk.fatal(!wire.includes(hidden), `capture does not show ${hidden}`, 'absent', 'present');
+  }
+}
+
 // G4 GET probes: raw upstream GET over the official server's unix socket and
 // an unauthenticated gateway GET. ts upstream GET is recorded only (source
 // leaves its stateless GET behaviour open); go/rust and the gateway 401 are
@@ -177,7 +197,7 @@ export async function getProbes(chk, g4, sockPath, gwPort, serverLang) {
 }
 
 export async function runCellFlow(ctx) {
-  const { chk, g4, client, server, tamper, artifacts, cellDir, index, jackBin } = ctx;
+  const { chk, g4, client, server, tamper, encrypted, artifacts, cellDir, index, jackBin } = ctx;
   const held = ctx.held;
 
   // Short file names keep the unix socket path well under the sun_path limit.
@@ -220,6 +240,7 @@ export async function runCellFlow(ctx) {
     upstream_url: 'http://upstream/mcp',
     call_timeout_ms: 10000,
     max_concurrent: 8,
+    ...(encrypted ? { encryption: 'required' } : {}),
   };
   writePrivate(GW_JSON, JSON.stringify(gatewayConfig) + '\n');
 
@@ -266,6 +287,7 @@ export async function runCellFlow(ctx) {
     key_file: U_KEY,
     key_format: 'raw-seed',
     call_timeout_ms: 10000,
+    ...(encrypted ? { encryption: 'required' } : {}),
   };
   writePrivate(CLIENT_JSON, JSON.stringify(clientConfig) + '\n');
   runJack(jackBin, ['enroll', '--config', CLIENT_JSON, '--invite-file', INVITE, '--name', 'e2e-user'], 'enroll');
@@ -348,7 +370,7 @@ export async function runCellFlow(ctx) {
       first ? `status ${first.status}, tampered=${String(first.tampered)}` : 'no capture recorded',
     );
   } else {
-    assertHops(chk, g4, proxy.captures.slice(0, sdkSnapCount), marker);
+    (encrypted ? assertEncryptedHops : assertHops)(chk, g4, proxy.captures.slice(0, sdkSnapCount), marker);
     await getProbes(chk, g4, SOCK, gwPort, server);
   }
 
@@ -358,8 +380,8 @@ export async function runCellFlow(ctx) {
 }
 
 export async function runCell(opts) {
-  const { workDir, index, client, server, tamper, artifacts, keep, allowSkipTsServer } = opts;
-  const name = cellName({ client, server, tamper });
+  const { workDir, index, client, server, tamper, encrypted = false, artifacts, keep, allowSkipTsServer } = opts;
+  const name = cellName({ client, server, tamper, encrypted });
   const chk = makeChecks();
   const g4 = {
     skipped: false,
@@ -385,7 +407,7 @@ export async function runCell(opts) {
   const held = { serverChild: null, gatewayChild: null, proxy: null };
   try {
     try {
-      await runCellFlow({ chk, g4, client, server, tamper, artifacts, cellDir, index, jackBin: artifacts.jack, held });
+      await runCellFlow({ chk, g4, client, server, tamper, encrypted, artifacts, cellDir, index, jackBin: artifacts.jack, held });
     } finally {
       // SIGTERM -> 2s -> SIGKILL, proxy closed last so nothing reconnects.
       if (held.gatewayChild) await stopChild(held.gatewayChild);

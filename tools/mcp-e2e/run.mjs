@@ -14,7 +14,10 @@
 // FAILS by default and may be skipped only with --allow-skip-ts-server.
 //
 //   node tools/mcp-e2e/run.mjs [--clients go,ts,rust] [--servers go,ts,rust] [--list] [--keep]
-//       [--allow-skip-ts-server]
+//       [--allow-skip-ts-server] [--encrypted]
+//
+// --encrypted runs the matrix cells with `encryption: required` on both sides
+// and checks that the capture shows no MCP content.
 import { appendFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -106,11 +109,11 @@ async function main() {
 
   const cells = [];
   for (const c of clients) {
-    for (const s of servers) cells.push({ client: c, server: s, tamper: false });
+    for (const s of servers) cells.push({ client: c, server: s, tamper: false, encrypted: cli.encrypted });
   }
   // One tamper cell per selected client x server pair: tamper is asserted for
   // every server language, not only go.
-  for (const c of clients) {
+  for (const c of cli.encrypted ? [] : clients) {
     for (const s of servers) cells.push({ client: c, server: s, tamper: true });
   }
 

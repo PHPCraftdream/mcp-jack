@@ -132,8 +132,11 @@ test("enc1: what cannot be encrypted is refused before it is signed or sent", as
     const signing = createSigningFetch({ ...w.config(ALICE, mode), signer: counted });
     if (mode === "optional") await signing(w.endpoint, { method: "POST", body: "{}" });
     const before = [signatures, w.received.length];
-    await assert.rejects(signing(w.endpoint), { code: "encryption_required" });
-    if (mode === "required") assert.deepEqual([signatures, w.received.length], before);
+    // An official MCP client ends its session on an error here, but not on 405.
+    const get = await signing(w.endpoint);
+    assert.deepEqual([get.status, get.headers.get("allow"), await get.text()],
+      [405, "POST", '{"error":{"code":"encryption_required","message":"only a POST can be encrypted"}}']);
+    assert.deepEqual([signatures, w.received.length], before);
     for (const headers of [[["Mcp-Name", "a"], ["mcp-name", "b"]], [["mcp-name", "é"]], [["mcp-", "x"]]] as [string, string][][]) {
       const count = [signatures, w.received.length];
       await assert.rejects(signing(w.endpoint, { method: "POST", headers, body: "{}" }), { code: "encryption_required" });

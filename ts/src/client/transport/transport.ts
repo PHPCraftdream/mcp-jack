@@ -13,7 +13,7 @@ import { RedirectRefusedError } from "../errors.js";
 // `pump.ts` imports nothing from here, so the runtime graph stays acyclic.
 import type { StreamClientOptions } from "../stream/session.js";
 import { streamVerifyOptions, verifiedStreamResponse } from "../stream/pump.js";
-import { openRequest, sealOutbound, sessionsOf } from "../encryption/transport.js";
+import { methodRefusal, openRequest, sealOutbound, sessionsOf } from "../encryption/transport.js";
 import { outerHeaders } from "../encryption/channel.js";
 import type { RequestChannel } from "../encryption/channel.js";
 import type { SendOpen } from "../encryption/sessions.js";
@@ -420,6 +420,10 @@ export async function exchangeSigned(
   const store = sessionsOf(config);
   const normalized = await normalizeInput(input, init);
   options.link(normalized.forwarded.signal);
+  const refused = store === undefined ? undefined : methodRefusal(store, normalized.method);
+  if (refused !== undefined) {
+    return { resp: refused.resp, requestSig: "", url: normalized.url, stream: false, headers: refused.resp.headers, body: refused.body };
+  }
   const signer = init?.jackSigner ?? config.signer;
 
   const openSession: SendOpen = async (args, signal) => {

@@ -152,15 +152,26 @@ func TestRequiredClientRefusesLocally(t *testing.T) {
 	repeated.Header["Mcp-Session-Id"] = []string{"a", "b"}
 	control := w.request(client.EraLegacy, "ping", map[string]any{}, false)
 	control.Header["Mcp-Name"] = []string{"a\x01"}
-	for name, r := range map[string]*http.Request{"GET": get, "repeated": repeated, "control": control} {
+	for name, r := range map[string]*http.Request{"repeated": repeated, "control": control} {
 		_, err := tr.RoundTrip(r)
 		var refused *jack.Error
 		if !errors.As(err, &refused) || refused.Code != jack.CodeEncryptionRequired {
 			t.Error(name, err)
 		}
 	}
-	if _, _, err := tr.OpenStream(get.Clone(get.Context())); err == nil {
-		t.Error("a GET stream was opened")
+	// An official MCP client ends its session on an error here, but not on 405.
+	const refusal = `{"error":{"code":"encryption_required","message":"only a POST can be encrypted"}}`
+	resp, err := tr.RoundTrip(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "POST" || string(body) != refusal {
+		t.Errorf("GET: %d %v %q %v", resp.StatusCode, resp.Header, body, err)
+	}
+	stream, buffered, err := tr.OpenStream(get.Clone(get.Context()))
+	if err != nil || stream != nil || buffered.Status != http.StatusMethodNotAllowed || string(buffered.Body) != refusal {
+		t.Errorf("GET stream: %v %+v %v", stream, buffered, err)
 	}
 	if signer.calls.Load() != 0 || len(w.tape.exchanges()) != 0 {
 		t.Fatal("signatures", signer.calls.Load(), "requests", len(w.tape.exchanges()))

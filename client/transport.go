@@ -269,6 +269,13 @@ func (t *Transport) roundTripSealed(req *http.Request, signer Signer, body []byt
 	if err != nil {
 		return nil, err
 	}
+	if last == nil {
+		// Refused locally: only a method other than POST is answered this way.
+		last = &http.Response{
+			Status: fmt.Sprintf("%d %s", reply.Status, http.StatusText(reply.Status)), StatusCode: reply.Status,
+			Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: req,
+		}
+	}
 	if isEventStreamHeader(reply.Header.Values("Content-Type")) {
 		return nil, ErrStreamingUnsupported
 	}

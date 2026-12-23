@@ -108,6 +108,12 @@ func TestAnswerIsBoundToItsRequest(t *testing.T) {
 			return status, body
 		}, jack.CodeEncryptionBadResponse},
 		"plain": {func(status int, _ []byte) (int, []byte) { return status, []byte(`{}`) }, jack.CodeEncryptionPlaintextResponse},
+		"plain durable refusal": {func(int, []byte) (int, []byte) {
+			return 503, []byte(`{"error":{"code":"durability_unavailable","message":"no"}}`)
+		}, "durability_unavailable"},
+		"plain unknown refusal": {func(int, []byte) (int, []byte) {
+			return 503, []byte(`{"error":{"code":"other","message":"no"}}`)
+		}, jack.CodeEncryptionPlaintextResponse},
 	} {
 		t.Run(name, func(t *testing.T) {
 			first = nil

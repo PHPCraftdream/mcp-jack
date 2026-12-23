@@ -4,7 +4,11 @@ This file records repository history. The `0.1.0` section below is the current v
 
 ## 0.1.0
 
-- Rust: encrypted sessions (`enc1`, [candidate profile](spec/candidate/session-encryption.md)), off by default: client, server, signed streams and the management commands. New dependency `chacha20poly1305`.
+- **Encrypted sessions** (`enc1`, [candidate profile](spec/candidate/session-encryption.md)), off by default, in the Go, Rust and TypeScript SDKs, the gateway, the bridge and the management commands. Bodies, signed-stream messages and `Mcp-*` headers are encrypted between client and server, inside TLS; every message stays signed as before.
+  - One setting per side: `off`, `optional` or `required`. A `required` side refuses unencrypted MCP content. An `optional` client goes on unencrypted only after a signed refusal, so an attacker cannot switch encryption off.
+  - Session keys come from fresh X25519 keys authenticated by the existing Ed25519 keys; ChaCha20-Poly1305 encrypts. A later theft of a signing key does not decrypt recorded traffic.
+  - With `off` no byte on the wire changes. The combination of standard parts is our own and has had no independent cryptographic review.
+  - New dependencies: `golang.org/x/crypto` (Go) and `chacha20poly1305` (Rust).
 - Preparation for publication (2026-12-23):
   - Rust: `Client::call` sends any MCP method in the configured era and returns the verified `result`.
   - Rust: `HttpTransport::open_stream` reports why opening a stream failed, refuses a duplicate `Host` header, and reads an answer that is not a stream within the configured timeout instead of 5 seconds (`StreamBody::buffer_deadline`).

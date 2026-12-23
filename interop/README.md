@@ -711,6 +711,18 @@ npm --prefix ts run build
 
 <!-- CI NOTE for parent PR only; no workflow edited. Run `node interop/stream.mjs --self-test` then `node interop/stream.mjs`. Build plans above are not evidence; do not represent lifecycle jobs as passing until gaps are resolved. -->
 
+## Encryption matrix
+
+`interop/encryption/matrix.mjs` runs every client against every server in the nine pairs of `encryption` modes, buffered and streamed, in both eras, and then downgrade attempts, server restarts, session eviction, expiry and a replayed envelope. A recorder between them keeps every byte: encrypted traffic must show none of the marker strings, plain traffic must show all of them. It runs in the CI job `encryption interop matrix (3x3)`. Programs, build and scenarios: [encryption/contract.md](encryption/contract.md).
+
+```sh
+go build -o interop/bin/go-encryption-server ./interop/go/encryptionserver
+go build -o interop/bin/go-encryption-client ./interop/go/encryptionclient
+(cd interop/rust && cargo build --locked --release --bin interop-server --bin interop-client)
+(cd ts && npm ci && npm run build)
+node interop/encryption/matrix.mjs
+```
+
 ## Management command tests
 
 Spec 07 section 9 has two tests, both in `interop/commands/`. They run in the CI jobs `command identity (go, rust, ts, jack)` (Linux) and `command identity (go, rust, ts; windows)`.

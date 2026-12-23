@@ -10,7 +10,7 @@ What is implemented now: bbolt-backed durable nonce reservation before authoriza
 - One owner of nonce/ring state per deployment; no cluster or high-availability mode.
 - The legacy gateway profile (the default) refuses upstream SSE answers with a signed 501 (the official TypeScript MCP server 2.4.0 answers `initialize` with `text/event-stream` even in JSON mode). The modern-capable profiles (`modern`, `both`) sign the stream when a modern request opted in with `Jack-Accept: s1`, and refuse it otherwise.
 - Legacy CLI profile: bounded Streamable HTTP 2025-11-25 entered through stdio, one JSON-RPC object per POST, no sessions, no GET stream.
-- Signatures cover only their defined fields and provide no confidentiality; TLS is the transport's job.
+- Signatures cover only their defined fields and provide no confidentiality. TLS protects the connection. Encrypted sessions ([enc1](spec/candidate/session-encryption.md), off by default) also hide MCP content from a component that terminates TLS; `kid`, sizes, timing, status and other HTTP headers stay visible. Their construction uses standard parts, but the combination is our own and has had no independent cryptographic review.
 - On Windows the management commands run, but the gateway, bridge and events receiver do not (they fail closed). The SDKs are tested on Windows in CI, and their durable stores run there without privacy checks, as do the management commands: the operator runs the server under a dedicated user and protects the store directory.
 - Audit delivery is best effort.
 - Rust/TypeScript are covered by deterministic property/mutation tests plus a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign).
