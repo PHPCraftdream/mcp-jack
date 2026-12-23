@@ -59,6 +59,7 @@ fn pump_blocked_capacity_one_send_observes_duration_and_releases_slot() {
         release: None,
         slot,
         cancellation: Arc::clone(&cancellation),
+        frame_key: None,
     };
     let (completed_tx, completed_rx) = std::sync::mpsc::channel();
     let pump_thread = std::thread::spawn(move || {
@@ -155,6 +156,7 @@ fn pump_work(inner: Box<dyn ChunkSource>, max_stream_duration_ms: u64) -> Stream
             .try_acquire("identity", 1)
             .expect("slot"),
         cancellation: Arc::new(AtomicBool::new(false)),
+        frame_key: None,
     }
 }
 
@@ -295,6 +297,7 @@ fn pump_keeps_its_sender_until_the_end_frame_is_taken() {
         release: None,
         slot,
         cancellation: Arc::new(AtomicBool::new(false)),
+        frame_key: None,
     };
     let (completed_tx, completed_rx) = std::sync::mpsc::channel();
     let pump_thread = std::thread::spawn(move || {

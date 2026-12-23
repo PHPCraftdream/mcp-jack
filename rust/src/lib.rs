@@ -13,6 +13,7 @@ pub mod commands;
 pub mod conformance;
 pub mod ed25519;
 pub mod encoding;
+pub mod encryption;
 pub mod error;
 pub mod modern;
 mod private_file_layer;

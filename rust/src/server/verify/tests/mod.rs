@@ -4,7 +4,7 @@ use crate::server::audit::MemoryAuditSink;
 use crate::server::native::{Native, NativeOptions};
 use crate::server::nonce::{NonceAdmission, NonceStore};
 use crate::server::state::{InviteRecord, MemoryState, StateEdit};
-use crate::signing::{enroll_proof, invite_id};
+use crate::signing::{enroll_proof, invite_id, request_signing_string};
 use crate::user_key::ServerSigningKey;
 use sha2::{Digest, Sha256};
 

@@ -12,29 +12,36 @@ use std::sync::Arc;
 
 use serde_json::value::RawValue;
 
-use crate::auth_header::{parse_request_auth, RequestAuth};
+use crate::auth_header::RequestAuth;
 use crate::encoding::{decode_b64url_fixed, key_id};
+use crate::encryption::message::ResponseContext;
 use crate::error::{codes, JackError};
 use crate::server::audit::{AuditEvent, AuditSink, AUDIT_FAILURE, AUDIT_SUCCESS};
-use crate::server::durable_admission::{
-    reserve_durable, AdmissionFinish, CallerSnapshot, SharedDurableNonceStore,
-};
+use crate::server::durable_admission::{AdmissionFinish, SharedDurableNonceStore};
 use crate::server::identity::VerifiedIdentity;
 use crate::server::native::invite::InviteProof;
-use crate::server::nonce::{NonceAdmission, NonceDecision};
+use crate::server::nonce::NonceAdmission;
 use crate::server::state::{RegistryEntry, StateStore};
 use crate::server::webhook_key::TOOL_SERVER_WEBHOOK_KEY;
-use crate::signing::{request_signing_string, DEFAULT_WINDOW_SECONDS};
+use crate::signing::DEFAULT_WINDOW_SECONDS;
 
 mod body;
 #[cfg(feature = "commands")]
 pub(crate) use body::unacceptable_nesting;
+mod authenticate;
 mod debug;
 mod pending;
 
-use body::{classify_body, raw_as_string, MessageKind, RawMembers, RpcMessage};
+pub(crate) use authenticate::exempt_from_encryption;
+#[cfg(feature = "http")]
+pub(crate) use authenticate::Signed;
+#[cfg(feature = "http")]
+pub(crate) use authenticate::TOOL_SESSION_OPEN;
+pub(crate) use pending::PendingAction;
+
+use body::{classify_body, raw_as_string, MessageKind, RawMembers};
+use pending::PendingState;
 pub use pending::{Authentication, PendingRequest};
-use pending::{PendingAction, PendingState};
 
 /// The `400 invalid_request` message for an unacceptable body (spec 02
 /// section 2): the single generic message, byte-identical to 0.1.x on every
@@ -397,7 +404,7 @@ impl Verifier {
     }
 
     /// Request time that never goes backwards: max(sample, highest seen).
-    fn effective_now(&self, sample: i64) -> i64 {
+    pub(crate) fn effective_now(&self, sample: i64) -> i64 {
         self.high_water
             .fetch_max(sample, Ordering::SeqCst)
             .max(sample)
@@ -414,257 +421,6 @@ impl Verifier {
             Authentication::Refused(res) => res,
             Authentication::Pending(pending) => self.dispatch(pending),
         }
-    }
-
-    /// Phase 1: steps 1-8 of spec 01 section 4 (parse, key resolution, window,
-    /// signature, durable reservation or nonce record) plus the body
-    /// classification of spec 02 section 2. Stops at the first failing step; a
-    /// rejection never reveals more than its code.
-    ///
-    /// NO native tool runs and NO audit event is written here: a caller that
-    /// refuses the request afterwards (the modern rules `S1`-`S12` of spec 04)
-    /// has produced no side effect beyond the recorded nonce or the committed
-    /// durable reservation, which is exactly what the one-shot path consumed
-    /// before it authorized as well.
-    pub fn authenticate(&self, req: &Request) -> Authentication {
-        let now = (self.cfg.now)();
-        let effective = self.effective_now(now);
-        let auth_values: Vec<&str> = req.auth_values.iter().map(String::as_str).collect();
-
-        let auth = match parse_request_auth(&auth_values) {
-            Ok(auth) => auth,
-            Err(err) => return Authentication::Refused(rejection_from(&err)),
-        };
-
-        // Step 4-5: resolve the verify key — either the registered entry or,
-        // via the enrollment exception, a valid submitted key hashing to kid.
-        let caller = self.cfg.state.lookup(&auth.kid);
-        let verify_key = match caller.as_ref() {
-            Some(entry) => {
-                if !entry_active(entry, effective) {
-                    return Authentication::Refused(fail(
-                        VerifyResult::default(),
-                        401,
-                        codes::KEY_INACTIVE,
-                        "key is not active",
-                    ));
-                }
-                match decode_b64url_fixed(&entry.public_key, 32) {
-                    Ok(key) => key,
-                    // Registry data is operator-owned; a malformed key there
-                    // is a server fault, not a client rejection.
-                    Err(_) => {
-                        return Authentication::Refused(fail(
-                            VerifyResult::default(),
-                            500,
-                            "internal_error",
-                            "registry holds an invalid public key",
-                        ))
-                    }
-                }
-            }
-            None => match enrollment_key(
-                req,
-                &auth,
-                &self.cfg.aud,
-                self.cfg.state.as_ref(),
-                effective,
-            ) {
-                Ok(key) => key,
-                Err(rej) => return Authentication::Refused(rej),
-            },
-        };
-
-        // Step 6: window. abs_diff cannot overflow where `now - ts` would.
-        let window = self.window();
-        if effective.abs_diff(auth.ts) > window.unsigned_abs() {
-            return Authentication::Refused(fail(
-                VerifyResult::default(),
-                401,
-                codes::TIMESTAMP_OUT_OF_WINDOW,
-                "timestamp is outside the acceptance window",
-            ));
-        }
-
-        // Step 7: signature. The parser already checked the sig encoding;
-        // the branch is kept to mirror Go and survive refactors.
-        let sig = match decode_b64url_fixed(&auth.sig, 64) {
-            Ok(sig) => sig,
-            Err(_) => {
-                return Authentication::Refused(fail(
-                    VerifyResult::default(),
-                    401,
-                    codes::BAD_SIGNATURE,
-                    "malformed signature",
-                ))
-            }
-        };
-        let signing = request_signing_string(
-            &req.method,
-            &req.target,
-            &self.cfg.aud,
-            &auth.kid,
-            auth.ts,
-            &auth.nonce,
-            &req.body,
-        );
-        if !crate::ed25519::verify(&verify_key, signing.as_bytes(), &sig) {
-            return Authentication::Refused(fail(
-                VerifyResult::default(),
-                401,
-                codes::BAD_SIGNATURE,
-                "signature does not verify",
-            ));
-        }
-
-        // Candidate durable profile: reserve AFTER signature verification and
-        // BEFORE any authorization/state change/dispatch (spec section 2); the
-        // volatile store below is skipped. The committed lease is finished by
-        // the HTTP adapter after the response is produced, or by the `Drop` of
-        // a pending request that is never dispatched.
-        if let Some(store) = self.durable.as_ref() {
-            if self.durable_window_invalid {
-                return Authentication::Refused(fail(
-                    VerifyResult::default(),
-                    500,
-                    "internal_error",
-                    "server: durable window must be between 1 and 120 seconds",
-                ));
-            }
-            let snapshot = match caller.as_ref() {
-                Some(entry) => CallerSnapshot::registered(entry.clone()),
-                None => CallerSnapshot::enrolled(auth.kid.clone()),
-            };
-            let window = self.window();
-            let outcome = reserve_durable(
-                store,
-                &auth,
-                &signing,
-                window,
-                snapshot,
-                Arc::clone(&self.cfg.state),
-                &self.cfg.now,
-            );
-            return match outcome.final_now {
-                Some(final_now) => self.classify(req, &auth, final_now, caller, outcome.result),
-                None => Authentication::Refused(outcome.result),
-            };
-        }
-
-        // Step 8: the nonce is recorded only after the signature verified, so
-        // requests that fail verification cannot fill the cache (spec 01 section 4).
-        match self
-            .cfg
-            .nonces
-            .admit_nonce(&auth.kid, &auth.nonce, effective, auth.ts + window)
-        {
-            Ok(NonceDecision::Recorded) => {}
-            Ok(NonceDecision::Replay) => {
-                return Authentication::Refused(fail(
-                    VerifyResult::default(),
-                    401,
-                    codes::REPLAYED_NONCE,
-                    "nonce was already used",
-                ));
-            }
-            Err(_) => {
-                return Authentication::Refused(fail(
-                    VerifyResult::default(),
-                    503,
-                    "durability_unavailable",
-                    "nonce admission unavailable",
-                ));
-            }
-        }
-
-        let res = VerifyResult {
-            kid: auth.kid.clone(),
-            nonce_recorded: true,
-            request_sig: auth.sig.clone(),
-            ..Default::default()
-        };
-        self.classify(req, &auth, effective, caller, res)
-    }
-
-    /// Phase 1 tail: the body shape rules of spec 02 section 2 on top of an
-    /// authenticated result, producing either the body rejection or the
-    /// dispatch action of a [`PendingRequest`].
-    fn classify(
-        &self,
-        req: &Request,
-        auth: &RequestAuth,
-        now: i64,
-        caller: Option<RegistryEntry>,
-        mut res: VerifyResult,
-    ) -> Authentication {
-        // A body to classify exists only on `POST` (spec 02 section 2 item 2),
-        // so a non-`POST` request carries no JSON-RPC here. The HTTP adapter
-        // refuses a non-`GET`/non-`POST` method before verification in the
-        // legacy profile; the modern profile answers it with the signed 405 of
-        // spec 04 `S2` after the era decision instead.
-        if req.method != "POST" {
-            return self.pending(PendingAction::Forward, res, auth, now, caller);
-        }
-
-        let Some(msg) = classify_body(&req.body) else {
-            return Authentication::Refused(fail(
-                res,
-                400,
-                codes::INVALID_REQUEST,
-                INVALID_BODY_MESSAGE,
-            ));
-        };
-        res.rpc_id = msg.id;
-        if msg.kind == MessageKind::Response {
-            return self.pending(PendingAction::Forward, res, auth, now, caller);
-        }
-        let RpcMessage {
-            tool, arguments, ..
-        } = msg;
-        if let Some(tool) = &tool {
-            res.tool = tool.clone();
-        }
-
-        // Only a jack.* tool is a candidate for the native lane; everything
-        // else is ordinary MCP traffic and gets forwarded unchanged.
-        match tool.filter(|t| t.starts_with("jack.")) {
-            Some(tool) => {
-                // Set BEFORE any denial: a denied native call is still native.
-                res.native = true;
-                self.pending(
-                    PendingAction::Native { tool, arguments },
-                    res,
-                    auth,
-                    now,
-                    caller,
-                )
-            }
-            None => self.pending(PendingAction::Forward, res, auth, now, caller),
-        }
-    }
-
-    /// Wraps a classified request as the pending half of [`Authentication`],
-    /// stamped with this verifier's issuer id.
-    fn pending(
-        &self,
-        action: PendingAction,
-        res: VerifyResult,
-        auth: &RequestAuth,
-        now: i64,
-        caller: Option<RegistryEntry>,
-    ) -> Authentication {
-        Authentication::Pending(PendingRequest {
-            issuer: self.issuer,
-            state: Some(PendingState {
-                res,
-                kid: auth.kid.clone(),
-                ts: auth.ts,
-                now,
-                aud: self.cfg.aud.clone(),
-                caller,
-                action,
-            }),
-        })
     }
 
     /// Phase 2: dispatches an authenticated request — the protocol-native tool
@@ -842,6 +598,9 @@ pub struct VerifyResult {
     /// Committed durable admission lease; finished after the response is
     /// produced (Go: Result.admission + Done).
     pub admission: AdmissionFinish,
+    /// Set once an envelope was opened: every answer to it is encrypted.
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub(crate) seal: Option<Arc<ResponseContext>>,
 }
 
 impl VerifyResult {

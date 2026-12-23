@@ -19,6 +19,7 @@ use tower_service::Service;
 
 use super::stream::{channel_body, spawn_stream, StreamCancellation, StreamHeartbeat, StreamSeam};
 use super::{BoxError, HandlerBuilder, JackLayer, JackService, RotatingHandlerBuilder};
+use crate::encryption::{Encryption, SessionLimits};
 use crate::server::modern::Profile;
 use crate::server::response_keys::ResponseKeys;
 use crate::server::stream::{StreamOptions, StreamRegistry};
@@ -37,6 +38,8 @@ pub struct StreamLayerBuilder {
     max_response_bytes: usize,
     streams: StreamOptions,
     profile: Profile,
+    encryption: Encryption,
+    session_limits: SessionLimits,
 }
 enum StreamSigning {
     Static(Box<ServerSigningKey>),
@@ -57,6 +60,8 @@ impl StreamLayerBuilder {
             max_response_bytes: 0,
             streams: StreamOptions::default(),
             profile: Profile::default(),
+            encryption: Encryption::Off,
+            session_limits: SessionLimits::default(),
         }
     }
     pub fn max_body_bytes(mut self, v: usize) -> Self {
@@ -69,6 +74,15 @@ impl StreamLayerBuilder {
     }
     pub fn streams(mut self, v: StreamOptions) -> Self {
         self.streams = v;
+        self
+    }
+    /// The `enc1` setting; [`Encryption::Off`] by default.
+    pub fn encryption(mut self, v: Encryption) -> Self {
+        self.encryption = v;
+        self
+    }
+    pub fn session_limits(mut self, v: SessionLimits) -> Self {
+        self.session_limits = v;
         self
     }
     pub fn with_profile(mut self, v: Profile) -> Self {
@@ -84,11 +98,15 @@ impl StreamLayerBuilder {
                 .max_body_bytes(self.max_body_bytes)
                 .max_response_bytes(self.max_response_bytes)
                 .with_profile(self.profile)
+                .encryption(self.encryption)
+                .session_limits(self.session_limits)
                 .build(),
             StreamSigning::Rotating(keys) => RotatingHandlerBuilder::new(self.verifier, keys)
                 .max_body_bytes(self.max_body_bytes)
                 .max_response_bytes(self.max_response_bytes)
                 .with_profile(self.profile)
+                .encryption(self.encryption)
+                .session_limits(self.session_limits)
                 .build(),
         };
         StreamLayer {
@@ -196,6 +214,8 @@ where
             limit: self.jack.limit,
             response_limit: self.jack.response_limit,
             profile: self.jack.profile,
+            encryption: self.jack.encryption,
+            sessions: Arc::clone(&self.jack.sessions),
             inner: ready,
         };
         Box::pin(async move {

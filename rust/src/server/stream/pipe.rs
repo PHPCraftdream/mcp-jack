@@ -9,6 +9,9 @@
 
 use std::sync::Arc;
 
+use crate::encryption::keys::Secret;
+use crate::encryption::message::seal_frame;
+
 use crate::stream::{signal_data, SseEvent, SseReader, StreamBuilder, StreamCode, StreamSigner};
 
 use super::close::{events_stream_result, is_final_response};
@@ -43,6 +46,7 @@ pub(crate) struct StreamPipeConfig {
     pub(crate) cutoff: Option<i64>,
     pub(crate) started_ms: i64,
     pub(crate) signer: Arc<dyn StreamSigner>,
+    pub(crate) frame_key: Option<Secret>,
 }
 
 /// Replaces `StreamPipeConfig` literals and `StreamPipe::new(config)` because
@@ -104,6 +108,7 @@ impl StreamPipeBuilder {
             stopped: None,
             ended: false,
             last_message_is_final: false,
+            frame_key: None,
         }
     }
 }
@@ -127,11 +132,14 @@ pub struct StreamPipe {
     /// The end frame was written by [`StreamPipe::finish`].
     ended: bool,
     last_message_is_final: bool,
+    /// Set for an encrypted request: message values are encrypted before they
+    /// are signed; the end frame stays empty.
+    frame_key: Option<Secret>,
 }
 
 impl StreamPipe {
     pub(crate) fn new(config: StreamPipeConfig) -> Self {
-        StreamPipeBuilder::new(
+        let mut pipe = StreamPipeBuilder::new(
             config.sid,
             config.open_sig,
             config.open_ts,
@@ -142,7 +150,9 @@ impl StreamPipe {
         )
         .request_id(config.request_id)
         .cutoff(config.cutoff)
-        .build()
+        .build();
+        pipe.frame_key = config.frame_key;
+        pipe
     }
     /// Feeds handler SSE bytes that arrived at `now_ms` and appends signed
     /// events to `out`. Returns true while the stream may continue (false once
@@ -294,7 +304,19 @@ impl StreamPipe {
             self.close_cutoff(now_ms, out);
             return false;
         }
-        let Some((_, wire)) = self.builder.frame(ts, data, &*self.signer) else {
+        let sealed = match &self.frame_key {
+            None => None,
+            Some(key) => match seal_frame(key, self.builder.seq(), data.as_bytes()) {
+                Some(value) => Some(value),
+                // Unreachable for a capped frame; never written in the clear.
+                None => {
+                    self.stopped = Some(PipeStop::SignerRefused);
+                    return false;
+                }
+            },
+        };
+        let value = sealed.as_deref().unwrap_or(data);
+        let Some((_, wire)) = self.builder.frame(ts, value, &*self.signer) else {
             self.stopped = Some(PipeStop::SignerRefused);
             return false;
         };

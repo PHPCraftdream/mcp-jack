@@ -4,6 +4,8 @@ mod accept;
 mod auth;
 #[path = "parse_fuzz/common.rs"]
 mod common;
+#[path = "parse_fuzz/encryption/mod.rs"]
+mod encryption;
 #[path = "parse_fuzz/headers.rs"]
 mod headers;
 #[path = "parse_fuzz/receiver.rs"]

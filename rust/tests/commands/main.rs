@@ -4,6 +4,8 @@
 
 #[cfg(feature = "http")]
 mod answers;
+#[cfg(feature = "http")]
+mod encrypted;
 mod local;
 #[cfg(feature = "http")]
 mod remote;

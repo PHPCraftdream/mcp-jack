@@ -292,8 +292,19 @@ fn checked_deadline(started: Instant, timeout: Duration) -> Result<Instant, Tran
 
 impl Transport for HttpTransport {
     fn round_trip(&self, req: HttpRequest) -> Result<HttpResponse, TransportError> {
-        let started = Instant::now();
-        let deadline = checked_deadline(started, self.timeout)?;
+        let deadline = checked_deadline(Instant::now(), self.timeout)?;
+        self.round_trip_until(req, deadline)
+    }
+}
+
+impl HttpTransport {
+    /// One round trip against an absolute deadline, for callers that share one
+    /// budget between several.
+    pub(crate) fn round_trip_until(
+        &self,
+        req: HttpRequest,
+        deadline: Instant,
+    ) -> Result<HttpResponse, TransportError> {
         crate::client::url::validate_base_url(&req.url)
             .map_err(|e| TransportError::Client(e.to_string()))?;
         let target = crate::client::url::request_target(&req.url)
