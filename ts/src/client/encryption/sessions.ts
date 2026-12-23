@@ -132,8 +132,11 @@ export class ClientSessions {
         };
       }
       delete entry.session;
-      // Asked again after an hour; after a session existed the answer is never reused.
-      if (!this.#opened && entry.unsupportedUntil !== undefined && nowMs() < entry.unsupportedUntil) return undefined;
+      // Only `optional` reuses the verdict, for an hour and only before any session existed:
+      // the answer "undefined" lets a request out in the clear.
+      if (this.#mode === "optional" && !this.#opened && entry.unsupportedUntil !== undefined && nowMs() < entry.unsupportedUntil) {
+        return undefined;
+      }
       const session = await this.#wait(entry, use);
       opened = session;
       if (session === undefined) {

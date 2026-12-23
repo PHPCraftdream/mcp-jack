@@ -88,6 +88,14 @@ test("enc1: an optional client asks an off server again only after an hour", asy
     ["open", "tools/call echo", "tools/call echo", "open", "tools/call echo"]);
 });
 
+test("enc1: a required client does not reuse the verdict of an off server as permission to send", async (context) => {
+  const w = await world(context, { encryption: "off" });
+  const client = w.client(ALICE, "required");
+  for (let i = 0; i < 3; i++) await assert.rejects(client.callTool("echo", { text: MARKER }), { code: "encryption_unavailable" });
+  assert.deepEqual(w.received.map((entry) => entry.kind), ["open", "open", "open"]);
+  assert.equal(w.executed.length, 0);
+});
+
 test("enc1: a restart is answered by exactly one resend and one execution", async (context) => {
   const w = await world(context, { encryption: "required" });
   const client = w.client(ALICE, "required");

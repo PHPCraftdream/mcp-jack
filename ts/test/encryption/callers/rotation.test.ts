@@ -82,8 +82,10 @@ test("enc1 rotation: calls and a key refresh work inside a session", async (cont
 
 test("enc1 rotation: a required client sends nothing plain to a server without encryption", async (context) => {
   const env = await setup(context, "off");
-  await assert.rejects(env.sender("required").call(ECHO), { code: "encryption_unavailable" });
-  assert.ok(env.bodies.length === 1 && env.bodies[0]!.includes("jack.session.open") && !env.bodies[0]!.includes("rotation-marker"));
+  const required = env.sender("required");
+  for (let i = 0; i < 2; i++) await assert.rejects(required.call(ECHO), { code: "encryption_unavailable" });
+  assert.equal(env.bodies.length, 2);
+  assert.ok(env.bodies.every((body) => body.includes("jack.session.open") && !body.includes("rotation-marker")));
   assert.equal((await env.sender("optional").call(ECHO)).status, 200);
   assert.throws(() => env.sender("on" as never), /encryption/);
 });
