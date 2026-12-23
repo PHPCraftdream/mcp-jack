@@ -6,6 +6,7 @@
 mod caps;
 mod harness;
 mod modes;
+mod rotating;
 mod rotation;
 mod sessions;
 mod streams;

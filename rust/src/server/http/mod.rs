@@ -666,11 +666,16 @@ where
         // HEAD). No other response byte changes.
         let body = if head { Bytes::new() } else { body };
         // Encrypted before signing, so the signature and the rotation gates
-        // cover the bytes that are sent.
+        // cover the bytes that are sent. The gates also get what was sealed.
+        let mut plaintext = None;
         let (status, headers, body) = match &res.seal {
             None => (status, headers, body),
             Some(context) => match Self::seal_answer(context, status, &headers, &body) {
-                Some((headers, body)) => (status, headers, body),
+                Some((headers, sealed)) => {
+                    // A status without a body carries no envelope.
+                    plaintext = (!sealed.is_empty()).then_some(body);
+                    (status, headers, sealed)
+                }
                 None => {
                     // Headers the envelope cannot carry: the answer is replaced,
                     // never sent in the clear.
@@ -678,7 +683,10 @@ where
                     json.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
                     let text = error_body("internal_error", "internal error");
                     match Self::seal_answer(context, 500, &json, text.as_bytes()) {
-                        Some((headers, body)) => (500, headers, body),
+                        Some((headers, sealed)) => {
+                            plaintext = Some(Bytes::from(text));
+                            (500, headers, sealed)
+                        }
                         None => {
                             return unsigned_rejection(
                                 head,
@@ -719,7 +727,7 @@ where
                     .expect("static status and header values cannot fail")
             }
             SigningProfile::Rotating { keys } => {
-                self.write_authorized(head, keys, status, res, headers, body)
+                self.write_authorized(head, keys, status, res, headers, body, plaintext)
             }
         }
     }
@@ -728,6 +736,8 @@ where
     /// the signature is computed, a fresh completion sample re-confirms
     /// eligibility at the final gate, and any failure discards the signature
     /// and answers with the UNSIGNED 503 refusal — no other key is ever used.
+    // allow(too_many_arguments): the parts of one answer, used nowhere else.
+    #[allow(clippy::too_many_arguments)]
     fn write_authorized(
         &self,
         head: bool,
@@ -736,6 +746,7 @@ where
         res: &VerifyResult,
         headers: http::HeaderMap,
         body: Bytes,
+        plaintext: Option<Bytes>,
     ) -> http::Response<Full<Bytes>> {
         // Go refuse(): writeError(w, 503, ...) — UNSIGNED, Content-Type only,
         // no WWW-Authenticate, no Jack-Auth; the inner `headers` are discarded.
@@ -755,6 +766,7 @@ where
             tool: &res.tool,
             request_signature: &res.request_sig,
             body: &body,
+            plaintext: plaintext.as_deref(),
         };
         let Ok(auth) = keys.authorize_response(&input) else {
             return refuse();

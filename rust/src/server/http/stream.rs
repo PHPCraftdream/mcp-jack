@@ -391,6 +391,7 @@ where
                     tool: &res.tool,
                     request_signature: &res.request_sig,
                     body: &[],
+                    plaintext: None,
                 };
                 let Ok(auth) = keys.authorize_response(&input) else {
                     return super::unsigned_rejection(

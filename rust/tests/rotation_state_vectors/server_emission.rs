@@ -114,6 +114,7 @@ fn emission_authorized(
         tool: "other/tool",
         request_signature: "candidate-event-request-signature",
         body: b"{}",
+        plaintext: None,
     };
     let auth = ring
         .provider
