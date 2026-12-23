@@ -1,6 +1,7 @@
 //! Which requests the client sends in the clear (spec section 5.3). Stricter
-//! than the server's rule by name: an enrollment is exempt only when it carries
-//! exactly its own arguments, so nothing else leaves unencrypted under its name.
+//! than the server's rule by name: an enrollment or an opening is exempt only
+//! when it carries exactly its own arguments, so nothing else leaves unencrypted
+//! under their names.
 
 use serde_json::{Map, Value};
 
@@ -19,8 +20,8 @@ fn exactly<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Map<String, Value
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 
-/// The `_meta` the SDK itself puts into an enrollment, and nothing more.
-fn is_enrollment_meta(meta: &Value) -> bool {
+/// The `_meta` the SDK itself puts into an exempt call, and nothing more.
+fn is_exempt_meta(meta: &Value) -> bool {
     exactly(meta, &[META_VERSION, META_CAPABILITIES]).is_some_and(|members| {
         members[META_VERSION].as_str().is_some_and(valid_name)
             && members[META_CAPABILITIES]
@@ -29,29 +30,39 @@ fn is_enrollment_meta(meta: &Value) -> bool {
     })
 }
 
-/// `params` of spec 03 section 3.2, with `_meta` in the modern form only.
-fn is_enrollment(params: &Value, modern: bool) -> bool {
+/// The `arguments` of an exempt call, whose `params` hold nothing else than its
+/// name and, in the modern form only, `_meta`.
+fn only_arguments(params: &Value, modern: bool) -> Option<&Value> {
     let names: &[&str] = if modern {
         &["_meta", "arguments", "name"]
     } else {
         &["arguments", "name"]
     };
-    let Some(params) = exactly(params, names) else {
-        return false;
-    };
-    if modern && !is_enrollment_meta(&params["_meta"]) {
-        return false;
-    }
-    let arguments = ["invite_key", "invite_proof", "name", "public_key"];
-    let Some(arguments) = exactly(&params["arguments"], &arguments) else {
-        return false;
-    };
-    let text = |name: &str| arguments[name].as_str();
-    let bytes = |name: &str, size| text(name).is_some_and(|t| decode_b64url_fixed(t, size).is_ok());
-    bytes("invite_key", 32)
-        && bytes("public_key", 32)
-        && bytes("invite_proof", 64)
-        && text("name").is_some_and(valid_name)
+    let params = exactly(params, names)?;
+    (!modern || is_exempt_meta(&params["_meta"])).then(|| &params["arguments"])
+}
+
+fn holds_bytes(value: &Value, size: usize) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| decode_b64url_fixed(text, size).is_ok())
+}
+
+/// The arguments of `jack.enroll` (spec 03 section 3.2).
+fn is_enrollment(arguments: &Value) -> bool {
+    let names = ["invite_key", "invite_proof", "name", "public_key"];
+    exactly(arguments, &names).is_some_and(|a| {
+        holds_bytes(&a["invite_key"], 32)
+            && holds_bytes(&a["public_key"], 32)
+            && holds_bytes(&a["invite_proof"], 64)
+            && a["name"].as_str().is_some_and(valid_name)
+    })
+}
+
+/// The arguments of `jack.session.open` (enc1 section 3.1).
+fn is_opening(arguments: &Value) -> bool {
+    exactly(arguments, &["public_key", "suite"])
+        .is_some_and(|a| a["suite"] == "enc1" && holds_bytes(&a["public_key"], 32))
 }
 
 pub(super) fn is_exempt(request: &HttpRequest) -> bool {
@@ -64,9 +75,11 @@ pub(super) fn is_exempt(request: &HttpRequest) -> bool {
         return false;
     };
     let params = &message["params"];
+    let arguments = only_arguments(params, request.header("Mcp-Method").is_some());
     match params["name"].as_str() {
-        Some("jack.enroll") => is_enrollment(params, request.header("Mcp-Method").is_some()),
-        _ => true,
+        Some("jack.enroll") => arguments.is_some_and(is_enrollment),
+        Some("jack.session.open") => arguments.is_some_and(is_opening),
+        _ => false,
     }
 }
 

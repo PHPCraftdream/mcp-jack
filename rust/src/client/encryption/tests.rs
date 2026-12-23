@@ -98,6 +98,23 @@ fn only_a_well_formed_enrollment_is_exempt() {
 }
 
 #[test]
+fn only_a_well_formed_opening_is_exempt() {
+    let open = |arguments: Value| {
+        is_exempt(&request(
+            json!({"name": "jack.session.open", "arguments": arguments}),
+            false,
+        ))
+    };
+    let key = encode_b64url(&[3; 32]);
+    assert!(open(json!({"suite": "enc1", "public_key": key})));
+    assert!(!open(
+        json!({"suite": "enc1", "public_key": key, "note": "x"})
+    ));
+    assert!(!open(json!({"suite": "enc1", "public_key": "content"})));
+    assert!(!open(json!({"suite": "content", "public_key": key})));
+}
+
+#[test]
 fn an_exempt_call_drops_the_mcp_session() {
     let cleaned = without_mcp_session(request(enroll(arguments()), true));
     assert!(cleaned.header("Mcp-Session-Id").is_none());

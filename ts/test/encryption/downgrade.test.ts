@@ -135,7 +135,7 @@ test("enc1: a server that starts to require encryption ends the memory of not su
   assert.deepEqual(w.received.map((entry) => entry.kind), ["tools/call echo", "open", "envelope"]);
 });
 
-test("enc1: only an enrollment and nothing else goes out under its name", async (context) => {
+test("enc1: only an enrollment or an opening and nothing else goes out under their names", async (context) => {
   const w = await world(context, { encryption: "required" });
   const key = Buffer.alloc(32).toString("base64url");
   const exact = { invite_key: key, invite_proof: Buffer.alloc(64).toString("base64url"), name: "carol", public_key: key };
@@ -148,6 +148,10 @@ test("enc1: only an enrollment and nothing else goes out under its name", async 
     [{ arguments: exact, _meta: { note: MARKER } }, false],
   ];
   const signing = createSigningFetch(w.config(ALICE, "required"));
+  const opening = { suite: "enc1", public_key: key };
+  cases.push([{ name: "jack.session.open", arguments: opening }, true],
+    [{ name: "jack.session.open", arguments: { ...opening, note: MARKER } }, false],
+    [{ name: "jack.session.open", arguments: { ...opening, public_key: MARKER } }, false]);
   for (const [params, plain] of cases) {
     w.received.length = 0;
     await signing(w.endpoint, { method: "POST", headers: [["content-type", "application/json"], ["mcp-session-id", MARKER]],

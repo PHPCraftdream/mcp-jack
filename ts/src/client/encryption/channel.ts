@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { decodeBase64URLFixed } from "../../core/encoding.js";
 import { Code, JackError } from "../../core/errors.js";
-import { ENCRYPTED_CONTENT_TYPE, ID_BYTES, isResponseEnvelope, openFrame, openResponse, sealRequest, streamKey } from "../../enc1/codec.js";
+import { ENCRYPTED_CONTENT_TYPE, ID_BYTES, SUITE, isResponseEnvelope, openFrame, openResponse, sealRequest, streamKey } from "../../enc1/codec.js";
 import type { FrameOpener } from "../../enc1/hooks.js";
 import { decodePlaintext, encodePlaintext } from "../../enc1/plaintext.js";
 import type { HeaderPairs } from "../../enc1/plaintext.js";
@@ -24,21 +24,27 @@ export function unencryptable(reason: string): JackError {
 export function exemptCall(method: string, body: Uint8Array): boolean {
   if (method !== "POST") return false;
   const message = classifyBody(body);
-  return message?.method === "tools/call" && (message.tool === "jack.session.open" || (message.tool === "jack.enroll" && isEnrollment(body)));
+  return message?.method === "tools/call" && isExemptCall(message.tool, body);
 }
 
-const ENROLLMENT_BYTES = { public_key: 32, invite_key: 32, invite_proof: 64 } as const;
+const ENROLLMENT_BYTES: { readonly [name: string]: number } = { public_key: 32, invite_key: 32, invite_proof: 64 };
+const OPENING_BYTES: { readonly [name: string]: number } = { public_key: 32 };
 
-/** Params that hold an enrollment (03 section 3.2) and nothing else, so that no other content can leave under its name. */
-function isEnrollment(body: Uint8Array): boolean {
+/**
+ * Params that hold an opening (section 3.1) or an enrollment (03 section 3.2) and nothing else, so that no other
+ * content can leave under their names.
+ */
+function isExemptCall(tool: string, body: Uint8Array): boolean {
+  const enrolling = tool === "jack.enroll";
+  if (!enrolling && tool !== "jack.session.open") return false;
   const { params } = JSON.parse(new TextDecoder().decode(body)) as { params: { [name: string]: unknown } };
   const args = params["arguments"] as { [name: string]: unknown } | null | undefined;
-  if (typeof args !== "object" || args === null || Object.keys(args).length !== 4) return false;
+  if (typeof args !== "object" || args === null || Object.keys(args).length !== (enrolling ? 4 : 2)) return false;
   if (Object.keys(params).some((name) => name !== "name" && name !== "arguments" && name !== "_meta")) return false;
   if ("_meta" in params && !isModernMeta(params["_meta"])) return false;
-  if (typeof args["name"] !== "string" || !validName(args["name"])) return false;
+  if (enrolling ? typeof args["name"] !== "string" || !validName(args["name"]) : args["suite"] !== SUITE) return false;
   try {
-    for (const [name, size] of Object.entries(ENROLLMENT_BYTES)) decodeBase64URLFixed(args[name] as string, size);
+    for (const [name, size] of Object.entries(enrolling ? ENROLLMENT_BYTES : OPENING_BYTES)) decodeBase64URLFixed(args[name] as string, size);
     return true;
   } catch {
     return false;

@@ -118,8 +118,8 @@ func TestEnrollIsExempt(t *testing.T) {
 	}
 }
 
-// Only an enrollment and nothing else goes out under its name.
-func TestEnrollExemptionCarriesNothingElse(t *testing.T) {
+// Only an enrollment or an opening and nothing else goes out under their names.
+func TestExemptCallsCarryNothingElse(t *testing.T) {
 	w := newWorld(t, required)
 	key, proof := jack.EncodeBase64URL(make([]byte, 32)), jack.EncodeBase64URL(make([]byte, 64))
 	exact := `"invite_key":"` + key + `","invite_proof":"` + proof + `","name":"carol","public_key":"` + key + `"`
@@ -132,6 +132,9 @@ func TestEnrollExemptionCarriesNothingElse(t *testing.T) {
 		"content in name":  {`"name":"jack.enroll","arguments":{` + strings.Replace(exact, "carol", argMark+" x", 1) + `}`, false},
 		"content in proof": {`"name":"jack.enroll","arguments":{` + strings.Replace(exact, proof, argMark, 1) + `}`, false},
 		"extra parameter":  {`"name":"jack.enroll","arguments":{` + exact + `},"note":"` + argMark + `"`, false},
+		"opening":          {`"name":"jack.session.open","arguments":{"suite":"enc1","public_key":"` + key + `"}`, true},
+		"opening, extra":   {`"name":"jack.session.open","arguments":{"suite":"enc1","public_key":"` + key + `","note":"` + argMark + `"}`, false},
+		"opening, content": {`"name":"jack.session.open","arguments":{"suite":"enc1","public_key":"` + argMark + `"}`, false},
 		"content in _meta": {`"name":"jack.enroll","arguments":{` + exact + `},"_meta":{"note":"` + argMark + `"}`, false},
 	} {
 		before := len(w.tape.exchanges())

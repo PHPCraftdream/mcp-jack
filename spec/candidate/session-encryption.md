@@ -177,7 +177,7 @@ After authentication (01 steps 1-8) a request that is not an envelope is refused
 - `jack.session.open`;
 - `jack.enroll`, since an unregistered key cannot open a session. It carries no secret (03 section 3.2), but the name and public key are visible.
 
-The client sends `jack.enroll` in the clear only when `params` holds an enrollment and nothing else: exactly the four arguments of 03 section 3.2 with their formats, and at most the `_meta` that [04](../04-modern-profile.md) requires, with empty client capabilities. Any other call of that name is encrypted like an ordinary one. Neither exempt call carries `Mcp-Session-Id`.
+The client sends the two calls in the clear only when `params` holds the call and nothing else: exactly the arguments of section 3.1 or of 03 section 3.2 with their formats, and at most the `_meta` that [04](../04-modern-profile.md) requires, with empty client capabilities. Any other call of that name is encrypted like an ordinary one. Neither exempt call carries `Mcp-Session-Id`.
 
 The refusal protects the server's answers and stops misconfigured clients. It cannot take back a request that a client has already sent in the clear; only the client's own `required` prevents that.
 

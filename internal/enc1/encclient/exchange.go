@@ -69,12 +69,13 @@ func Exempt(method string, body []byte) bool {
 	if message["jsonrpc"] != "2.0" || message["method"] != "tools/call" {
 		return false
 	}
-	return params["name"] == enc1.ToolOpen || params["name"] == enc1.ToolEnroll && isEnrollment(params)
+	return isExemptCall(params)
 }
 
-// isEnrollment reports params that hold an enrollment (03 section 3.2) and
-// nothing else, so that no other content can leave under its name.
-func isEnrollment(params map[string]any) bool {
+// isExemptCall reports params that hold an opening (section 3.1) or an
+// enrollment (03 section 3.2) and nothing else, so that no other content can
+// leave under their names.
+func isExemptCall(params map[string]any) bool {
 	arguments, _ := params["arguments"].(map[string]any)
 	for member := range params {
 		if member != "name" && member != "arguments" && member != "_meta" {
@@ -84,11 +85,22 @@ func isEnrollment(params map[string]any) bool {
 	if _, modern := params["_meta"]; modern && !isModernMeta(params["_meta"]) {
 		return false
 	}
-	name, _ := arguments["name"].(string)
-	if len(arguments) != 4 || !jack.ValidName(name) {
+	keys := map[string]int{"public_key": 32}
+	switch params["name"] {
+	case enc1.ToolOpen:
+		if len(arguments) != 2 || arguments["suite"] != enc1.Suite {
+			return false
+		}
+	case enc1.ToolEnroll:
+		name, _ := arguments["name"].(string)
+		if len(arguments) != 4 || !jack.ValidName(name) {
+			return false
+		}
+		keys["invite_key"], keys["invite_proof"] = 32, 64
+	default:
 		return false
 	}
-	for member, size := range map[string]int{"public_key": 32, "invite_key": 32, "invite_proof": 64} {
+	for member, size := range keys {
 		text, _ := arguments[member].(string)
 		if _, err := jack.DecodeBase64URLFixed(text, size); err != nil {
 			return false
