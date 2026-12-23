@@ -89,10 +89,11 @@ against root or another process with the same account. ACLs, mount policies,
 backups, memory dumps and hostile concurrent same-account path replacement are
 outside this mode-bit policy. No guaranteed zeroization is claimed.
 
-Windows and other unimplemented storage platforms fail closed when creating,
-loading, or operating on private files. The executable can display help there;
-it does not claim Windows ACL security or functional gateway/bridge support.
-Go 1.22 is the language floor, not a security endorsement. Deploy binaries built
+On Windows the management commands create and read private files without
+checking or setting permissions; the gateway, bridge and events receiver fail
+closed there. Other unimplemented storage platforms fail closed. No Windows ACL
+security is claimed.
+Go 1.25.0 is the language floor, not a security endorsement. Deploy binaries built
 with an independently verified patched, supported Go toolchain.
 
 Creation reserves every destination using `O_CREATE|O_EXCL` and mode 0600 before
