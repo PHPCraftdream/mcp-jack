@@ -221,6 +221,7 @@ jobs:
           for script in release/workflow-jobs release/required-checks release/docs-inventory release/lock-coverage release/registry-bytes matrix-expect/check-cells consumer/go-archive; do
             node "tools/$script.mjs" --self-test
           done
+          bash tools/release/go-proxy-check.sh --self-test
       - name: Release documents list every job
         run: node tools/release/docs-inventory.mjs --check
       - name: Every dependency graph is scanned
