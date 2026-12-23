@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { KEYS, REPO_ROOT, ensure, loadTargets, redact, resolveArgv } from '../commands/lib.mjs';
 import { foreignRefusal, startRecorder } from './recorder.mjs';
 
@@ -149,7 +150,8 @@ const NOTIFICATION = {
 };
 
 function same(actual, expected, what) {
-  ensure(text(actual) === text(expected), `${what}: expected ${text(expected)}, got ${text(actual)}`);
+  // Member order means nothing in JSON, and Go sorts it.
+  ensure(isDeepStrictEqual(actual, expected), `${what}: expected ${text(expected)}, got ${text(actual)}`);
 }
 
 const structured = (answer) => JSON.parse(answer.body).result.structuredContent;
