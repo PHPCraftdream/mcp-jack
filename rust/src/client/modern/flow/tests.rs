@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 mod generic_call;
 mod handshake;
+mod redaction;
 mod version_fallback;
 
 // keys.json seeds, the conformance fixture is the oracle.

@@ -181,8 +181,9 @@ fn result_of(method: &str, resp: HttpResponse, modern: bool) -> Result<Value, Cl
     if let Some(error) = map_reply_failure(&resp) {
         return Err(error);
     }
-    let decode_error = |e: serde_json::Error| {
-        ClientError::Client(format!("jack client: decoding json-rpc response: {e}"))
+    // Fixed: a parser's message can quote the answer, decrypted content included.
+    let decode_error = |_: serde_json::Error| {
+        ClientError::Client("jack client: decoding json-rpc response".to_owned())
     };
     let mut wire: Map<String, Value> = serde_json::from_slice(&resp.body).map_err(decode_error)?;
     if let Some(error) = wire.remove("error").filter(|e| !e.is_null()) {

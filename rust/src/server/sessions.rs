@@ -14,7 +14,11 @@ use crate::encryption::SessionLimits;
 use crate::error::{codes, JackError};
 
 struct Session {
+    /// The only key the session is usable by.
     kid: String,
+    /// The registry name of its owner, which the quota counts: it survives a
+    /// key rotation, so rotating does not buy further sessions.
+    name: String,
     keys: Arc<SessionKeys>,
     expires_at: i64,
     /// Opening order, for dropping the oldest session of a key.
@@ -59,6 +63,7 @@ impl OpeningRandom {
 pub(crate) struct Opener<'a> {
     pub(crate) aud: &'a str,
     pub(crate) kid: &'a str,
+    pub(crate) name: &'a str,
     pub(crate) request_sig: &'a str,
     pub(crate) now: i64,
 }
@@ -113,9 +118,8 @@ impl SessionTable {
         let lifetime = self.limits.lifetime_seconds();
         self.insert(
             random.sid,
-            opener.kid,
+            opener,
             keys,
-            opener.now,
             opener.now.saturating_add(i64::from(lifetime)),
         )?;
         Ok(json!({
@@ -129,16 +133,15 @@ impl SessionTable {
     fn insert(
         &self,
         sid: [u8; 16],
-        kid: &str,
+        opener: &Opener<'_>,
         keys: SessionKeys,
-        now: i64,
         expires_at: i64,
     ) -> Result<(), JackError> {
         let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-        table.purge(now);
-        let of_key = || table.sessions.iter().filter(|(_, s)| s.kid == kid);
-        let oldest = (of_key().count() >= self.limits.per_key())
-            .then(|| of_key().min_by_key(|(_, s)| s.opened).map(|(sid, _)| *sid))
+        table.purge(opener.now);
+        let of_name = || table.sessions.iter().filter(|(_, s)| s.name == opener.name);
+        let oldest = (of_name().count() >= self.limits.per_key())
+            .then(|| of_name().min_by_key(|(_, s)| s.opened).map(|(sid, _)| *sid))
             .flatten();
         if let Some(oldest) = oldest {
             table.sessions.remove(&oldest);
@@ -155,13 +158,27 @@ impl SessionTable {
         table.sessions.insert(
             sid,
             Session {
-                kid: kid.to_owned(),
+                kid: opener.kid.to_owned(),
+                name: opener.name.to_owned(),
                 keys: Arc::new(keys),
                 expires_at,
                 opened,
             },
         );
         Ok(())
+    }
+
+    /// Erases the keys of expired sessions.
+    pub(crate) fn purge_expired(&self, now: i64) {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        table.purge(now);
+    }
+
+    /// How many sessions are held, expired ones not yet erased included.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        let table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        table.sessions.len()
     }
 
     /// The keys of a live session of this `kid`; unknown, expired and foreign

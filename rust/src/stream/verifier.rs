@@ -334,7 +334,8 @@ impl StreamVerifier {
         if !self.signature_ok(&public_key, &signing_string, &auth.sig) {
             return Err(StreamCode::BadSignature);
         }
-        if let Some(encrypted) = &self.encrypted {
+        // Taken: the stream may outlive the session, and needs the frame key only.
+        if let Some(encrypted) = self.encrypted.take() {
             let sid: [u8; 16] = decode_b64url_fixed(&auth.sid, 16)
                 .ok()
                 .and_then(|sid| sid.try_into().ok())

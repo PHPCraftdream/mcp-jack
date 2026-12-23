@@ -246,9 +246,9 @@ fn first_text(contents: &[JsonRpcContent]) -> String {
 /// Client.call's result handling). A JSON-RPC `error` member, an `isError`
 /// result and a missing or null `structuredContent` all fail the call.
 pub(crate) fn decode_tool_result(body: &[u8]) -> Result<serde_json::Value, ClientError> {
-    let wire: JsonRpcResponse = serde_json::from_slice(body).map_err(|e| {
-        ClientError::Client(format!("jack client: decoding json-rpc response: {e}"))
-    })?;
+    // Fixed: a parser's message can quote the answer, decrypted content included.
+    let wire: JsonRpcResponse = serde_json::from_slice(body)
+        .map_err(|_| ClientError::Client("jack client: decoding json-rpc response".to_owned()))?;
     if let Some(err) = wire.error {
         return Err(ClientError::Rpc(RpcError {
             code: err.code,
@@ -412,9 +412,8 @@ impl Client {
         arguments: Option<&serde_json::Value>,
     ) -> Result<T, ClientError> {
         let v = self.call_tool_raw(tool, arguments)?;
-        serde_json::from_value(v).map_err(|e| {
-            ClientError::Client(format!("jack client: decoding structuredContent: {e}"))
-        })
+        serde_json::from_value(v)
+            .map_err(|_| ClientError::Client("jack client: decoding structuredContent".to_owned()))
     }
 }
 
