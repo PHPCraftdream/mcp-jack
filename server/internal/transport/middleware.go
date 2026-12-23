@@ -18,9 +18,11 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
 	"github.com/PHPCraftdream/mcp-jack/internal/jackaccept"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/modern"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/rpcbody"
+	"github.com/PHPCraftdream/mcp-jack/server/internal/session"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/stream"
 	verify "github.com/PHPCraftdream/mcp-jack/server/internal/verify"
 )
@@ -68,8 +70,25 @@ type HandlerConfig struct {
 	Streams *StreamOptions
 	// TimerNow is the clock of the stream duration timer; nil means time.Now.
 	TimerNow func() time.Time
+	// Encryption is the server mode of encrypted sessions
+	// (spec/candidate/session-encryption.md section 5); the zero value is off.
+	Encryption jack.Encryption
+	// Sessions bounds the encrypted sessions; zero fields mean the defaults.
+	Sessions SessionLimits
 	// timerAfterFunc is set by SetStreamTimers; nil means time.AfterFunc.
 	timerAfterFunc streamAfterFunc
+}
+
+// SessionLimits bounds the encrypted sessions of a server.
+type SessionLimits = session.Limits
+
+type encryptedKey struct{}
+
+// EncryptedFromContext reports whether the request handed to the wrapped
+// handler arrived encrypted.
+func EncryptedFromContext(ctx context.Context) bool {
+	encrypted, _ := ctx.Value(encryptedKey{}).(bool)
+	return encrypted
 }
 
 // SetStreamTimers replaces the stream timers of cfg for this module's tests.
@@ -96,6 +115,9 @@ type handler struct {
 	next           http.Handler
 	timerNow       func() time.Time
 	timerAfterFunc streamAfterFunc
+	// encryption is off unless sessions is set.
+	encryption jack.Encryption
+	sessions   *session.Table
 }
 
 // NewHandler wraps next, an unmodified MCP server, so that only authenticated
@@ -161,6 +183,17 @@ func NewHandler(cfg HandlerConfig, next http.Handler) (http.Handler, error) {
 		return nil, errors.New("server: HandlerConfig.Profile must be legacy, modern or both")
 	case streamsErr != nil:
 		return nil, streamsErr
+	case !cfg.Encryption.Valid():
+		return nil, errors.New("server: HandlerConfig.Encryption must be off, optional or required")
+	}
+	limits, err := cfg.Sessions.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	var sessions *session.Table
+	if cfg.Encryption.Enabled() {
+		v := cfg.Verifier
+		sessions = session.NewTable(limits, func() int64 { return verify.EffectiveNow(v) })
 	}
 	profile := cfg.Profile
 	if profile == "" {
@@ -193,7 +226,7 @@ func NewHandler(cfg HandlerConfig, next http.Handler) (http.Handler, error) {
 		opts = *cfg.Streams
 	}
 	opts = opts.Normalize(time.Duration(verify.Window(cfg.Verifier)) * time.Second)
-	return &handler{v: cfg.Verifier, key: cfg.ServerKey, signer: cfg.ResponseSigner, keys: cfg.ResponseKeys, public: public, kid: kid, limit: limit, respLimit: respLimit, profile: profile, streams: opts, limiter: stream.NewLimiter(opts.MaxConcurrentStreams), next: next, timerNow: cfg.TimerNow, timerAfterFunc: func(d time.Duration, f func()) StreamTimer {
+	return &handler{encryption: cfg.Encryption, sessions: sessions, v: cfg.Verifier, key: cfg.ServerKey, signer: cfg.ResponseSigner, keys: cfg.ResponseKeys, public: public, kid: kid, limit: limit, respLimit: respLimit, profile: profile, streams: opts, limiter: stream.NewLimiter(opts.MaxConcurrentStreams), next: next, timerNow: cfg.TimerNow, timerAfterFunc: func(d time.Duration, f func()) StreamTimer {
 		if cfg.timerAfterFunc != nil {
 			return cfg.timerAfterFunc(d, f)
 		}
@@ -245,6 +278,11 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, eraAware bool) {
 		return
 	}
 
+	if h.sessions != nil {
+		h.serveSessions(w, r, target, body, eraAware)
+		return
+	}
+
 	authenticateOnly := eraAware && r.Method != http.MethodPost
 	classifyOnly := eraAware && r.Method == http.MethodPost
 	req := verify.Request{Method: r.Method, Target: target, AuthValues: r.Header.Values("Jack-Auth"), Body: body}
@@ -258,6 +296,101 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, eraAware bool) {
 		res = h.v.Verify(req)
 	}
 	defer res.Done()
+	h.route(w, r, target, body, res, eraAware)
+}
+
+// serveSessions is the pipeline of a server with encryption on (section 6):
+// authenticate the bytes as received, then decrypt, then classify.
+func (h *handler) serveSessions(w http.ResponseWriter, r *http.Request, target string, body []byte, eraAware bool) {
+	res := verify.Authenticate(h.v, verify.Request{Method: r.Method, Target: target, AuthValues: r.Header.Values("Jack-Auth"), Body: body})
+	defer res.Done()
+	if !res.Accepted {
+		h.reject(w, r.Method, res)
+		return
+	}
+	if enc1.IsRequest(body) {
+		h.serveEnvelope(w, r, target, body, res, eraAware)
+		return
+	}
+	if h.encryption == jack.EncryptionRequired && !plainAllowed(r.Method, body) {
+		h.refuse(w, r.Method, res, &jack.Error{HTTPStatus: http.StatusForbidden, Code: jack.CodeEncryptionRequired, Message: "the request must be encrypted"})
+		return
+	}
+	if !eraAware || r.Method == http.MethodPost {
+		res = verify.Resume(h.v, res, r.Method, body, true)
+	}
+	h.route(w, r, target, body, res, eraAware)
+}
+
+// plainAllowed reports one of the two calls a required server accepts in the
+// clear (section 5.3).
+func plainAllowed(method string, body []byte) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	msg, ok := rpcbody.Classify(body)
+	return ok && msg.Kind == rpcbody.KindRequest && msg.Method == "tools/call" && msg.HasTool &&
+		(msg.Tool == enc1.ToolOpen || msg.Tool == enc1.ToolEnroll)
+}
+
+// serveEnvelope runs steps 2 to 5 of section 6. From the moment the envelope
+// is open, every answer goes through the sealing writer.
+func (h *handler) serveEnvelope(w http.ResponseWriter, r *http.Request, target string, envelope []byte, res verify.Result, eraAware bool) {
+	sid, err := enc1.RequestSID(r.Method, envelope)
+	if err != nil {
+		h.refuse(w, r.Method, res, err)
+		return
+	}
+	keys, ok := h.sessions.Lookup(sid, res.Kid)
+	if !ok {
+		h.refuse(w, r.Method, res, &jack.Error{HTTPStatus: http.StatusConflict, Code: jack.CodeEncryptionSessionUnknown, Message: "the session is not known"})
+		return
+	}
+	defer keys.Erase()
+	headers, body, err := keys.OpenRequest(r.Method, target, envelope)
+	if err != nil {
+		h.refuse(w, r.Method, res, err)
+		return
+	}
+	signature, err := jack.DecodeBase64URLFixed(res.RequestSig, 64)
+	if err != nil {
+		h.refuse(w, r.Method, res, err)
+		return
+	}
+	sealed := session.Wrap(w, keys, signature)
+	defer sealed.Erase()
+	inner := r.Clone(r.Context())
+	// Only the header block speaks for the Mcp-* headers.
+	enc1.Replace(inner.Header, headers, false)
+	inner.Header.Set("Content-Type", "application/json")
+	inner.ContentLength = int64(len(body))
+	res = verify.Resume(h.v, res, r.Method, body, false)
+	h.route(sealed, inner, target, body, res, eraAware)
+}
+
+// refuse writes a signed refusal of an authenticated request.
+func (h *handler) refuse(w http.ResponseWriter, method string, res verify.Result, err error) {
+	refused := &jack.Error{HTTPStatus: http.StatusInternalServerError, Code: "internal_error", Message: "internal error"}
+	var known *jack.Error
+	if errors.As(err, &known) && known.HTTPStatus != 0 {
+		refused = known
+	}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	h.writeSignedMethod(w, method, refused.HTTPStatus, header, errorBody(refused.Code, refused.Message), res.RequestSig, res.Tool)
+}
+
+// dispatch runs the deferred step of a classified request.
+func (h *handler) dispatch(res verify.Result) verify.Result {
+	if args, ok := verify.SessionCall(res); ok {
+		result, refused := h.sessions.Open(session.Call{Aud: verify.Aud(h.v), Kid: res.Kid, RequestSig: res.RequestSig, Arguments: args})
+		return verify.CompleteSession(res, result, refused)
+	}
+	return verify.Dispatch(h.v, res)
+}
+
+// route answers an authenticated request by its classification.
+func (h *handler) route(w http.ResponseWriter, r *http.Request, target string, body []byte, res verify.Result, eraAware bool) {
 	switch {
 	case !res.Accepted && !verify.IsPending(res):
 		if eraAware && res.NonceRecorded && res.Code == jack.CodeInvalidRequest && verify.BodyRefusalOf(res) == rpcbody.ReasonToolName {
@@ -268,6 +401,13 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, eraAware bool) {
 		}
 		h.reject(w, r.Method, res)
 	case !eraAware:
+		if verify.IsPending(res) {
+			res = h.dispatch(res)
+			if !res.Accepted {
+				h.reject(w, r.Method, res)
+				return
+			}
+		}
 		if res.Native {
 			h.native(w, res, false)
 			return
@@ -297,7 +437,7 @@ func (h *handler) serveModern(w http.ResponseWriter, r *http.Request, target str
 			// forwarded exactly as the legacy profile does. A method other than
 			// GET and POST never reaches this branch: serve answers it before
 			// the body is read (spec 04 section 3).
-			res = verify.Dispatch(h.v, res)
+			res = h.dispatch(res)
 			if !res.Accepted {
 				h.reject(w, r.Method, res)
 				return
@@ -309,7 +449,7 @@ func (h *handler) serveModern(w http.ResponseWriter, r *http.Request, target str
 			h.forward(w, r, body, res, false) // the original r.Header is untouched
 			return
 		}
-		res = verify.Dispatch(h.v, res)
+		res = h.dispatch(res)
 		if !res.Accepted {
 			h.reject(w, r.Method, res)
 			return
@@ -507,6 +647,8 @@ func (h *handler) forward(w http.ResponseWriter, r *http.Request, body []byte, r
 	// an immutable read view from verify.IdentityFromContext. Forwarded
 	// requests always have a registered caller.
 	ctx = verify.WithIdentity(ctx, res.Identity)
+	_, encrypted := w.(*session.Writer)
+	ctx = context.WithValue(ctx, encryptedKey{}, encrypted)
 	// 1.1, 3.8: only a modern-era POST that opted in may stream, and only when
 	// its body was a request with a JSON-RPC id.
 	optIn := modernEra && r.Method == http.MethodPost && jackaccept.AcceptsS1(r.Header.Values("Jack-Accept"))
@@ -586,6 +728,14 @@ func (h *handler) writeSignedMethod(w http.ResponseWriter, m string, status int,
 // writeSigned signs the response over its status, the request signature and
 // the exact body bytes (spec 01 section 5) and writes it.
 func (h *handler) writeSigned(w http.ResponseWriter, status int, header http.Header, body []byte, requestSig, tool string) {
+	if sealed, ok := w.(*session.Writer); ok {
+		// Encrypt what is final, immediately before signing it.
+		status, header, body, ok = sealed.Seal(status, header, body)
+		if !ok {
+			writeError(sealed.ResponseWriter, http.StatusInternalServerError, "internal_error", "internal error")
+			return
+		}
+	}
 	if h.keys != nil {
 		h.writeAuthorized(w, status, header, body, requestSig, tool)
 		return

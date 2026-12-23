@@ -448,7 +448,7 @@ func TestPublicTypesExportNoMiddlewareInternals(t *testing.T) {
 	}{
 		{Request{}, []string{"Method", "Target", "AuthValues", "Body"}},
 		{Result{}, []string{"Accepted", "Kid", "Identity", "HTTPStatus", "Code", "Message", "NonceRecorded", "RequestSig", "RPCID", "Tool", "Native", "Structured", "Audit"}},
-		{HandlerConfig{}, []string{"Verifier", "ServerKey", "ResponseSigner", "ResponseKeys", "MaxBodyBytes", "MaxResponseBytes", "Profile", "Streams", "TimerNow"}},
+		{HandlerConfig{}, []string{"Verifier", "ServerKey", "ResponseSigner", "ResponseKeys", "MaxBodyBytes", "MaxResponseBytes", "Profile", "Streams", "TimerNow", "Encryption", "Sessions"}},
 	} {
 		var got []string
 		for _, field := range reflect.VisibleFields(reflect.TypeOf(tc.value)) {

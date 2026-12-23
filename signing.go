@@ -98,3 +98,26 @@ func joinLines(parts ...string) string {
 	}
 	return string(out)
 }
+
+// Encryption is the enc1 mode of a client or a server
+// (spec/candidate/session-encryption.md section 5). The zero value is off.
+type Encryption string
+
+const (
+	// EncryptionOff never opens or accepts a session.
+	EncryptionOff Encryption = "off"
+	// EncryptionOptional encrypts when the other side supports it.
+	EncryptionOptional Encryption = "optional"
+	// EncryptionRequired never sends, or never accepts, a plain request.
+	EncryptionRequired Encryption = "required"
+)
+
+// Valid reports whether e is a defined mode, the zero value included.
+func (e Encryption) Valid() bool {
+	return e == "" || e == EncryptionOff || e == EncryptionOptional || e == EncryptionRequired
+}
+
+// Enabled reports whether e is optional or required.
+func (e Encryption) Enabled() bool {
+	return e == EncryptionOptional || e == EncryptionRequired
+}

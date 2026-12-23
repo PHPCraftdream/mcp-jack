@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client/modern"
 	"github.com/PHPCraftdream/mcp-jack/internal/cli/internal/gatewayconfig"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/command"
@@ -262,7 +263,8 @@ func buildGatewayHandler(c gatewayconfig.Config, signing *gatewaySigning, state 
 	if err != nil {
 		return fail()
 	}
-	handlerConfig := server.HandlerConfig{Verifier: v, ServerKey: signing.key, MaxBodyBytes: wire.MaxBody, MaxResponseBytes: wire.MaxBody}
+	handlerConfig := server.HandlerConfig{Verifier: v, ServerKey: signing.key, MaxBodyBytes: wire.MaxBody, MaxResponseBytes: wire.MaxBody,
+		Encryption: jack.Encryption(c.Encryption)}
 	if c.Profile == "modern" || c.Profile == "both" {
 		switch c.Profile {
 		case "modern":
@@ -520,7 +522,8 @@ func upstreamHandler(c gatewayconfig.Config, base *http.Transport) http.Handler 
 			w.WriteHeader(400)
 			return
 		}
-		if !validGatewayProtocolVersion(r.Header, c.Profile) {
+		// The outer handler cannot see headers that arrived encrypted.
+		if c.Profile != "modern" && c.Profile != "both" && transport.UnsupportedMetadata(r.Header) || !validGatewayProtocolVersion(r.Header, c.Profile) {
 			w.WriteHeader(400)
 			return
 		}

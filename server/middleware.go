@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/modern"
 	stream "github.com/PHPCraftdream/mcp-jack/server/internal/stream"
 	transport "github.com/PHPCraftdream/mcp-jack/server/internal/transport"
@@ -46,6 +47,27 @@ const (
 
 // HandlerConfig configures NewHandler.
 type HandlerConfig = transport.HandlerConfig
+
+// SessionLimits bounds the encrypted sessions of HandlerConfig.Sessions.
+type SessionLimits = transport.SessionLimits
+
+// Encryption is the mode of HandlerConfig.Encryption.
+type Encryption = jack.Encryption
+
+const (
+	// EncryptionOff is the default: jack.session.open is an undefined tool.
+	EncryptionOff = jack.EncryptionOff
+	// EncryptionOptional accepts encrypted and plain requests.
+	EncryptionOptional = jack.EncryptionOptional
+	// EncryptionRequired refuses plain requests (section 5.3).
+	EncryptionRequired = jack.EncryptionRequired
+)
+
+// EncryptedFromContext reports whether the request handed to the wrapped
+// handler arrived encrypted.
+func EncryptedFromContext(ctx context.Context) bool {
+	return transport.EncryptedFromContext(ctx)
+}
 
 // ResponseSigner holds the server signing capability without private-key export.
 type ResponseSigner = transport.ResponseSigner

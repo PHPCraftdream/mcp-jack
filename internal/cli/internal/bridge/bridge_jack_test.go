@@ -17,6 +17,7 @@ import (
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/transport"
 	"github.com/PHPCraftdream/mcp-jack/internal/cmdkit/wire"
+	"github.com/PHPCraftdream/mcp-jack/server"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
 
@@ -249,5 +250,89 @@ func TestRelayRefusesToolCallWithoutReadableName(t *testing.T) {
 	}
 	if calls := g.bodies(); len(calls) != 0 {
 		t.Fatalf("gateway calls=%q", calls)
+	}
+}
+
+// The bridge reuses one session for its frames, and the wire shows none of them.
+func TestRelayEncrypted(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jackTestConnection(t, "", public)
+	c.Encryption = jack.EncryptionRequired
+	state := server.NewMemoryState()
+	if err := state.Update(func(e *server.StateEdit) error {
+		e.PutKey(server.RegistryEntry{Kid: c.Signer.KID(), PublicKey: jack.EncodeBase64URL(c.Signer.PublicKey()), Name: "bridge"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const modernCall = `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hello"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !server.EncryptedFromContext(r.Context()) {
+			t.Error("a frame arrived in the clear")
+		}
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		switch string(body) {
+		case jackTestInitialize:
+			_, _ = io.WriteString(w, jackTestInitializeReply)
+		case jackTestInitialized:
+			w.WriteHeader(http.StatusAccepted)
+		case modernCall:
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":9,"result":{"ok":true}}`)
+		default:
+			_, _ = io.WriteString(w, jackTestEchoReply)
+		}
+	})
+	verifier, err := server.NewVerifier(server.Config{Aud: "svc", State: state, Nonces: server.NewNonceStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := server.NewHandler(server.HandlerConfig{Verifier: verifier, ServerKey: private, Profile: server.ProfileBoth, Encryption: jack.EncryptionRequired}, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var wireBytes []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		wireBytes = append(wireBytes, string(body))
+		mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		handler.ServeHTTP(w, r)
+	}))
+	defer s.Close()
+	c.Endpoint = s.URL + "/mcp"
+
+	relayed, phase := &bytes.Buffer{}, 0
+	for _, frame := range []string{jackTestInitialize, jackTestInitialized, jackTestEchoCall} {
+		if err := RelayFrame(t.Context(), c, relayed, []byte(frame), &phase); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if relayed.String() != jackTestInitializeReply+"\n"+jackTestEchoReply+"\n" {
+		t.Fatalf("output %q", relayed.String())
+	}
+	c.Era = "modern"
+	relayed.Reset()
+	if err := RelayModernFrame(t.Context(), c, relayed, io.Discard, []byte(modernCall)); err != nil || relayed.String() != `{"jsonrpc":"2.0","id":9,"result":{"ok":true}}`+"\n" {
+		t.Fatalf("modern relay %q %v", relayed.String(), err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	opens := 0
+	for _, body := range wireBytes {
+		if strings.Contains(body, "jack.session.open") {
+			opens++
+		}
+		if strings.Contains(body, "hello") || strings.Contains(body, "clientInfo") {
+			t.Fatal("plaintext on the wire", body)
+		}
+	}
+	if opens != 1 || len(wireBytes) != 5 {
+		t.Fatal("openings", opens, "requests", len(wireBytes))
 	}
 }

@@ -37,7 +37,10 @@ type SessionConfig struct {
 	Cutoff func() (int64, bool)
 	// Flush, when set, is called after every frame.
 	Flush func()
-	Stop  func()
+	// Seal, when set, turns the data value of every message frame into its
+	// wire value before it is signed (encrypted streams).
+	Seal func(seq uint64, data string) string
+	Stop func()
 	// Interrupt asks the transport to unblock a writer when Timeout wins.
 	Interrupt func()
 	// Final authorizes the key immediately before the end frame.
@@ -63,6 +66,7 @@ type Session struct {
 
 	w         io.Writer
 	flush     func()
+	seal      func(uint64, string) string
 	stop      func()
 	interrupt func()
 	stopOnce  sync.Once
@@ -149,6 +153,7 @@ func OpenSession(w io.Writer, cfg SessionConfig) (*Session, error) {
 	s := &Session{
 		w:          w,
 		flush:      cfg.Flush,
+		seal:       cfg.Seal,
 		stop:       cfg.Stop,
 		interrupt:  cfg.Interrupt,
 		key:        key,
@@ -331,6 +336,9 @@ func (s *Session) writeFrameHeld(kind, data string) error {
 		return s.failFrame(ErrKeyRetired)
 	}
 	seq, prev := s.seq, s.prev
+	if s.seal != nil && kind == MessageEvent {
+		data = s.seal(seq, data)
+	}
 
 	signing := FrameSigningString(s.sid, seq, ts, prev, DataHash([]byte(data)))
 	raw, err := s.key.Sign([]byte(signing))
