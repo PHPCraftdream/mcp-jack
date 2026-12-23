@@ -5,6 +5,7 @@
 # served module zip with the committed tree.
 #
 # Usage: go-proxy-check.sh <sha>     (run from a checkout of the same sha)
+#        go-proxy-check.sh --self-test
 #
 # The pseudo-version is v0.0.0-<UTC commit time YYYYMMDDHHMMSS>-<first 12 hex
 # of the sha>. The first request makes proxy.golang.org fetch the commit, so
@@ -23,6 +24,50 @@
 # Expected to fail until the commit is on the public default branch.
 set -euo pipefail
 
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# The module-zip file list of a commit in the current repository, by the rule above.
+expected_names() {
+  local path nested skip
+  # quotepath=false: git would otherwise print non-ASCII names quoted and escaped.
+  git -c core.quotepath=false ls-tree -r --name-only "$1" > "$work/tree-names.txt"
+  sed -n 's#^\(.*\)/go\.mod$#\1#p' "$work/tree-names.txt" > "$work/nested-modules.txt"
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      */.git/*|*/.hg/*|*/.svn/*|*/.bzr/*) continue ;;
+      */vendor/*|vendor/*) continue ;;
+    esac
+    skip=false
+    while IFS= read -r nested; do
+      case "$path" in
+        "$nested"/*) skip=true; break ;;
+      esac
+    done < "$work/nested-modules.txt"
+    if ! "$skip"; then
+      printf '%s\n' "$path"
+    fi
+  done < "$work/tree-names.txt" | LC_ALL=C sort
+}
+
+self_test() {
+  mkdir -p "$work/repo/docs" "$work/repo/nested" "$work/repo/a/vendor"
+  cd "$work/repo"
+  git init -q .
+  touch go.mod docs/plain.md docs/проверка.md nested/go.mod nested/x.go a/vendor/v.go
+  git add -A
+  expected_names "$(git write-tree)" > "$work/got.txt"
+  printf '%s\n' docs/plain.md docs/проверка.md go.mod | LC_ALL=C sort > "$work/want.txt"
+  cd /
+  diff -u "$work/want.txt" "$work/got.txt"
+  echo "go-proxy-check self-test ok"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  self_test
+  exit 0
+fi
 if [ "$#" -ne 1 ]; then
   echo "usage: $0 <sha>" >&2
   exit 2
@@ -38,8 +83,6 @@ module="github.com/PHPCraftdream/mcp-jack"
 # letter becomes "!" plus the lower-case letter); zip entries keep the real path.
 module_url="$(printf '%s' "$module" | sed 's/[A-Z]/!\l&/g')"
 proxy="https://proxy.golang.org/$module_url/@v"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 
 stamp="$(date -u -d "@$(git show -s --format=%ct "$sha")" +%Y%m%d%H%M%S)"
 pseudo="v0.0.0-$stamp-${sha:0:12}"
@@ -75,7 +118,7 @@ if [ "$(date -u -d "$info_time" +%Y%m%d%H%M%S)" != "$stamp" ]; then
 fi
 
 fetch "$proxy/$pseudo.zip" "$work/module.zip"
-unzip -q "$work/module.zip" -d "$work/zip"
+LC_ALL=C.UTF-8 unzip -q "$work/module.zip" -d "$work/zip" # keep non-ASCII names
 prefix="$module@$pseudo/"
 
 # Zip member names under the single expected prefix, sorted.
@@ -92,24 +135,7 @@ if ! grep -qx "go.mod" "$work/zip-names.txt"; then
 fi
 
 # Committed tree filtered by the module-zip inclusion rule from the header.
-git ls-tree -r --name-only "$sha" > "$work/tree-names.txt"
-sed -n 's#^\(.*\)/go\.mod$#\1#p' "$work/tree-names.txt" > "$work/nested-modules.txt"
-while IFS= read -r path; do
-  [ -n "$path" ] || continue
-  case "$path" in
-    */.git/*|*/.hg/*|*/.svn/*|*/.bzr/*) continue ;;
-    */vendor/*|vendor/*) continue ;;
-  esac
-  skip=false
-  while IFS= read -r nested; do
-    case "$path" in
-      "$nested"/*) skip=true; break ;;
-    esac
-  done < "$work/nested-modules.txt"
-  if ! "$skip"; then
-    printf '%s\n' "$path"
-  fi
-done < "$work/tree-names.txt" | LC_ALL=C sort > "$work/expected-names.txt"
+expected_names "$sha" > "$work/expected-names.txt"
 
 # Exact file list equality: no extra or missing file.
 if ! diff -u "$work/expected-names.txt" "$work/zip-names.txt"; then
