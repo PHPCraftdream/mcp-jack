@@ -7,10 +7,8 @@ The protocol has had no human or third-party audit; see the [security policy](ht
 ## Install
 
 ```sh
-npm install mcp-jack
+npm install mcp-jack@^0.1.0
 ```
-
-Version 0.1.0 is **not published to npm yet**.
 
 Requirements: Node >= 20. The package is ESM only, ships its own type declarations and has no runtime dependencies (Node built-ins only).
 
@@ -24,7 +22,10 @@ The snippets below are the files of [`ts/test/readme/`](https://github.com/PHPCr
 
 ## Server
 
-Call `startServer(dir)` with an existing private directory. On the first start it creates the server key and prints a one-time invite code for the first administrator.
+Setup and start are separate steps, both on an existing private directory:
+
+1. `initServer(dir)`, once: creates the server key, the state file and `admin.invite`, the one-time code of the first administrator. It refuses if any of them exists. Give the code to the administrator and delete the file. If the code expired unused, or setup stopped halfway, clear the directory and run it again; do this only for a server that has no users.
+2. `startServer(dir)`, every time: creates nothing and refuses to start without the key or the state file. A missing file on a working server means lost data: restore it from a backup.
 
 ```ts
 import { randomBytes } from "node:crypto";
@@ -47,20 +48,31 @@ export async function mcpEndpoint(req: Request): Promise<Response> {
   return Response.json({ jsonrpc: "2.0", id: message.id, result });
 }
 
-/** Keep `dir` private: it holds the server key and the registry. */
-export function startServer(dir: string) {
-  const keyFile = join(dir, "server.seed");
-  if (!existsSync(keyFile)) writeFileSync(keyFile, randomBytes(32), { mode: 0o600, flag: "wx" });
-  const seed = readFileSync(keyFile);
+const files = (dir: string) => ({
+  key: join(dir, "server.seed"), state: join(dir, "state.json"), invite: join(dir, "admin.invite"),
+});
+const now = () => Math.floor(Date.now() / 1000);
 
-  const state = openFileState(join(dir, "state.json"));
-  const now = () => Math.floor(Date.now() / 1000);
-  // First administrator: a one-time invite code, valid for 900 seconds.
-  if (state.view().keys.length === 0 && !state.hasLiveInvite(now())) {
-    console.log("admin invite code:", bootstrapAdmin(state, now(), 900));
-  }
-  // Clients pin this value; hand it to them over a trusted channel.
+/** Run once, by hand. Keep `dir` private: it holds the server key, the registry and the invite. */
+export function initServer(dir: string): void {
+  const path = files(dir);
+  if (Object.values(path).some((file) => existsSync(file))) throw new Error(`already initialized: ${dir}`);
+  const seed = randomBytes(32);
+  writeFileSync(path.key, seed, { mode: 0o600, flag: "wx" });
+  // One-time invite of the first administrator, valid for 900 seconds; never log it.
+  const invite = bootstrapAdmin(openFileState(path.state), now(), 900);
+  writeFileSync(path.invite, invite, { mode: 0o600, flag: "wx" });
+  // Clients pin this public value; hand it to them over a trusted channel.
   console.log("server public key:", encodeBase64URL(new ClientUserKey(seed).publicKey()));
+}
+
+/** The normal start: opens what `initServer` made and creates nothing. */
+export function startServer(dir: string) {
+  const path = files(dir);
+  // openFileState takes a missing file for an empty registry, so check it first.
+  if (!existsSync(path.state)) throw new Error(`no state file: ${path.state}`);
+  const seed = readFileSync(path.key); // throws if the key is missing
+  const state = openFileState(path.state);
 
   const verifier = new Verifier({ aud: "https://svc.example.test", state, nonces: new NonceStore(), native: new Native(), now });
   const handler = jackFetchHandler({ verifier, serverKey: seed, profile: "both" }, mcpEndpoint);
