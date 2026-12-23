@@ -36,10 +36,14 @@ struct StreamPerformContext {
 }
 
 struct ChannelBody {
+    deadline: Instant,
     receiver: Receiver<Result<Option<Vec<u8>>, TransportError>>,
     cancel: Option<oneshot::Sender<()>>,
 }
 impl StreamBody for ChannelBody {
+    fn buffer_deadline(&self) -> Option<Instant> {
+        Some(self.deadline)
+    }
     fn next_chunk(&mut self, deadline: Instant) -> Result<ChunkRead, TransportError> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match self.receiver.recv_timeout(remaining) {
@@ -199,6 +203,7 @@ pub(super) fn receive_head(
                 status,
                 headers,
                 body: Box::new(ChannelBody {
+                    deadline,
                     receiver: body,
                     cancel: Some(cancel),
                 }),

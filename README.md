@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/PHPCraftdream/mcp-jack/actions/workflows/ci.yml/badge.svg)](https://github.com/PHPCraftdream/mcp-jack/actions/workflows/ci.yml)
 
-mcp-jack is feature-complete for v0.1.0, the current, still-unreleased line. Nothing is published: no Go module tag, no npm package, no crates.io crate, no git tag, no GitHub Release. The code has not been independently audited. This README describes the repository as it is.
+mcp-jack is feature-complete for v0.1.0, its first release line. The code has not been independently audited. This README describes the repository as it is.
 
 Toolchain floors: Go 1.25.0 (`go.mod`), Rust 1.88 (MSRV, `rust/Cargo.toml`), Node >= 20 (TypeScript; CI runs Node 20 and 22).
 
@@ -47,12 +47,12 @@ Operations such as restart or a configuration change need more than "whoever rea
 
 ## Installation
 
-Nothing below is published yet. The Rust and TypeScript package manifests are at `0.1.0`; no Go module tag has been created.
+The owner publishes releases by hand ([release settings](docs/release-settings.md)): the npm package `mcp-jack`, the crate `mcp-jack` and the Go module tag `v0.1.0`. Until a version shows up there, build from source.
 
-- **Go module** `github.com/PHPCraftdream/mcp-jack` — not in the Go module proxy. Released only by a `v0.1.0` git tag whose creation is a separate owner decision; `go install github.com/PHPCraftdream/mcp-jack/cmd/jack@v0.1.0` works only after that tag exists — until then build from source. Use it as a source/replace dependency or vendor the checkout.
-- **Rust crate** `mcp-jack` — manifest at `0.1.0`; the `publish = false` guard was removed on the owner's order. Not yet on crates.io; publication happens only via the owner-dispatched manual workflow.
-- **TypeScript package** `mcp-jack` — manifest at `0.1.0`; the `private: true` guard was removed on the owner's order. Not yet on npm; publication happens only via the owner-dispatched manual workflow.
-- **CLI** `jack` — not distributed. Build from source with `go build ./cmd/jack`.
+- **Go module** `github.com/PHPCraftdream/mcp-jack`: `go get github.com/PHPCraftdream/mcp-jack@v0.1.0`.
+- **Rust crate** `mcp-jack`: `cargo add mcp-jack@0.1` ([rust/README.md](rust/README.md)).
+- **TypeScript package** `mcp-jack`: `npm install mcp-jack@^0.1.0` ([ts/README.md](ts/README.md)).
+- **CLI** `jack`: no binaries are distributed. Use `go install github.com/PHPCraftdream/mcp-jack/cmd/jack@v0.1.0` or `go build ./cmd/jack`.
 
 ## Management commands
 
@@ -209,7 +209,7 @@ See also [docs/operations.md](docs/operations.md) and [docs/threat-model.md](doc
 | [docs/independent-review.md](docs/independent-review.md) | results of the AI reviews and audits: findings, coverage, dispositions |
 | [docs/cross-language-conformance.md](docs/cross-language-conformance.md) | audit of what proves that Go, Rust and TypeScript behave identically: rules, shared vectors, interop coverage, gaps |
 | [SECURITY.md](SECURITY.md) | security policy |
-| [CHANGELOG.md](CHANGELOG.md) | repository history and unreleased changes |
+| [CHANGELOG.md](CHANGELOG.md) | repository history |
 | [docs/conformance-kit.md](docs/conformance-kit.md) | user guide for the public conformance kit (Go `conformance/` package, Rust `conformance` Cargo feature, TypeScript `mcp-jack/conformance` subpath): slot coverage, minimal per-language usage and report interpretation for third-party implementors of the SDK's extension slots |
 | [docs/versioning.md](docs/versioning.md) | versioning policy |
 | [spec/README.md](spec/README.md) | contract specification and fixtures |

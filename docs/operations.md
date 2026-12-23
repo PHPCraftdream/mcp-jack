@@ -1,6 +1,6 @@
 # Operating mcp-jack
 
-This guide is the operator runbook for the unreleased 0.1.0 release line: the Go CLI (`jack`), its modern-profile additions, and the management commands that all three SDKs share. The gateway defaults to legacy, and the bridge defaults to legacy; modern behavior is opt-in. For the project overview see [../README.md](../README.md); for the historical design reference see [design/cli.md](design/cli.md).
+This guide is the operator runbook for the 0.1.0 release line: the Go CLI (`jack`), its modern-profile additions, and the management commands that all three SDKs share. The gateway defaults to legacy, and the bridge defaults to legacy; modern behavior is opt-in. For the project overview see [../README.md](../README.md); for the historical design reference see [design/cli.md](design/cli.md).
 
 ## Deployment shape
 

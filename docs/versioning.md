@@ -1,6 +1,6 @@
 # Versioning and release policy
 
-**Status: versioning and release policy for v0.1.0 (unreleased).** The durable-nonce + server-key-rotation profile is implemented; it is normative and wire-frozen for the 0.1.x line: the repository owner accepted the freeze on 2026-11-16 at commit `c8ea1a0b37e68ab6dcdfb19fd0e427668cf1f343`, with one amendment accepted on 2026-12-22 before any release (enrollment proves the invite instead of sending it, [spec 03 section 3.2](../spec/03-user-management.md)) (see [`docs/protocol-transition.md`](protocol-transition.md)). The owner-ordered package versions are 0.1.0; this does not change that history. Nothing is published; publication, tags and release actions remain unauthorized. This policy does not claim tests ran here.
+**Status: versioning and release policy for v0.1.0.** The durable-nonce + server-key-rotation profile is implemented; it is normative and wire-frozen for the 0.1.x line: the repository owner accepted the freeze on 2026-11-16 at commit `c8ea1a0b37e68ab6dcdfb19fd0e427668cf1f343`, with one amendment accepted on 2026-12-22 before any release (enrollment proves the invite instead of sending it, [spec 03 section 3.2](../spec/03-user-management.md)) (see [`docs/protocol-transition.md`](protocol-transition.md)). The owner-ordered package versions are 0.1.0; this does not change that history. Publication, tags and release actions need the owner's separate authorization. This policy does not claim tests ran here.
 
 | Decision | Recorded decision | Status |
 |---|---|---|

@@ -26,6 +26,12 @@ pub trait StreamBody: Send {
     /// Returns the next chunk, or `Timeout` when `deadline` passes first. `Data`/`End` are final
     /// answers, `Timeout` means the stream is still open and silent.
     fn next_chunk(&mut self, deadline: std::time::Instant) -> Result<ChunkRead, TransportError>;
+
+    /// The deadline for reading the whole body of an answer that turns out not to be a stream;
+    /// `None` leaves the SDK's default of 5 seconds.
+    fn buffer_deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
 }
 
 /// Opens one request and returns its head plus an incremental body; never follows redirects
