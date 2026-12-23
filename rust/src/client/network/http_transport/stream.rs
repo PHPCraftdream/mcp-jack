@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use tokio::sync::oneshot;
 
-type StreamHead = Result<(u16, Vec<(String, String)>), TransportError>;
+type StreamHead = (u16, Vec<(String, String)>);
 type StreamHeadSender = SyncSender<StreamHead>;
 
 struct StreamWorkerContext {
@@ -119,6 +119,11 @@ impl StreamSource for HttpTransport {
                     "jack client: http transport: {name} header value must be UTF-8"
                 )));
             }
+            if name == http::header::HOST && request.headers().contains_key(&name) {
+                return Err(TransportError::Client(
+                    "jack client: http transport: duplicate Host header is refused".into(),
+                ));
+            }
             request.headers_mut().append(name, value);
         }
         let authority = absolute
@@ -186,7 +191,7 @@ pub(super) fn receive_head(
     deadline: Instant,
 ) -> Result<StreamResponse, TransportError> {
     match head.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(Ok((status, headers))) => {
+        Ok((status, headers)) => {
             // The worker owns the live connection. The body receiver's drop makes its send fail,
             // causing the worker to leave the read loop, abort child tasks and close the socket.
             drop(worker);
@@ -199,10 +204,6 @@ pub(super) fn receive_head(
                 }),
             })
         }
-        Ok(Err(error)) => {
-            let _ = worker.join();
-            Err(error)
-        }
         Err(mpsc::RecvTimeoutError::Timeout) => {
             drop(cancel);
             drop(body);
@@ -211,12 +212,13 @@ pub(super) fn receive_head(
                 "jack client: http transport: absolute stream-open timeout exceeded".into(),
             ))
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            let _ = worker.join();
-            Err(TransportError::Transport(
+        // The worker dropped the head sender: its error says why (connect, TLS, HTTP).
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(match worker.join() {
+            Ok(Err(error)) => error,
+            _ => TransportError::Transport(
                 "jack client: http transport: stream worker stopped before response headers".into(),
-            ))
-        }
+            ),
+        }),
     }
 }
 
@@ -407,7 +409,7 @@ async fn stream_perform(context: StreamPerformContext) -> Result<(), TransportEr
                 .to_owned(),
         ));
     }
-    if head.send(Ok((status, headers))).is_err() {
+    if head.send((status, headers)).is_err() {
         return Ok(());
     }
     head_sent.store(true, Ordering::Release);
