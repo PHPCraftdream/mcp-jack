@@ -1,0 +1,8 @@
+# Advisory policy of the Rust test fixtures under tools/ (vulnerabilities.yml).
+# The product graphs are checked with rust/deny.toml and get no exception.
+[advisories]
+ignore = [
+    # Not a vulnerability: chrono is unmaintained and no version fixes that.
+    # It reaches only the unpublished fixtures, through rmcp and schemars.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no upgrade available; test fixtures only" },
+]

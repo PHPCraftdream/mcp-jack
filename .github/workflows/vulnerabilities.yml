@@ -68,14 +68,9 @@ jobs:
           cache: false
       - name: Install govulncheck v1.3.0
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.3.0
-      # Test fixtures warn until their dependencies are updated; status 3 means findings.
       - name: Scan the fixture module graph
         working-directory: ${{ matrix.directory }}
-        run: |
-          status=0
-          govulncheck -format=text -scan=package ./... || status=$?
-          if [ "$status" = 3 ]; then echo "::warning::advisories in the test fixture ${{ matrix.directory }}"
-          elif [ "$status" != 0 ]; then exit "$status"; fi
+        run: govulncheck -format=text -scan=package ./...
 
   rust:
     name: Rust advisories (${{ matrix.directory }})
@@ -96,16 +91,13 @@ jobs:
           tool: cargo-deny@0.20.2
       - name: Report cargo-deny version
         run: cargo deny --version
-      # The product graphs fail the job; test fixtures (tools/) warn until updated.
+      # Test fixtures (tools/) have their own policy file; the product graphs get no exception.
       - name: Check locked all-feature dependencies for advisories
         working-directory: ${{ matrix.directory }}
         run: |
-          if ! cargo deny --locked --all-features --config "$GITHUB_WORKSPACE/rust/deny.toml" check advisories; then
-            case "${{ matrix.directory }}" in
-              tools/*) echo "::warning::advisories in the test fixture ${{ matrix.directory }}" ;;
-              *) exit 1 ;;
-            esac
-          fi
+          config=rust/deny.toml
+          case "${{ matrix.directory }}" in tools/*) config=tools/fixtures-deny.toml ;; esac
+          cargo deny --locked --all-features --config "$GITHUB_WORKSPACE/$config" check advisories
 
   npm:
     name: npm audit (${{ matrix.directory }})
@@ -130,12 +122,5 @@ jobs:
         run: npm install --global npm@10.9.4 --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
       - name: Report npm version
         run: npm --version
-      # The e2e fixtures warn until their dependencies are updated; the rest fail the job.
       - name: Audit locked dependencies, including development and optional graphs
-        run: |
-          if ! npm audit --package-lock-only --include=dev --include=optional --include=peer --audit-level=info --registry=https://registry.npmjs.org; then
-            case "${{ matrix.directory }}" in
-              tools/mcp-e2e*) echo "::warning::advisories in the test fixture ${{ matrix.directory }}" ;;
-              *) exit 1 ;;
-            esac
-          fi
+        run: npm audit --package-lock-only --include=dev --include=optional --include=peer --audit-level=info --registry=https://registry.npmjs.org
