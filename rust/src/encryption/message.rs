@@ -11,7 +11,7 @@ use super::keys::{hkdf_expand, Secret, SessionKeys};
 use crate::encoding::{decode_b64url, encode_b64url};
 
 pub(crate) const REQUEST_MAGIC: &[u8; 4] = b"JKE1";
-const RESPONSE_MAGIC: &[u8; 4] = b"JKR1";
+pub(crate) const RESPONSE_MAGIC: &[u8; 4] = b"JKR1";
 pub(crate) const MAX_HEADER_BLOCK: usize = 16_384;
 const MIN_REQUEST_ENVELOPE: usize = 52;
 const MIN_RESPONSE_ENVELOPE: usize = 36;

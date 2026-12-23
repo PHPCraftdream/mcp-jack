@@ -251,7 +251,24 @@ impl<'a, C: FnMut() -> Result<u64, RotationError>> RotationController<'a, C> {
         expected_id: &[u8],
         cursor: &super::ResultCursor,
     ) -> Result<RotationRefreshResult, RotationRefreshError> {
-        let owned = self.outer(response)?;
+        self.accept_opened(response, None, expected_id, cursor)
+    }
+
+    /// [`Self::accept_refresh`] for an `enc1` answer: `response` carries the
+    /// signed envelope, which is what gets verified, and `plain` the page that
+    /// the client decrypted from exactly those bytes.
+    #[cfg_attr(not(feature = "client-http"), allow(dead_code))]
+    pub(crate) fn accept_opened(
+        &mut self,
+        response: RotationResponse,
+        plain: Option<Vec<u8>>,
+        expected_id: &[u8],
+        cursor: &super::ResultCursor,
+    ) -> Result<RotationRefreshResult, RotationRefreshError> {
+        let mut owned = self.outer(response)?;
+        if let Some(plain) = plain {
+            owned.body = plain;
+        }
         if owned.status != 200 {
             return Err(refuse("rotation_result_invalid").into());
         }

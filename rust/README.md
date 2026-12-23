@@ -439,7 +439,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 - client: `RpcClientBuilder::encryption`, `Client::with_encryption`, or `EncryptingTransport::new` around a `SigningTransport`;
 - server: `encryption` and `session_limits` of `HandlerBuilder`, `RotatingHandlerBuilder` and `StreamLayerBuilder`. A handler asks `VerifiedIdentity::encrypted()`.
 
-Sessions are opened and renewed inside the SDK. `RotationHttpClient` does not encrypt yet, so its route has to accept plain requests.
+Sessions are opened and renewed inside the SDK. `RotationHttpClient` takes the setting through `with_encryption`; with encryption on use its `refresh`, as `refresh_response` is refused.
+
+Where only a `POST` may go out, any other method is answered locally with `405` and `Allow: POST`, and nothing is sent.
 
 ## Webhooks
 

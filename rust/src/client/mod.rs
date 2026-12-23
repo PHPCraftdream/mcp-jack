@@ -21,6 +21,8 @@ pub(crate) use encryption::one_shot;
 pub(crate) use encryption::ClientEncryption;
 pub use encryption::EncryptingTransport;
 #[cfg(feature = "client-http")]
+pub(crate) use encryption::Wire;
+#[cfg(feature = "client-http")]
 pub use network::http_transport;
 pub use network::url;
 pub use request_signing::{auth, signer};

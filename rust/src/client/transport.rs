@@ -42,6 +42,28 @@ fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
 /// maxBodyBytes = 1<<20).
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 
+/// What an envelope may add to [`MAX_BODY_BYTES`]: its frame, the header
+/// block length and the block itself (`enc1` sections 4.1 and 4.3).
+pub(crate) const ENVELOPE_OVERHEAD_BYTES: usize =
+    36 + 4 + crate::encryption::message::MAX_HEADER_BLOCK;
+
+/// The most an answer may weigh on the wire. `sealed` says the request was an
+/// envelope; `body` is the answer or its first bytes.
+pub(crate) fn wire_body_cap(sealed: bool, body: &[u8]) -> usize {
+    if sealed && body.starts_with(crate::encryption::message::RESPONSE_MAGIC) {
+        MAX_BODY_BYTES + ENVELOPE_OVERHEAD_BYTES
+    } else {
+        MAX_BODY_BYTES
+    }
+}
+
+/// The refusal of an oversized answer.
+pub(crate) fn body_too_large() -> TransportError {
+    TransportError::Client(format!(
+        "jack client: response body exceeds {MAX_BODY_BYTES} bytes"
+    ))
+}
+
 /// Injected signing clock returning Unix seconds (Go: t.Now func() time.Time).
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -132,7 +154,7 @@ mod response_constructor_tests;
 /// | response | outcome |
 /// |---|---|
 /// | Any comma-separated member of the Content-Type lines has media type `text/event-stream` (case-insensitive, up to the first `;`) | `Streaming` in `round_trip_as`; `open_stream_as` buffers and verifies it as v1 unless it is status 200 |
-/// | body larger than MAX_BODY_BYTES | `Client("...response body exceeds...")` — refused before verification |
+/// | body larger than MAX_BODY_BYTES (an envelope: plus its overhead) | `Client("...response body exceeds...")` — refused before verification |
 /// | the inner transport errors | passed through unchanged |
 /// | verification fails with `missing_auth` AND status 401 (unsigned answer) | `Unauthenticated` — HTTP status only; the body is never parsed (spec 01 section 5) |
 /// | any other verification failure (unpinned kid, window, signature; missing/malformed header on a non-401) | `Protocol(JackError)` — client-side code, http_status 0 |
@@ -333,6 +355,7 @@ impl<T: Transport> SigningTransport<T> {
         refuse_stream: bool,
     ) -> Result<(HttpResponse, String), TransportError> {
         let (wire_req, signed) = self.sign_wire_request(signer, pinned_ts, req)?;
+        let sealed = is_envelope(&wire_req.body);
         // The inner transport already returns TransportError and its value may
         // itself be Streaming/Protocol/etc: pass it through unchanged.
         let resp = self.transport.round_trip(wire_req)?;
@@ -351,18 +374,17 @@ impl<T: Transport> SigningTransport<T> {
             return Err(TransportError::Streaming);
         }
 
-        let resp = self.verify_v1_response(resp, &signed.auth.sig)?;
+        let resp = self.verify_v1_response(resp, &signed.auth.sig, sealed)?;
         Ok((resp, signed.auth.sig))
     }
     fn verify_v1_response(
         &self,
         resp: HttpResponse,
         request_sig: &str,
+        sealed: bool,
     ) -> Result<HttpResponse, TransportError> {
-        if resp.body.len() > MAX_BODY_BYTES {
-            return Err(TransportError::Client(format!(
-                "jack client: response body exceeds {MAX_BODY_BYTES} bytes"
-            )));
+        if resp.body.len() > wire_body_cap(sealed, &resp.body) {
+            return Err(body_too_large());
         }
         let now = (self.now)();
         let header_values = resp.header_values("Jack-Auth");
@@ -417,6 +439,7 @@ impl<T: Transport + crate::client::stream::StreamSource> SigningTransport<T> {
         let (mut wire_req, signed) = self.sign_wire_request(signer, None, req)?;
         // 1.1: the SDK owns the opt-in header on this call; every caller value is replaced.
         set_header(&mut wire_req.headers, "Jack-Accept", "s1");
+        let sealed = is_envelope(&wire_req.body);
         let response = self.transport.open_stream(wire_req)?;
 
         // The same no-follow guard as `round_trip_as` (spec 05 section 1.4).
@@ -449,10 +472,15 @@ impl<T: Transport + crate::client::stream::StreamSource> SigningTransport<T> {
             loop {
                 match stream_body.next_chunk(deadline)? {
                     crate::client::stream::ChunkRead::Data(bytes) => {
-                        if bytes.len() > MAX_BODY_BYTES.saturating_sub(body.len()) {
-                            return Err(TransportError::Client(format!(
-                                "jack client: response body exceeds {MAX_BODY_BYTES} bytes"
-                            )));
+                        // The magic may still be on its way; the exact cap is
+                        // applied to the whole body below.
+                        let cap = if sealed {
+                            MAX_BODY_BYTES + ENVELOPE_OVERHEAD_BYTES
+                        } else {
+                            MAX_BODY_BYTES
+                        };
+                        if bytes.len() > cap.saturating_sub(body.len()) {
+                            return Err(body_too_large());
                         }
                         body.extend_from_slice(&bytes);
                     }
@@ -469,7 +497,7 @@ impl<T: Transport + crate::client::stream::StreamSource> SigningTransport<T> {
                 headers: response_headers,
                 body,
             };
-            let verified = self.verify_v1_response(response, &signed.auth.sig)?;
+            let verified = self.verify_v1_response(response, &signed.auth.sig, sealed)?;
             return Ok((OpenStreamResult::Response(verified), signed.auth.sig));
         }
 
@@ -493,6 +521,11 @@ impl<T: Transport> Transport for SigningTransport<T> {
     fn round_trip(&self, req: HttpRequest) -> Result<HttpResponse, TransportError> {
         self.round_trip_as(self.signer.as_ref(), None, req)
     }
+}
+
+/// Whether a request body is an `enc1` envelope.
+pub(crate) fn is_envelope(body: &[u8]) -> bool {
+    body.starts_with(crate::encryption::message::REQUEST_MAGIC)
 }
 
 /// The 64 bytes of a request `sig` this side produced.

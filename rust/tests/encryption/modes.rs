@@ -1,10 +1,14 @@
 //! Spec section 9 items 2 and 6: every pair of modes in both eras, the answer
 //! kinds, header protection and the capture.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use serde_json::json;
 
-use mcp_jack::client::transport::Transport;
-use mcp_jack::client::{ClientEra, ClientError};
+use mcp_jack::client::signer::Signer;
+use mcp_jack::client::transport::{OpenStreamResult, Transport};
+use mcp_jack::client::{ClientEra, ClientError, EncryptingTransport};
 use mcp_jack::encryption::Encryption;
 
 use super::harness::*;
@@ -145,12 +149,19 @@ fn nothing_readable_crosses_the_wire() {
 fn a_required_client_signs_and_sends_nothing_it_cannot_encrypt() {
     let server = Server::start(Options::mode(Encryption::Required));
     let probe = Probe::new();
-    let transport = server.transport(probe.clone(), Encryption::Required);
+    let signatures = Arc::new(AtomicUsize::new(0));
+    let mut signing = server.signing(probe.clone());
+    signing.signer = Arc::new(Counting(signer(), Arc::clone(&signatures)));
+    let transport = EncryptingTransport::new(signing, Encryption::Required);
     let mut get = call(&server.url(), "svc.echo", false);
     get.method = "GET".to_owned();
     get.body.clear();
-    let error = transport.round_trip(get).unwrap_err();
-    assert_eq!(transport_code(&error), "encryption_required");
+    assert_method_refusal(&transport.round_trip(get.clone()).expect("local answer"));
+    let OpenStreamResult::Response(refused) = transport.open_stream(get).expect("local answer")
+    else {
+        panic!("a stream");
+    };
+    assert_method_refusal(&refused);
     let mut repeated = call(&server.url(), "svc.echo", false);
     for _ in 0..2 {
         repeated
@@ -161,6 +172,25 @@ fn a_required_client_signs_and_sends_nothing_it_cannot_encrypt() {
     assert_eq!(transport_code(&error), "encryption_required");
     assert!(probe.sent().is_empty());
     assert_eq!(server.arrived(), 0);
+    assert_eq!(signatures.load(Ordering::SeqCst), 0);
+}
+
+/// A signer that counts what it was asked to sign.
+struct Counting(Arc<dyn Signer>, Arc<AtomicUsize>);
+
+impl Signer for Counting {
+    fn kid(&self) -> &str {
+        self.0.kid()
+    }
+
+    fn public_key(&self) -> [u8; 32] {
+        self.0.public_key()
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, ClientError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.sign(message)
+    }
 }
 
 #[test]

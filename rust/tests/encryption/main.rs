@@ -3,7 +3,9 @@
 
 #![cfg(all(feature = "http", feature = "client-http"))]
 
+mod caps;
 mod harness;
 mod modes;
+mod rotation;
 mod sessions;
 mod streams;

@@ -90,7 +90,9 @@ fn an_optional_client_never_returns_to_plain_requests() {
     let mut get = request;
     get.method = "GET".to_owned();
     get.body.clear();
-    assert!(transport.round_trip(get).is_err());
+    let sent = probe.sent().len();
+    assert_method_refusal(&transport.round_trip(get).expect("local answer"));
+    assert_eq!(probe.sent().len(), sent, "nothing was sent");
     assert!(probe
         .sent()
         .iter()
@@ -328,5 +330,33 @@ fn headers_that_cannot_be_encrypted_go_plain_only_without_support() {
             assert!(probe.sent().iter().all(|r| is_open(&r.body)));
             assert!(server.handled().is_empty());
         }
+    }
+}
+
+#[test]
+fn signed_refusals_of_the_nonce_step_reach_the_caller() {
+    let server = Server::start(Options::mode(Encryption::Required));
+    for (code, accepted) in [
+        ("durability_unavailable", true),
+        ("state_changed", true),
+        ("capacity_exhausted", true),
+        ("clock_unsafe", true),
+        ("some_other_failure", false),
+    ] {
+        let probe = Probe::new().faking(move |request| {
+            is_envelope(&request.body).then(|| Ok(signed(request, &server_key(), 503, code)))
+        });
+        let transport = server.transport(probe.clone(), Encryption::Required);
+        let outcome = transport.round_trip(call(&server.url(), "svc.echo", false));
+        if accepted {
+            let response = outcome.expect(code);
+            assert_eq!(response.status, 503);
+            assert!(String::from_utf8_lossy(&response.body).contains(code));
+        } else {
+            let error = outcome.unwrap_err();
+            assert_eq!(transport_code(&error), "encryption_plaintext_response");
+        }
+        // Never resent.
+        assert_eq!(probe.sent().len(), 2, "{code}");
     }
 }

@@ -68,6 +68,24 @@ enum Plan {
     /// The envelope cannot carry the headers: the request can only go out in the
     /// clear, after the server verifiably said it does not support `enc1`.
     PlainOnly(TransportError),
+    /// Answered here: nothing is signed or sent.
+    Refused(HttpResponse),
+}
+
+/// The local answer to a method that cannot be encrypted (spec section 5.4). A
+/// status rather than an error, because official MCP clients end the session on
+/// a transport error of their standalone `GET` and accept a `405`.
+fn method_refusal() -> HttpResponse {
+    let header = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    HttpResponse::new(
+        405,
+        vec![
+            header("Allow", "POST"),
+            header("Content-Type", "application/json"),
+        ],
+        br#"{"error":{"code":"encryption_required","message":"only a POST can be encrypted"}}"#
+            .to_vec(),
+    )
 }
 
 /// The opening request in the era of the request it precedes. It carries that
@@ -111,37 +129,85 @@ fn open_request(like: &HttpRequest, arguments: Value) -> Result<HttpRequest, Tra
     })
 }
 
+/// How one caller of the sessions signs, sends and verifies. Every answer it
+/// returns from `open` and `send` is verified.
+pub(crate) trait Wire {
+    fn now(&self) -> i64;
+    fn aud(&self) -> &str;
+    fn kid(&self) -> &str;
+    /// The opening: the verified answer and the `sig` of the request.
+    fn open(&mut self, request: HttpRequest) -> Result<(HttpResponse, String), TransportError>;
+    /// The envelope: the verified answer and the `sig` of the request.
+    fn send(&mut self, request: HttpRequest) -> Result<(HttpResponse, String), TransportError>;
+    /// A request that goes out in the clear.
+    fn plain(&mut self, request: HttpRequest) -> Result<HttpResponse, TransportError>;
+    /// Whether a decrypted `text/event-stream` answer is refused.
+    fn refuse_stream(&self) -> bool;
+}
+
+/// A signing transport as the wire of its sessions.
+struct SigningWire<'a, T> {
+    signing: &'a SigningTransport<T>,
+    signer: &'a dyn Signer,
+    pinned_ts: Option<i64>,
+    refuse_stream: bool,
+}
+
+impl<T: Transport> Wire for SigningWire<'_, T> {
+    fn now(&self) -> i64 {
+        (self.signing.now)()
+    }
+
+    fn aud(&self) -> &str {
+        &self.signing.aud
+    }
+
+    fn kid(&self) -> &str {
+        self.signer.kid()
+    }
+
+    fn open(&mut self, request: HttpRequest) -> Result<(HttpResponse, String), TransportError> {
+        // Verified whatever it declares: an unusable answer is judged by `finish`.
+        self.signing
+            .signed_round_trip(self.signer, None, request, false)
+    }
+
+    fn send(&mut self, request: HttpRequest) -> Result<(HttpResponse, String), TransportError> {
+        self.signing
+            .signed_round_trip(self.signer, self.pinned_ts, request, self.refuse_stream)
+    }
+
+    fn plain(&mut self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        self.signing
+            .signed_round_trip(self.signer, self.pinned_ts, request, self.refuse_stream)
+            .map(|(response, _)| response)
+    }
+
+    fn refuse_stream(&self) -> bool {
+        self.refuse_stream
+    }
+}
+
 /// One opening exchange. `None` is the server's signed "not supported".
-fn exchange_open<T: Transport>(
-    signing: &SigningTransport<T>,
-    signer: &dyn Signer,
+fn exchange_open(
+    wire: &mut impl Wire,
     opening: Opening,
     request: HttpRequest,
 ) -> Result<Option<Session>, TransportError> {
-    let opened_at = (signing.now)();
-    // Verified whatever it declares: an unusable answer is judged by `finish`.
-    let (response, request_sig) = signing.signed_round_trip(signer, None, request, false)?;
-    opening.finish(
-        &response,
-        &request_sig,
-        &signing.aud,
-        signer.kid(),
-        opened_at,
-    )
+    let opened_at = wire.now();
+    let (response, request_sig) = wire.open(request)?;
+    opening.finish(&response, &request_sig, wire.aud(), wire.kid(), opened_at)
 }
 
 /// One sealed request and its opened answer.
-fn exchange_sealed<T: Transport>(
-    signing: &SigningTransport<T>,
-    signer: &dyn Signer,
-    pinned_ts: Option<i64>,
+fn exchange_sealed(
+    wire: &mut impl Wire,
     prepared: &Prepared,
     session: &Session,
-    refuse_stream: bool,
 ) -> Result<HttpResponse, TransportError> {
     let request = prepared.seal(session)?;
-    let (response, request_sig) =
-        signing.signed_round_trip(signer, pinned_ts, request, refuse_stream)?;
+    let (response, request_sig) = wire.send(request)?;
+    let refuse_stream = wire.refuse_stream();
     open_answer(
         session,
         &raw_signature(&request_sig)?,
@@ -161,25 +227,31 @@ pub(crate) fn one_shot<T: Transport>(
     request: HttpRequest,
     build_open: impl FnOnce(Value) -> Option<HttpRequest>,
 ) -> Result<HttpResponse, TransportError> {
-    let plain = |request| {
-        signing
-            .signed_round_trip(signer, pinned_ts, request, false)
-            .map(|(response, _)| response)
+    let mut wire = SigningWire {
+        signing,
+        signer,
+        pinned_ts,
+        refuse_stream: false,
     };
     if mode == Encryption::Off || exempt_from_encryption(&request.method, &request.body) {
-        return plain(request);
+        return wire.plain(request);
     }
     let prepared = Prepared::new(&request)?;
     let opening = Opening::new()?;
     let open = build_open(opening.arguments()).ok_or_else(unavailable)?;
-    match exchange_open(signing, signer, opening, open)? {
-        Some(session) => exchange_sealed(signing, signer, pinned_ts, &prepared, &session, false),
-        None if mode == Encryption::Optional => plain(request),
+    match exchange_open(&mut wire, opening, open)? {
+        Some(session) => exchange_sealed(&mut wire, &prepared, &session),
+        None if mode == Encryption::Optional => wire.plain(request),
         None => Err(unavailable()),
     }
 }
 
 impl ClientEncryption {
+    #[cfg(feature = "client-http")]
+    pub(crate) fn mode(&self) -> Encryption {
+        self.mode
+    }
+
     pub(crate) fn new(mode: Encryption) -> Self {
         Self {
             mode,
@@ -197,14 +269,11 @@ impl ClientEncryption {
         }
         let may_be_plain = self.mode == Encryption::Optional && !self.opened.load(Ordering::SeqCst);
         if req.method != "POST" {
-            return if may_be_plain {
-                Ok(Plan::Plain)
+            return Ok(if may_be_plain {
+                Plan::Plain
             } else {
-                Err(local_error(
-                    codes::ENCRYPTION_REQUIRED,
-                    "only a POST can be encrypted",
-                ))
-            };
+                Plan::Refused(method_refusal())
+            });
         }
         if may_be_plain && self.remembered_unsupported(&req.url, now) {
             return Ok(Plan::Plain);
@@ -239,18 +308,17 @@ impl ClientEncryption {
 
     /// The live session of this key and endpoint, opening one if needed.
     /// `None` means the request goes out in the clear.
-    fn session<T: Transport>(
+    fn session(
         &self,
-        signing: &SigningTransport<T>,
-        signer: &dyn Signer,
+        wire: &mut impl Wire,
         like: &HttpRequest,
     ) -> Result<Option<Arc<Session>>, TransportError> {
-        self.erase_ended((signing.now)());
-        let slot = self.slot(signer.kid(), &like.url);
+        self.erase_ended(wire.now());
+        let slot = self.slot(wire.kid(), &like.url);
         let seen = slot.attempts.load(Ordering::SeqCst);
         // Held across the opening, so concurrent first requests share it.
         let mut state = lock(&slot.state);
-        let now = (signing.now)();
+        let now = wire.now();
         if let Some(session) = state.session.as_ref().filter(|s| now < s.good_until) {
             return Ok(Some(Arc::clone(session)));
         }
@@ -267,7 +335,7 @@ impl ClientEncryption {
         }
         let outcome = Opening::new().and_then(|opening| {
             let request = open_request(like, opening.arguments())?;
-            exchange_open(signing, signer, opening, request)
+            exchange_open(wire, opening, request)
         });
         let outcome = outcome.and_then(|session| match session {
             Some(session) => Ok(Some(Arc::new(session))),
@@ -291,11 +359,42 @@ impl ClientEncryption {
 
     /// Forgets a session the server no longer knows, unless another caller
     /// already replaced it.
-    fn discard(&self, signer: &dyn Signer, url: &str, stale: &Session) {
-        let slot = self.slot(signer.kid(), url);
+    fn discard(&self, kid: &str, url: &str, stale: &Session) {
+        let slot = self.slot(kid, url);
         let mut state = lock(&slot.state);
         if state.session.as_ref().is_some_and(|s| s.sid == stale.sid) {
             state.session = None;
+        }
+    }
+
+    /// One request over `wire`, in a session when the mode says so.
+    pub(crate) fn round_trip(
+        &self,
+        wire: &mut impl Wire,
+        req: HttpRequest,
+    ) -> Result<HttpResponse, TransportError> {
+        let prepared = match self.plan(&req, wire.now())? {
+            Plan::Plain => return wire.plain(req),
+            Plan::Refused(response) => return Ok(response),
+            Plan::Sealed(prepared) => prepared,
+            Plan::PlainOnly(refusal) => {
+                return match self.session(wire, &req)? {
+                    None => wire.plain(req),
+                    Some(_) => Err(refusal),
+                }
+            }
+        };
+        let mut resent = false;
+        loop {
+            let Some(session) = self.session(wire, &req)? else {
+                return wire.plain(req);
+            };
+            let response = exchange_sealed(wire, &prepared, &session)?;
+            if resent || !is_session_unknown(&response) {
+                return Ok(response);
+            }
+            self.discard(wire.kid(), &req.url, &session);
+            resent = true;
         }
     }
 
@@ -306,28 +405,16 @@ impl ClientEncryption {
         pinned_ts: Option<i64>,
         req: HttpRequest,
     ) -> Result<HttpResponse, TransportError> {
-        let prepared = match self.plan(&req, (signing.now)())? {
-            Plan::Plain => return signing.round_trip_as(signer, pinned_ts, req),
-            Plan::Sealed(prepared) => prepared,
-            Plan::PlainOnly(refusal) => {
-                return match self.session(signing, signer, &req)? {
-                    None => signing.round_trip_as(signer, pinned_ts, req),
-                    Some(_) => Err(refusal),
-                }
-            }
-        };
-        let mut resent = false;
-        loop {
-            let Some(session) = self.session(signing, signer, &req)? else {
-                return signing.round_trip_as(signer, pinned_ts, req);
-            };
-            let response = exchange_sealed(signing, signer, pinned_ts, &prepared, &session, true)?;
-            if resent || !is_session_unknown(&response) {
-                return Ok(response);
-            }
-            self.discard(signer, &req.url, &session);
-            resent = true;
+        if self.mode == Encryption::Off {
+            return signing.round_trip_as(signer, pinned_ts, req);
         }
+        let mut wire = SigningWire {
+            signing,
+            signer,
+            pinned_ts,
+            refuse_stream: true,
+        };
+        self.round_trip(&mut wire, req)
     }
 
     fn open_stream_as<T: Transport + StreamSource>(
@@ -336,11 +423,18 @@ impl ClientEncryption {
         signer: &dyn Signer,
         req: HttpRequest,
     ) -> Result<OpenStreamResult, TransportError> {
-        let prepared = match self.plan(&req, (signing.now)())? {
+        let mut wire = SigningWire {
+            signing,
+            signer,
+            pinned_ts: None,
+            refuse_stream: false,
+        };
+        let prepared = match self.plan(&req, wire.now())? {
             Plan::Plain => return signing.open_stream_as(signer, req),
+            Plan::Refused(response) => return Ok(OpenStreamResult::Response(response)),
             Plan::Sealed(prepared) => prepared,
             Plan::PlainOnly(refusal) => {
-                return match self.session(signing, signer, &req)? {
+                return match self.session(&mut wire, &req)? {
                     None => signing.open_stream_as(signer, req),
                     Some(_) => Err(refusal),
                 }
@@ -348,7 +442,7 @@ impl ClientEncryption {
         };
         let mut resent = false;
         loop {
-            let Some(session) = self.session(signing, signer, &req)? else {
+            let Some(session) = self.session(&mut wire, &req)? else {
                 return signing.open_stream_as(signer, req);
             };
             let request = prepared.seal(&session)?;
@@ -363,7 +457,7 @@ impl ClientEncryption {
             if resent || !is_session_unknown(&response) {
                 return Ok(OpenStreamResult::Response(response));
             }
-            self.discard(signer, &req.url, &session);
+            self.discard(signer.kid(), &req.url, &session);
             resent = true;
         }
     }

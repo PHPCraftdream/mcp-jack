@@ -651,7 +651,10 @@ async fn perform(
         })?;
         headers.push((name.as_str().to_owned(), value.to_owned()));
     }
-    let cap = crate::client::transport::MAX_BODY_BYTES;
+    // An envelope may exceed the answer cap by its overhead. One byte past the
+    // cap is kept, so that the signing transport refuses the answer; it also
+    // holds a plain request to the exact cap.
+    let largest = crate::client::transport::wire_body_cap(true, b"JKR1");
     let mut body = response.into_body();
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
@@ -659,9 +662,11 @@ async fn perform(
             TransportError::Transport(format!("jack client: http transport: response body: {e}"))
         })?;
         if let Ok(data) = frame.into_data() {
-            let remaining = cap.saturating_add(1).saturating_sub(bytes.len());
+            let remaining = largest.saturating_add(1).saturating_sub(bytes.len());
             bytes.extend_from_slice(&data[..data.len().min(remaining)]);
+            let cap = crate::client::transport::wire_body_cap(true, &bytes);
             if bytes.len() > cap {
+                bytes.truncate(cap + 1);
                 break;
             }
         }
