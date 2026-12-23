@@ -38,7 +38,7 @@ const inventory = JSON.parse(await readFile(inventoryPath, "utf8"));
 // .cargo_vcs_info.json is cargo's own generated VCS metadata; .gitignore is
 // the crate's tracked ignore file that cargo packages (cargo does NOT exclude
 // .gitignore). No other dotfiles are allowed here.
-const allowed = /^(?:Cargo\.toml|Cargo\.lock|Cargo\.toml\.orig|deny\.toml|\.gitignore|\.cargo_vcs_info\.json|README\.md|LICENSE-MIT|LICENSE-APACHE|src\/.+|tests\/.+)$/u;
+const allowed = /^(?:Cargo\.toml|Cargo\.lock|Cargo\.toml\.orig|deny\.toml|\.gitignore|\.cargo_vcs_info\.json|README\.md|LICENSE-MIT|LICENSE-APACHE|src\/.+|tests\/.+|examples\/.+)$/u;
 const forbidden = /(?:^|\/)(?:target\/|\.git(?:\/|$)|.*\.tgz$|.*\.crate$)/u;
 if (inventory.artifact !== crateName || inventory.version !== version) {
   throw new Error("staged package identity metadata changed");
