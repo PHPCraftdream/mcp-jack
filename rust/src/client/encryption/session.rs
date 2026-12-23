@@ -6,7 +6,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::client::error::parse_error_body;
-use crate::client::transport::{is_event_stream, HttpRequest, HttpResponse, TransportError};
+use crate::client::transport::{
+    body_too_large, is_event_stream, HttpRequest, HttpResponse, TransportError, MAX_BODY_BYTES,
+};
 use crate::client::url::request_target;
 use crate::encoding::{decode_b64url_fixed, encode_b64url};
 use crate::encryption::keys::{random, x25519, x25519_public, Secret, SessionKeys, Transcript};
@@ -194,7 +196,8 @@ pub(super) fn is_session_unknown(response: &HttpResponse) -> bool {
         && parse_error_body(&response.body).0 == codes::ENCRYPTION_SESSION_UNKNOWN
 }
 
-/// The refusals of steps 2-4 of section 6, the only plain answers with a body.
+/// The signed plain refusals of section 6, steps 1-4: the only plain answers
+/// with a body.
 fn is_plain_refusal(response: &HttpResponse) -> bool {
     let (code, _) = parse_error_body(&response.body);
     matches!(
@@ -202,6 +205,10 @@ fn is_plain_refusal(response: &HttpResponse) -> bool {
         (400, codes::INVALID_REQUEST)
             | (409, codes::ENCRYPTION_SESSION_UNKNOWN)
             | (400, codes::DECRYPTION_FAILED)
+            | (
+                503,
+                "durability_unavailable" | "state_changed" | "capacity_exhausted" | "clock_unsafe"
+            )
     )
 }
 
@@ -239,6 +246,10 @@ pub(super) fn open_answer(
     };
     let decoded =
         message::decode_plaintext(&plaintext, Direction::Response).ok_or_else(bad_response)?;
+    // The answer cap is that of the body the caller gets.
+    if decoded.body.len() > MAX_BODY_BYTES {
+        return Err(body_too_large());
+    }
     response
         .headers
         .retain(|(n, _)| !n.eq_ignore_ascii_case("content-type"));

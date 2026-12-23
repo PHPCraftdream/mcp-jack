@@ -135,6 +135,8 @@ fn build_layer(options: &Options, time: &Time) -> Arc<StreamLayer> {
         StreamLayerBuilder::new(Arc::new(verifier), server_key())
             .with_profile(Profile::Both)
             .streams(streams)
+            // Above the client's cap, which the tests probe.
+            .max_response_bytes(4 << 20)
             .encryption(options.mode)
             .session_limits(options.limits)
             .build(),
@@ -158,6 +160,14 @@ fn answer(
     });
     let id = message["id"].clone();
     let name = message["params"]["name"].as_str().unwrap_or_default();
+    if let Some(size) = name.strip_prefix("svc.size.") {
+        let size = size.parse().expect("size");
+        return http::Response::builder()
+            .header("Content-Type", "text/plain")
+            .header("Mcp-Session-Id", "RESPONSE-SESSION-MARKER")
+            .body(Full::new(Bytes::from(vec![b'x'; size])))
+            .expect("response");
+    }
     let reply = |status: u16, content_type: &str, text: String| {
         http::Response::builder()
             .status(status)
@@ -485,4 +495,15 @@ impl Capture {
             .windows(marker.len())
             .any(|window| window == marker.as_bytes())
     }
+}
+
+/// The local answer to a method that cannot be encrypted.
+pub fn assert_method_refusal(response: &HttpResponse) {
+    assert_eq!(response.status, 405);
+    assert_eq!(response.header("Allow"), Some("POST"));
+    assert_eq!(response.header("Content-Type"), Some("application/json"));
+    assert_eq!(
+        response.body,
+        br#"{"error":{"code":"encryption_required","message":"only a POST can be encrypted"}}"#
+    );
 }
