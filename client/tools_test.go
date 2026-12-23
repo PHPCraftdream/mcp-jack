@@ -6,9 +6,11 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	spec "github.com/PHPCraftdream/mcp-jack/spec"
+	"github.com/PHPCraftdream/mcp-jack/userkey"
 )
 
 // adminCase finds the named case in the admin vectors.
@@ -913,4 +916,37 @@ func TestAdminInviteCreateOptionalMembers(t *testing.T) {
 	adminArgIs(t, args, "admin", `false`)
 	adminArgAbsent(t, args, "ttl_seconds")
 	adminArgAbsent(t, args, "key_ttl_seconds")
+}
+
+// Needs a running server, so it is compiled but not run.
+func ExampleNewClient() {
+	// The server's public key, pinned out of band.
+	serverKey, err := jack.DecodeBase64URL(os.Getenv("JACK_SERVER_PUBLIC_KEY"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	signer, err := userkey.GenerateClientKey() // a real client keeps its key
+	if err != nil {
+		log.Fatal(err)
+	}
+	c, err := NewClient(Config{
+		BaseURL:   "http://127.0.0.1:8080/mcp",
+		Aud:       "my-server",
+		Signer:    signer,
+		ServerKey: serverKey,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	// A new key is registered once with an invite code.
+	if _, err := c.Enroll(ctx, os.Getenv("JACK_INVITE"), "agent", signer); err != nil {
+		log.Fatal(err)
+	}
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := c.CallTool(ctx, "ping", map[string]any{}, &out); err != nil {
+		log.Fatal(err)
+	}
 }

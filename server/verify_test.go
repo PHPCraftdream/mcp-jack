@@ -5,11 +5,14 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/server/internal/testfixture"
@@ -457,4 +460,59 @@ func TestPublicTypesExportNoMiddlewareInternals(t *testing.T) {
 			t.Errorf("%T exports %v, want %v", tc.value, got, tc.want)
 		}
 	}
+}
+
+// Listens on the network, so it is compiled but not run.
+func ExampleNewHandler() {
+	// A real server loads its persisted key; clients pin the public half.
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("server public key:", jack.EncodeBase64URL(public))
+
+	state := NewMemoryState() // lost on restart, like the nonce store below
+	invite, err := BootstrapAdmin(state, time.Now().Unix(), 900, NativeOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	// The invite is a secret: do not log it.
+	if err := os.WriteFile("invite.first", []byte(invite), 0o600); err != nil {
+		log.Fatal(err)
+	}
+	verifier, err := NewVerifier(Config{
+		Aud:    "my-server",
+		State:  state,
+		Nonces: NewNonceStore(),
+		Native: NewNativeTools(NativeOptions{}),
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// The wrapped MCP handler sees only verified requests.
+	mcp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller, ok := IdentityFromContext(r.Context())
+		var request struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if !ok || json.NewDecoder(r.Body).Decode(&request) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      request.ID,
+			"result": map[string]any{
+				"content":           []any{},
+				"structuredContent": map[string]any{"ok": true, "caller": caller.Name()},
+			},
+		})
+	})
+	handler, err := NewHandler(HandlerConfig{Verifier: verifier, ServerKey: private}, mcp)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Fatal(http.ListenAndServe("127.0.0.1:8080", handler))
 }
