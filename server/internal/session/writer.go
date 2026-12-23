@@ -47,6 +47,12 @@ func (w *Writer) Frames(streamSID []byte) (enc1.Frames, error) {
 // false when nothing can be sent.
 func (w *Writer) Seal(status int, header http.Header, body []byte) (int, http.Header, []byte, bool) {
 	header = header.Clone()
+	// 204, 205 and 304 cannot carry an envelope, and what would be in the header
+	// block is never sent outside (section 4.3).
+	if status == http.StatusNoContent || status == http.StatusResetContent || status == http.StatusNotModified {
+		enc1.Replace(header, nil, true)
+		return status, header, nil, true
+	}
 	// net/http would otherwise sniff the type from the body of a plain answer.
 	if _, set := header["Content-Type"]; !set && len(body) != 0 {
 		header.Set("Content-Type", http.DetectContentType(body))

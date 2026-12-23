@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -91,6 +92,12 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, result)
 	}
 	switch {
+	case message.Params.Name == "bodiless_tool_zq":
+		status, _ := strconv.Atoi(message.Params.Arguments.Text)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Mcp-Session-Id", sessMark)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, resMark)
 	case message.ID == nil:
 		w.WriteHeader(http.StatusAccepted)
 	case message.Method == "tools/list":
@@ -206,6 +213,8 @@ type world struct {
 	// how long the test runs.
 	base   time.Time
 	offset atomic.Int64
+	// skew moves only the server's raw clock away from the client's.
+	skew atomic.Int64
 	// intercept, when set, answers instead of the server.
 	intercept atomic.Value
 }
@@ -213,6 +222,8 @@ type world struct {
 type interceptor func(w http.ResponseWriter, r *http.Request, body []byte, next http.Handler)
 
 func (w *world) now() time.Time { return w.base.Add(time.Duration(w.offset.Load()) * time.Second) }
+
+func (w *world) serverNow() time.Time { return w.now().Add(time.Duration(w.skew.Load()) * time.Second) }
 
 func (w *world) advance(seconds int64) { w.offset.Add(seconds) }
 
@@ -236,7 +247,7 @@ func (w *world) restart(config server.HandlerConfig) {
 	w.t.Helper()
 	verifier, err := server.NewVerifier(server.Config{
 		Aud: aud, State: w.state, Nonces: server.NewNonceStore(), Native: server.NewNativeTools(server.NativeOptions{}),
-		Now: func() int64 { return w.now().Unix() },
+		Now: func() int64 { return w.serverNow().Unix() },
 	})
 	if err != nil {
 		w.t.Fatal(err)
@@ -372,7 +383,7 @@ func (w *world) do(request *http.Request, signature string) reply {
 		w.t.Fatal(err)
 	}
 	if len(response.Header.Values("Jack-Auth")) != 0 {
-		if err := client.VerifyResponse(w.serverPublic(), response.StatusCode, response.Header.Values("Jack-Auth"), signature, body, w.now(), 0); err != nil {
+		if err := client.VerifyResponse(w.serverPublic(), response.StatusCode, response.Header.Values("Jack-Auth"), signature, body, w.serverNow(), 0); err != nil {
 			w.t.Fatal(err)
 		}
 	}

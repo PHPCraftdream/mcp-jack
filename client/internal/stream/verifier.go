@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/internal/streamhooks"
@@ -323,9 +322,6 @@ func (v *Verifier) onEvent(ev event) error {
 		}
 		if int64(len(data)) > v.plainMax {
 			return v.terminate(fail(FrameTooLarge, v.frames, "frame data value exceeds frameMaxBytes"))
-		}
-		if !utf8.ValidString(data) {
-			return v.terminate(fail(BadFrame, v.frames, "data value is not UTF-8"))
 		}
 		f.data = data
 	}

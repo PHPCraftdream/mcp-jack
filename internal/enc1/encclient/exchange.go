@@ -213,7 +213,8 @@ func headerValue(h http.Header, name string) string {
 }
 
 // open performs one jack.session.open. It carries the outer headers of the
-// call but none of its Mcp-* headers apart from the protocol version.
+// call, which a proxy may need, but none of its Mcp-* headers apart from the
+// protocol version; Content-* and Jack-* are the opening's own (section 3.1).
 func (p Plan) open(ctx context.Context) (opened, error) {
 	private, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -226,8 +227,11 @@ func (p Plan) open(ctx context.Context) (opened, error) {
 	}
 	version := headerValue(header, versionHeader)
 	enc1.Replace(header, nil, false)
-	header.Del("Jack-Accept")
-	header.Del("Content-Length")
+	for key := range header {
+		if lower := strings.ToLower(key); strings.HasPrefix(lower, "content-") || strings.HasPrefix(lower, "jack-") {
+			delete(header, key)
+		}
+	}
 	header.Set("Content-Type", "application/json")
 	params := map[string]any{
 		"name":      enc1.ToolOpen,
@@ -259,17 +263,17 @@ func (p Plan) open(ctx context.Context) (opened, error) {
 
 // finish checks the verified answer to jack.session.open and derives the keys.
 func finish(private *ecdh.PrivateKey, public []byte, key Key, reply Reply) (opened, error) {
+	bad := &jack.Error{Code: jack.CodeEncryptionBadResponse, Message: "the answer to jack.session.open is not usable"}
 	if reply.Status != http.StatusOK {
 		code := errorCode(reply.Body)
 		if reply.Status == http.StatusForbidden && code == jack.CodeOperationDenied {
 			return opened{}, errUnsupported
 		}
 		if code == "" {
-			code = jack.CodeEncryptionUnavailable
+			return opened{}, bad
 		}
 		return opened{}, &jack.Error{HTTPStatus: reply.Status, Code: code, Message: "the session was not opened"}
 	}
-	bad := &jack.Error{Code: jack.CodeEncryptionBadResponse, Message: "the answer to jack.session.open is not usable"}
 	value, err := strictjson.Scan(reply.Body)
 	if err != nil {
 		return opened{}, bad
@@ -295,7 +299,8 @@ func finish(private *ecdh.PrivateKey, public []byte, key Key, reply Reply) (open
 		ClientPublic: public, ServerPublic: peer, SID: enc1.SID(sid),
 	})
 	if err != nil {
-		return opened{}, err
+		// An all-zero result: the answer cannot be used.
+		return opened{}, bad
 	}
 	return opened{keys: keys, lifetime: time.Duration(lifetime) * time.Second}, nil
 }

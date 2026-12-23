@@ -1,10 +1,12 @@
 package enc1
 
 import (
+	"bytes"
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/binary"
 	"strconv"
+	"unicode/utf8"
 )
 
 // Frames seals and opens the data values of one stream (section 4.4). It holds
@@ -43,8 +45,8 @@ func (f Frames) Open(seq uint64, wire string) (string, error) {
 	}
 	nonce, aad := frameParams(seq)
 	data, err := f.aead.Open(nil, nonce, sealed, aad)
-	// An empty message is not a legal frame (spec 05 section 2.9).
-	if err != nil || len(data) == 0 {
+	// Decryption must not let through what 05 sections 2.9 and 2.10 forbid.
+	if err != nil || len(data) == 0 || bytes.IndexByte(data, '\r') >= 0 || !utf8.Valid(data) {
 		return "", badResponse()
 	}
 	return string(data), nil
@@ -56,5 +58,6 @@ func WireFrameMax(max int64) int64 {
 	if max > limit {
 		max = limit
 	}
-	return (max + tagSize + 2) / 3 * 4
+	// Unpadded base64url.
+	return ((max+tagSize)*4 + 2) / 3
 }

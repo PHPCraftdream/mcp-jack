@@ -940,8 +940,9 @@ func TestVerifierNotAStream(t *testing.T) {
 	}
 }
 
-// A correctly signed frame whose value belongs to another stream does not
-// decrypt, and ends the stream after what was already delivered (enc1 4.4).
+// A correctly signed frame whose value does not decrypt, or decrypts to what a
+// data value may not hold, ends the stream after what was already delivered
+// (enc1 4.4).
 func TestVerifierEncryptedFrames(t *testing.T) {
 	var keys enc1.Keys
 	own, err := keys.Stream(bytes.Repeat([]byte{3}, 64), bytes.Repeat([]byte{5}, 16))
@@ -952,20 +953,24 @@ func TestVerifierEncryptedFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := newStream(t, 1000)
-	header := b.open(1000)
-	b.frame(1000, own.Seal(0, "one"))
-	b.frame(1000, other.Seal(1, "two"))
-	exp := b.expectation(t, 1000)
-	v := openVerifier(t, exp, openHeaders(header))
-	v.decrypt, v.plainMax = own.Open, 100
-	for _, err := range []error{v.Feed(b.bytes()), v.Finish()} {
-		var refused *jack.Error
-		if !errors.As(err, &refused) || refused.Code != jack.CodeEncryptionBadResponse {
-			t.Fatalf("error = %v", err)
+	for name, bad := range map[string]string{
+		"other stream": other.Seal(1, "two"), "raw CR": own.Seal(1, "a\rb"),
+		"not UTF-8": own.Seal(1, "\xff"), "empty": own.Seal(1, ""),
+	} {
+		b := newStream(t, 1000)
+		header := b.open(1000)
+		b.frame(1000, own.Seal(0, "one"))
+		b.frame(1000, bad)
+		v := openVerifier(t, b.expectation(t, 1000), openHeaders(header))
+		v.decrypt, v.plainMax = own.Open, 100
+		for _, err := range []error{v.Feed(b.bytes()), v.Finish()} {
+			var refused *jack.Error
+			if !errors.As(err, &refused) || refused.Code != jack.CodeEncryptionBadResponse {
+				t.Fatalf("%s: error = %v", name, err)
+			}
 		}
-	}
-	if got := v.Messages(); !equalStrings(got, []string{"one"}) {
-		t.Fatalf("delivered %q", got)
+		if got := v.Messages(); !equalStrings(got, []string{"one"}) {
+			t.Fatalf("%s: delivered %q", name, got)
+		}
 	}
 }

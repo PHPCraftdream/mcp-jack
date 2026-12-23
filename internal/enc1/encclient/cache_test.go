@@ -2,11 +2,14 @@ package encclient
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
 )
 
@@ -74,4 +77,31 @@ func TestSharedOpening(t *testing.T) {
 			t.Fatal("sessions kept past expiry", len(cache.sessions))
 		}
 	})
+}
+
+// Section 6: a verified answer to the opening that cannot be used is
+// encryption_bad_response; only a verified refusal means "not supported".
+func TestOpeningAnswerCodes(t *testing.T) {
+	private, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := `{"result":{"structuredContent":{"suite":"enc1","sid":"` + jack.EncodeBase64URL(make([]byte, 16)) +
+		`","public_key":"` + jack.EncodeBase64URL(make([]byte, 32)) + `","expires_in":60}}}`
+	for name, reply := range map[string]Reply{
+		"status without a code": {Status: 500, Body: []byte("oops")},
+		"denial without a code": {Status: 403},
+		"not a result":          {Status: 200, Body: []byte(`{}`)},
+		"all-zero result":       {Status: 200, Body: []byte(zero)},
+	} {
+		_, err := finish(private, private.PublicKey().Bytes(), Key{}, reply)
+		var refused *jack.Error
+		if !errors.As(err, &refused) || refused.Code != jack.CodeEncryptionBadResponse {
+			t.Error(name, err)
+		}
+	}
+	_, err = finish(private, nil, Key{}, Reply{Status: 403, Body: []byte(`{"error":{"code":"operation_denied"}}`)})
+	if !errors.Is(err, errUnsupported) {
+		t.Error("a verified denial:", err)
+	}
 }

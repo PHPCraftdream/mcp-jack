@@ -2,7 +2,9 @@ package enctest
 
 import (
 	"crypto/ed25519"
+	"io"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -167,10 +169,11 @@ func TestExpiryRestartAndLimits(t *testing.T) {
 	}
 	w.advance(1)
 	w.expect("expired", send(first), 409, jack.CodeEncryptionSessionUnknown)
-	// A clock step back does not revive a session.
-	w.advance(-100)
+	// A step back of the server clock does not revive a session: requests are
+	// judged by the highest time seen.
+	w.skew.Store(-100)
 	w.expect("expired, clock stepped back", send(first), 409, jack.CodeEncryptionSessionUnknown)
-	w.advance(100)
+	w.skew.Store(0)
 
 	oldest, _ := w.open(w.signer)
 	second, _ := w.open(w.signer)
@@ -220,5 +223,63 @@ func TestConfigurationErrors(t *testing.T) {
 	tr := w.transport("on", w.signer)
 	if _, err := tr.RoundTrip(w.request(client.EraLegacy, "ping", map[string]any{}, false)); err == nil || len(w.tape.exchanges()) != 0 {
 		t.Error("an unknown transport mode sent a request")
+	}
+}
+
+// Section 4.3: these statuses cannot carry an envelope, and nothing that would
+// be inside it may travel outside.
+func TestBodilessStatusesInSession(t *testing.T) {
+	w := newWorld(t, required)
+	tr := w.transport(jack.EncryptionRequired, w.signer)
+	for _, status := range []int{204, 205, 304} {
+		response, err := tr.RoundTrip(w.request(client.EraLegacy, "tools/call", map[string]any{"name": "bodiless_tool_zq", "arguments": map[string]any{"text": strconv.Itoa(status)}}, false))
+		if err != nil {
+			t.Fatal(status, err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		if response.StatusCode != status || len(body) != 0 || response.Header.Get("Mcp-Session-Id") != "" {
+			t.Fatal(status, response.StatusCode, body, response.Header)
+		}
+		got := w.tape.exchanges()
+		wire := got[len(got)-1]
+		if len(wire.reply) != 0 || wire.replyHeader.Get("Content-Type") != "" || wire.replyHeader.Get("Mcp-Session-Id") != "" {
+			t.Fatal(status, "sent outside", wire.replyHeader, len(wire.reply))
+		}
+	}
+	w.tape.noSecrets(t)
+}
+
+// Section 3.1: the opening takes the outer headers of the call, but none of its
+// Mcp-*, Content-* or Jack-* headers.
+func TestOpeningHeaders(t *testing.T) {
+	for era, profile := range map[client.Era]server.Profile{client.EraLegacy: server.ProfileLegacy, client.EraModern: server.ProfileModern} {
+		w := newWorld(t, server.HandlerConfig{Encryption: jack.EncryptionRequired, Profile: profile})
+		r := w.request(era, "tools/call", map[string]any{"name": "secret_tool_zq", "arguments": map[string]any{}}, false)
+		for name, value := range map[string]string{
+			"Authorization": "Bearer proxy", "Content-Language": "en", "Jack-Accept": "s1", "Jack-Custom": "x",
+			"Mcp-Session-Id": sessMark, "Mcp-Param-Text": argMark,
+		} {
+			r.Header.Set(name, value)
+		}
+		if era == client.EraLegacy {
+			r.Header.Set("Mcp-Protocol-Version", "2025-11-25")
+		}
+		if _, err := w.transport(jack.EncryptionRequired, w.signer).RoundTrip(r); err != nil {
+			t.Fatal(era, err)
+		}
+		opening := w.tape.exchanges()[0]
+		header := opening.requestHeader
+		if !opening.isOpen() || header.Get("Authorization") != "Bearer proxy" || header.Get("Content-Type") != "application/json" {
+			t.Fatal(era, header)
+		}
+		for _, name := range []string{"Content-Language", "Jack-Accept", "Jack-Custom", "Mcp-Session-Id", "Mcp-Param-Text"} {
+			if header.Get(name) != "" {
+				t.Error(era, "the opening carries", name)
+			}
+		}
+		want := map[client.Era][3]string{client.EraLegacy: {"2025-11-25", "", ""}, client.EraModern: {version, "tools/call", "jack.session.open"}}[era]
+		if got := [3]string{header.Get("Mcp-Protocol-Version"), header.Get("Mcp-Method"), header.Get("Mcp-Name")}; got != want {
+			t.Error(era, "opening mirrors", got)
+		}
 	}
 }
