@@ -10,7 +10,7 @@ node interop/encryption/matrix.mjs [--servers go,rust,typescript] [--clients go,
 
 ## Server
 
-Flags: `--aud`, `--state` (registry file), `--server-seed-hex`, `--encryption off|optional|required`, and optionally `--sessions-per-key N` and `--session-seconds N`. It listens on a free port of 127.0.0.1, accepts both eras and offers signed streams with the SDK's defaults. It ends when stdin closes.
+Flags: `--aud`, `--state` (registry file), `--server-seed-hex`, `--encryption off|optional|required`, and optionally `--sessions-per-key N`, `--session-seconds N` and `--durable-file PATH`: the durable nonce store at that path, created when absent, instead of the volatile one. It listens on a free port of 127.0.0.1, accepts both eras and offers signed streams with the SDK's defaults. It ends when stdin closes, and then closes the durable store cleanly.
 
 The first line on stdout is `{"ready":true,"port":N}`. After it, every call of the wrapped handler prints one line before it answers: `{"executed":"<tool, method or GET>","encrypted":<bool>}`, where `encrypted` is the SDK's accessor.
 

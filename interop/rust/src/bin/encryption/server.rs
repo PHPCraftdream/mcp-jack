@@ -12,6 +12,8 @@ use tower_layer::Layer as _;
 use tower_service::Service;
 
 use mcp_jack::encryption::SessionLimits;
+use mcp_jack::server::durable_admission::{BoxedDurableClock, SharedDurableNonceStore};
+use mcp_jack::server::durable_store::{DurableNonceStore, DurableStoreOptions};
 use mcp_jack::server::http::{StreamLayer, StreamLayerBuilder};
 use mcp_jack::server::identity::VerifiedIdentity;
 use mcp_jack::server::modern::Profile;
@@ -126,12 +128,30 @@ fn number(name: &str, default: u32) -> u32 {
     })
 }
 
-fn build() -> StreamLayer {
+const DURABLE_WINDOW: i64 = 30;
+
+/// The store of `--durable-file`, created on the first start.
+fn durable_store(aud: &str) -> Option<Arc<SharedDurableNonceStore>> {
+    let path = std::path::PathBuf::from(flag("--durable-file")?);
+    let options = DurableStoreOptions::new(aud, DURABLE_WINDOW);
+    let clock = || -> BoxedDurableClock { Box::new(crate::interop::unix_now) };
+    if !path.exists() {
+        DurableNonceStore::initialize_unused(&path, &options, clock())
+            .unwrap_or_else(|e| fail(format!("durable init: {e:?}")));
+    }
+    let store = DurableNonceStore::open(&path, &options, clock())
+        .unwrap_or_else(|e| fail(format!("durable store: {e:?}")));
+    Some(Arc::new(store))
+}
+
+fn build(durable: Option<Arc<SharedDurableNonceStore>>) -> StreamLayer {
     let state = FileState::open(need("--state")).unwrap_or_else(|e| fail(e));
-    let verifier = VerifierBuilder::new(need("--aud"), Arc::new(state))
-        .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
-        .try_build()
-        .unwrap_or_else(|e| fail(e));
+    let mut builder = VerifierBuilder::new(need("--aud"), Arc::new(state))
+        .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))));
+    if let Some(store) = durable {
+        builder = builder.durable_nonces(store).window_seconds(DURABLE_WINDOW);
+    }
+    let verifier = builder.try_build().unwrap_or_else(|e| fail(e));
     let limits = SessionLimits::new(
         number("--session-seconds", 3600),
         number("--sessions-per-key", 8) as usize,
@@ -147,9 +167,13 @@ fn build() -> StreamLayer {
 }
 
 pub fn run() -> ! {
-    let layer = Arc::new(build());
-    std::thread::spawn(|| {
+    let durable = durable_store(&need("--aud"));
+    let layer = Arc::new(build(durable.clone()));
+    std::thread::spawn(move || {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        if let Some(Err(e)) = durable.map(|store| store.close()) {
+            fail(format!("durable close: {e:?}"));
+        }
         std::process::exit(0)
     });
     let runtime = tokio::runtime::Builder::new_multi_thread()

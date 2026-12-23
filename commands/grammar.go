@@ -99,7 +99,7 @@ var footnotes = []struct {
 }{
 	{nil, ""},
 	{nil, "Every FILE is an absolute path. TIME is in Unix seconds."},
-	{[]Group{Client, Admin}, "Commands with --config that reach a server send one signed request and never repeat it."},
+	{[]Group{Client, Admin}, "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session."},
 	{[]Group{Client, Admin}, "After a failed remote command the result is unknown: look at the server's state before you try again."},
 	{[]Group{Admin}, "invite-create writes the code only to the new private file; after an error the file is kept."},
 	{[]Group{Client}, "key-rotate writes the new key before the request and does not change the config."},

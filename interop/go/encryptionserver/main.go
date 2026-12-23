@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PHPCraftdream/mcp-jack/durable"
 	"github.com/PHPCraftdream/mcp-jack/server"
 )
 
@@ -113,6 +114,7 @@ func main() {
 	mode := flag.String("encryption", "off", "off, optional or required")
 	perKey := flag.Int("sessions-per-key", 0, "sessions of one key")
 	seconds := flag.Int("session-seconds", 0, "session lifetime")
+	durableFile := flag.String("durable-file", "", "durable nonce store")
 	flag.Parse()
 
 	seed, err := hex.DecodeString(*seedHex)
@@ -123,9 +125,15 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	verifier, err := server.NewVerifier(server.Config{
-		Aud: *aud, State: state, Nonces: server.NewNonceStore(), Native: server.NewNativeTools(server.NativeOptions{}),
-	})
+	config := server.Config{Aud: *aud, State: state, Native: server.NewNativeTools(server.NativeOptions{})}
+	var store *durable.Store
+	if *durableFile == "" {
+		config.Nonces = server.NewNonceStore()
+	} else {
+		store = openStore(*durableFile, *aud)
+		config.DurableNonces, config.Window = store, durableWindow
+	}
+	verifier, err := server.NewVerifier(config)
 	if err != nil {
 		fail(err)
 	}
@@ -156,4 +164,26 @@ func main() {
 	if err := srv.Serve(listener); err != http.ErrServerClosed {
 		fail(err)
 	}
+	if store != nil {
+		if err := store.Close(); err != nil {
+			fail(err)
+		}
+	}
+}
+
+const durableWindow = 30
+
+// openStore opens the store at path and creates it on the first start.
+func openStore(path, aud string) *durable.Store {
+	options := durable.Options{DeploymentID: aud, Window: durableWindow}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		if err := durable.InitializeUnused(path, options); err != nil {
+			fail(err)
+		}
+	}
+	store, err := durable.Open(path, options)
+	if err != nil {
+		fail(err)
+	}
+	return store
 }

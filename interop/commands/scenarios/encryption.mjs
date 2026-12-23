@@ -259,6 +259,30 @@ function answerScenarios() {
   ];
 }
 
+/** The opening and the request share one `call_timeout_ms`: a slow opening does not extend it. */
+const sharedDeadline = {
+  id: 'encryption/shared-timeout',
+  async run(run) {
+    const { cli, tool, args } = simpleCommands(run).whoami;
+    const times = {};
+    const closed = new Promise((done) => {
+      times.done = () => { times.end = performance.now(); done(); };
+    });
+    const open = (answer) => {
+      times.start = performance.now();
+      return { ...signed(result(answer)), delayMs: 3500 };
+    };
+    await exchange(run, cli, {
+      overrides: { ...settings('required'), call_timeout_ms: 6000 }, encrypted: encryptedServer({ open }), reply: () => ({ hang: true, onClose: times.done }),
+      expect: { ...refusal('remote'), requests: encryptedRequests(expectedRequest(tool, args)) },
+    });
+    await closed;
+    const elapsed = times.end - times.start;
+    // Two separate limits would end after 9500 ms.
+    ensure(elapsed < 8000, `the two requests took ${Math.round(elapsed)} ms with a limit of 6000 ms`);
+  },
+};
+
 export function encryptionScenarios() {
-  return [...successScenarios(), ...openingScenarios(), ...answerScenarios()];
+  return [...successScenarios(), ...openingScenarios(), ...answerScenarios(), sharedDeadline];
 }

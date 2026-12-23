@@ -361,3 +361,26 @@ Left as they are: the official SDK end-to-end matrix cannot cover modern scenari
 Found by source review of a downstream project, not reproduced against a running server. The specification, and therefore all three SDKs and the CLI, sent the invite `code` as a plain argument of `jack.enroll` before the client could verify who was listening. A process holding the server's loopback address while the server was down could take the code and enroll its own key with it, as an administrator for an admin invite. TLS with a verified certificate prevented it; plain HTTP on loopback, which the profile allows, did not.
 
 Fixed before the first release by a protocol change the repository owner accepted ([spec 03 section 3.2](../spec/03-user-management.md)): the request proves the code with a key derived from it and the code is never sent. The proof covers the audience, the new key, the name and the time. It does not name the server key: an invite exists in the state of one server only, so a request captured elsewhere proves nothing there. The nonce is covered by the request signature of the new key. Regression tests: the shared sequences `enroll-code-only`, `enroll-captured-other-key`, `enroll-proof-*` and `invite-used-*`, `enroll-vectors.json`, and per-SDK tests that a request never contains the code and that the tool checks the proof itself.
+
+## Encrypted sessions, reviewed at `19e2c16` (2026-12-23)
+
+**Method.** One AI reviewer (Claude Opus 5.6, high effort) in a separate context read the specification, the reference model and the Go, Rust and TypeScript code of `enc1` before its first release. It built and ran nothing. This is not a human cryptographic review, and the construction still needs one.
+
+**Outcome.** No break of confidentiality or authentication by a network attacker, a TLS-terminating proxy, another registered user or a later thief of a signing key was found at the depth reached. One medium and seven low findings:
+
+| Id | Priority | Finding | Disposition |
+|---|---|---|---|
+| X1 | Medium | The session limit counted keys; `jack.key.rotate` is self-service, so one user could fill the total table and lock others out for an hour (all SDKs) | Fixed: counted per registry name |
+| X2 | Low | An application's own encrypted `409 encryption_session_unknown` made the client execute a call twice (Rust) | Fixed: only the plain signed refusal counts |
+| X3 | Low | Keys of an expired session stayed in memory on an idle side; a stream kept both session keys (Rust) | A stream keeps its frame key only; keys are erased with the next request; the specification states it |
+| X4 | Low | An `optional` client kept sending plain requests for up to an hour after the server began to require encryption (all SDKs) | Fixed: the first refusal ends the memory |
+| X5 | Low | `jack.enroll` went out in the clear by name alone, whatever its arguments held (all SDKs) | Fixed; the same rule now covers `jack.session.open`, and neither call shows the MCP session id |
+| X6 | Low | Error texts could quote decrypted content (Rust) | Fixed: fixed texts |
+| X7 | Low | The handler's reason phrase left outside the envelope (TypeScript) | Fixed |
+| X8 | Low | A session was not bound to the audience and server key (TypeScript) | Fixed |
+
+Found by the maintainers around the same time: a rotating server answered every `jack.server.key` inside a session with `503` (Go, Rust), and an official MCP client would have ended its session on the refused `GET`; both are fixed.
+
+Stated in the specification or the operations guide: a resend after a restart is only safe with durable nonces, and all instances behind one `aud` need the same setting. Open: when a session ends at the retirement of the server key that signed its opening, to be decided before general clients support key rotation.
+
+Not covered: the libraries themselves, timing behaviour, and the completeness of the tests.

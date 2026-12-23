@@ -1,5 +1,8 @@
 // The server program of interop/encryption/contract.md.
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
+import { DurableNonceAdmission } from "../../server/durable/admission.js";
+import { DurableNonceStore } from "../../server/durable/store.js";
 import { Native } from "../../server/native.js";
 import { jackEncrypted, jackFetchHandler } from "../../server/http/fetch.js";
 import { serveNode } from "../../server/http/node.js";
@@ -40,8 +43,19 @@ async function handle(request: Request): Promise<Response> {
 const flag = flags();
 const perKey = Number(flag("sessions-per-key", "0"));
 const seconds = Number(flag("session-seconds", "0"));
-const verifier = new Verifier({ aud: flag("aud"), state: openFileState(flag("state")), nonces: new NonceStore(), native: new Native(),
-  now: () => Math.floor(Date.now() / 1000) });
+const now = (): number => Math.floor(Date.now() / 1000);
+
+/** The store at `path`, created on the first start. */
+function openStore(path: string): DurableNonceStore {
+  const options = { deploymentId: flag("aud"), window: 30 };
+  if (!existsSync(path)) DurableNonceStore.initializeUnused(path, options);
+  return DurableNonceStore.open(path, options);
+}
+
+const durableFile = flag("durable-file", "");
+const store = durableFile === "" ? undefined : openStore(durableFile);
+const verifier = new Verifier({ aud: flag("aud"), state: openFileState(flag("state")), native: new Native(), now,
+  ...(store === undefined ? { nonces: new NonceStore() } : { durable: new DurableNonceAdmission({ store, now }), window: 30 }) });
 const handler = jackFetchHandler({
   verifier, serverKey: Buffer.from(flag("server-seed-hex"), "hex"), profile: "both", streams: {}, encryption: modeOf(flag("encryption")),
   encryptionLimits: { ...(perKey > 0 ? { sessionsPerKey: perKey } : {}), ...(seconds > 0 ? { lifetimeSeconds: seconds } : {}) },
@@ -53,5 +67,8 @@ server.listen(0, "127.0.0.1", () => {
   if (address === null || typeof address === "string") fail("listen failed");
   else emit({ ready: true, port: address.port });
 });
-process.stdin.on("end", () => process.exit(0));
+process.stdin.on("end", () => {
+  store?.close();
+  process.exit(0);
+});
 process.stdin.resume();

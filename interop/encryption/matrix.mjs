@@ -3,7 +3,7 @@
 // every server in the nine mode pairs, plus downgrade, restart and session life.
 // Node >= 20, node: builtins only.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -15,7 +15,9 @@ const MODES = ['off', 'optional', 'required'];
 const AUD = 'https://encryption.test/mcp';
 const USAGE = 'usage: node interop/encryption/matrix.mjs [--servers <l,...>] [--clients <l,...>] [--scenario <prefix>] [--list]';
 const WAIT_MS = 20000;
-const temp = mkdtempSync(join(tmpdir(), 'jack-enc-'));
+// The strict Linux profile of the durable store wants a real, private directory.
+const temp = realpathSync.native(mkdtempSync(join(tmpdir(), 'jack-enc-')));
+chmodSync(temp, 0o700);
 const children = new Set();
 process.on('exit', () => {
   for (const child of children) child.kill('SIGKILL');
@@ -395,12 +397,36 @@ const enrollScenario = {
   },
 };
 
+/** Encryption on top of durable nonces: a restart loses the session but not the nonces. */
+const durableScenario = {
+  id: 'durable/replay-after-restart',
+  async run(world) {
+    const directory = `${world.state}.nonces`;
+    mkdirSync(directory, { mode: 0o700 });
+    const durable = ['--durable-file', join(directory, 'nonces')];
+    const first = await world.server('required', durable);
+    const run = world.client('required');
+    checkEcho(await run(ECHO));
+    const sent = world.recorder.exchanges.at(-1);
+    await first.stop();
+    const second = await world.server('required', durable);
+    const again = await world.recorder.resend(sent);
+    same(again.status, 401, 'answer to the replay');
+    ensure(again.body.includes('replayed_nonce'), 'the replay was refused for another reason');
+    same(second.executed(), [], 'calls of the handler after the replay');
+    const before = world.recorder.exchanges.length;
+    checkEcho(await run(ECHO));
+    same(kindsFrom(world.recorder, before), RESEND, 'requests after the restart');
+    same(second.executed().length, 1, 'calls of the handler');
+  },
+};
+
 function scenarios() {
   return [
     ...MODES.flatMap((client) => MODES.map((server) => modeScenario(client, server))),
     ...['optional', 'required'].flatMap((mode) => Object.keys(FAULTS).map((fault) => downgradeScenario(mode, fault))),
     restartScenario('optional'), restartScenario('required'), evictionScenario, expiryScenario, replayScenario,
-    applicationConflictScenario, requirementScenario, enrollScenario,
+    applicationConflictScenario, requirementScenario, enrollScenario, durableScenario,
   ];
 }
 

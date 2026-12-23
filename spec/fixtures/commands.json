@@ -562,7 +562,7 @@
     "{program} help",
     "",
     "Every FILE is an absolute path. TIME is in Unix seconds.",
-    "Commands with --config that reach a server send one signed request and never repeat it.",
+    "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
     "After a failed remote command the result is unknown: look at the server's state before you try again.",
     "invite-create writes the code only to the new private file; after an error the file is kept.",
     "key-rotate writes the new key before the request and does not change the config.",
@@ -2222,7 +2222,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "key-rotate writes the new key before the request and does not change the config."
       ]
@@ -2255,7 +2255,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "invite-create writes the code only to the new private file; after an error the file is kept."
       ]
@@ -2328,7 +2328,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "invite-create writes the code only to the new private file; after an error the file is kept.",
         "key-rotate writes the new key before the request and does not change the config."
@@ -2367,7 +2367,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "key-rotate writes the new key before the request and does not change the config.",
         "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
@@ -2420,7 +2420,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "invite-create writes the code only to the new private file; after an error the file is kept.",
         "nonce-init-unused and server-key-init-unused are only for a store that has never been used.",
@@ -2480,7 +2480,7 @@
         "{program} help",
         "",
         "Every FILE is an absolute path. TIME is in Unix seconds.",
-        "Commands with --config that reach a server send one signed request and never repeat it.",
+        "Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.",
         "After a failed remote command the result is unknown: look at the server's state before you try again.",
         "invite-create writes the code only to the new private file; after an error the file is kept.",
         "key-rotate writes the new key before the request and does not change the config.",

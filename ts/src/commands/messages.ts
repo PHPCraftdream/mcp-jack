@@ -56,7 +56,7 @@ const named = (...names: readonly string[]) => (command: CommandSpec): boolean =
 /** A closing line is shown when one of the offered commands is what it is about. */
 const NOTES: readonly (readonly [string, (command: CommandSpec) => boolean])[] = [
   ["Every FILE is an absolute path. TIME is in Unix seconds.", () => true],
-  ["Commands with --config that reach a server send one signed request and never repeat it.", remote],
+  ["Commands with --config that reach a server send one signed request and never repeat it. With encryption on, one more request opens the session.", remote],
   ["After a failed remote command the result is unknown: look at the server's state before you try again.", remote],
   ["invite-create writes the code only to the new private file; after an error the file is kept.", named("invite-create")],
   ["key-rotate writes the new key before the request and does not change the config.", named("key-rotate")],

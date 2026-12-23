@@ -97,7 +97,7 @@ A store file belongs to the SDK that created it, with one exception. The three S
 
 ## 6. Remote commands
 
-A remote command sends **exactly one** HTTP request, `POST` to `endpoint`, signed with the configured key, and accepts only an answer that verifies under the pinned server key. There is no retry, redirect, proxy, cookie, session handshake or era probe. `call_timeout_ms` bounds the whole exchange, from the start of the connection to the last byte of the body.
+A remote command sends **exactly one** HTTP request (with encryption on, one more before it, see below), `POST` to `endpoint`, signed with the configured key, and accepts only an answer that verifies under the pinned server key. There is no retry, redirect, proxy, cookie, session handshake or era probe. `call_timeout_ms` bounds the whole exchange, from the start of the connection to the last byte of the body.
 
 The body is compact JSON whose object members are sorted by name: `{"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{...},"name":"..."}}`; in the modern form `params` also has the `_meta` member of 04, and the mirror headers of 04 are sent. `Content-Type` is `application/json`, `Accept` is `application/json, text/event-stream`, `MCP-Protocol-Version` is `2025-11-25` or, in the modern form, `2026-07-28`. The other headers are `Host`, `Content-Length`, `Jack-Auth` and `Connection: close`; there is no further header, so no `User-Agent` and no `Accept-Encoding`. Header names have no fixed case or order. Only the arguments named in section 3 are sent.
 

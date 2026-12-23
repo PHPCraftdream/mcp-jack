@@ -5,7 +5,7 @@ import { parseAuth, responseSigningString } from '../../spec/tools/reference-ver
 
 /**
  * handler(request, raw) returns {status, headers, body, sign: {seed, kid} | null,
- * drop, hang}; `request` is {method, target, headers, body} with the
+ * drop, hang, onClose, delayMs}; `request` is {method, target, headers, body} with the
  * body as text and `raw` its bytes. The returned object's `handler` may be replaced.
  */
 export async function startServer(handler, { signText }) {
@@ -55,7 +55,14 @@ function answer(req, res, request, raw, handler, signText) {
     reply = { status: 500, body: 'scripted server: cannot answer', sign: null };
   }
   if (reply.drop) return req.socket.destroy();
-  if (reply.hang) return undefined;
+  if (reply.hang) {
+    req.socket.once('close', () => reply.onClose?.());
+    return undefined;
+  }
+  if (reply.delayMs) {
+    const { delayMs, ...later } = reply;
+    return void setTimeout(() => answer(req, res, request, raw, () => later, signText), delayMs);
+  }
   const status = reply.status ?? 200;
   const body = Buffer.from(reply.body ?? '');
   const headers = [...(reply.headers ?? [['Content-Type', 'application/json']])];

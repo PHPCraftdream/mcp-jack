@@ -199,7 +199,7 @@ export async function readStream(signer: client.Signer, serverKey: Uint8Array) {
 Candidate profile `enc1` ([specification](https://github.com/PHPCraftdream/mcp-jack/blob/main/spec/candidate/session-encryption.md)): bodies, stream values and `Mcp-*` headers are encrypted inside TLS. Both sides have the option `encryption`: `"off"` (default), `"optional"` or `"required"`.
 
 - Client: set it on `client.Client`, `createSigningFetch`, `openSignedStream`, `clientFromProfile` options or `rotation.RotationHTTPClient`. Sessions are opened and renewed inside; they belong to the configuration object, so reuse it between calls to share them.
-- Server: `HandlerConfig.encryption`, with `encryptionLimits` (`lifetimeSeconds`, `sessionsPerKey`, `totalSessions`). The wrapped handler receives the decrypted request; `jackEncrypted(req)` tells how it arrived.
+- Server: `HandlerConfig.encryption`, with `encryptionLimits` (`lifetimeSeconds`, `sessionsPerKey`, counted per registered user, and `totalSessions`). The wrapped handler receives the decrypted request; `jackEncrypted(req)` tells how it arrived.
 - Management commands read the member `encryption` of the client configuration.
 
 With `"required"` a client refuses, before signing, what it cannot encrypt (`GET`, a repeated or non-ASCII `Mcp-*` header). The construction has not had an independent cryptographic review.
