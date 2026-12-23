@@ -1,6 +1,6 @@
 # Operating mcp-jack
 
-This guide is the operator runbook for the unreleased 0.1.0 release line: the Go CLI (`jack`), its modern-profile additions, and the management commands that all three SDKs share. The gateway defaults to legacy, and the bridge defaults to legacy; modern behavior is opt-in. For the project overview see [../README.md](../README.md); for the historical design reference see [design/cli.md](design/cli.md).
+This guide is the operator runbook for the 0.1.0 release line: the Go CLI (`jack`), its modern-profile additions, and the management commands that all three SDKs share. The gateway defaults to legacy, and the bridge defaults to legacy; modern behavior is opt-in. For the project overview see [../README.md](../README.md); for the historical design reference see [design/cli.md](design/cli.md).
 
 ## Deployment shape
 
@@ -433,11 +433,11 @@ Observable gateway behaviors for dashboards:
 | 401 / 405 | unsigned pre-auth refusals | Unsigned request rejected before identity verification |
 | 401 | `replayed_nonce`, `timestamp_out_of_window`, `bad_signature` | Signed request rejected |
 | 403 | `admin_required`, `operation_denied` | Signed request denied |
-| 501 | `streaming_unsupported` | Upstream answered SSE; unsupported |
+| 501 | `streaming_unsupported` | Upstream answered SSE where no signed stream applies: legacy profile, legacy-era request, or no `Jack-Accept: s1` |
 | 502 | upstream redirects, response-cap overflow | Upstream misbehavior |
 | 503 | `durability_unavailable`, `state_changed`, `clock_unsafe`, `capacity_exhausted` | Durable-profile failures — never dispatch on these |
 
-Note on 501: the official TypeScript MCP server 2.4.0 answers `initialize` with `text/event-stream` even in JSON response mode; such upstreams are unsupported.
+Note on 501: the official TypeScript MCP server 2.4.0 answers `initialize` with `text/event-stream` even in JSON response mode; such upstreams do not work with the legacy profile.
 
 Bounded profile: legacy Streamable HTTP 2025-11-25, one JSON-RPC object per POST, no sessions, no GET stream (authenticated GET answered with signed 405). Caps: request/response bodies 1 MiB; headers 16 KiB; concurrency 1..64 (accepted connections capped at twice that); global admission at most 64 calls per Unix second; nonce admission stops at 4096 entries; registry/invite capped at 1024 records / 1 MiB.
 

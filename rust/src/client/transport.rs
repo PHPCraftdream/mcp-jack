@@ -426,12 +426,15 @@ impl<T: Transport + crate::client::stream::StreamSource> SigningTransport<T> {
             let response_status = response.status;
             let response_headers = response.headers;
             let mut body = Vec::new();
-            let deadline = std::time::Instant::now()
-                .checked_add(std::time::Duration::from_secs(5))
-                .ok_or_else(|| {
-                    TransportError::Client("jack client: response deadline overflow".into())
-                })?;
             let mut stream_body = response.body;
+            let deadline = match stream_body.buffer_deadline() {
+                Some(deadline) => deadline,
+                None => std::time::Instant::now()
+                    .checked_add(std::time::Duration::from_secs(5))
+                    .ok_or_else(|| {
+                        TransportError::Client("jack client: response deadline overflow".into())
+                    })?,
+            };
             loop {
                 match stream_body.next_chunk(deadline)? {
                     crate::client::stream::ChunkRead::Data(bytes) => {

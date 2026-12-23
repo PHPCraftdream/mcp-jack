@@ -920,4 +920,7 @@ impl WireResponse {
 
 mod request_wire;
 mod responses;
+#[cfg(feature = "http")]
+mod stream_layer;
+mod stream_wire;
 mod trickle_and_shutdown;

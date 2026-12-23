@@ -212,11 +212,11 @@ struct JsonRpcContent {
 }
 
 #[derive(serde::Deserialize)]
-struct JsonRpcError {
-    code: i64,
+pub(crate) struct JsonRpcError {
+    pub(crate) code: i64,
     #[serde(default)]
-    message: String,
-    data: Option<serde_json::Value>,
+    pub(crate) message: String,
+    pub(crate) data: Option<serde_json::Value>,
 }
 
 /// The first non-empty content text, or "" (Go's loop over Result.Content).

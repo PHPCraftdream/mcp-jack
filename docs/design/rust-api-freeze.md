@@ -59,6 +59,10 @@ RpcClientBuilder::new(base_url, aud, signer, server_key, transport)
     .clock(...).nonce_source(...).response_window(...)
     .try_build() -> Result<Client, ClientError>
 
+// Any MCP method; returns the verified `result` member
+Client::call(&self, method: &str, params: Option<&serde_json::Value>)
+    -> Result<serde_json::Value, ClientError>
+
 StreamVerifierBuilder::new(keys, request_sig) // or ::pinned(kid, key, request_sig)
     .window_seconds(...).frame_max_bytes(...).stream_idle_ms(...)
     .consumer(...).clock(...).build() -> StreamVerifier

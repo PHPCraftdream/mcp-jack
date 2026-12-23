@@ -1,11 +1,11 @@
 use super::*;
-use std::{
-    io::{Read, Write},
-    net::{TcpStream, ToSocketAddrs},
-    time::{Duration, Instant},
+use mcp_jack::client::{
+    http_transport::HttpTransport,
+    stream::{ChunkRead, StreamBody, StreamSource},
+    transport::HttpRequest,
 };
+use std::time::{Duration, Instant};
 
-const MAX_HEAD: usize = 32 * 1024;
 const MAX_EVENT: usize = 1024 * 1024;
 
 pub fn run() -> ! {
@@ -95,6 +95,7 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
     *request_sig_out = Some(request_sig.clone());
     let mirrors: Vec<(String, String)> = serde_json::from_str(&get("--mirror-headers-json")?)
         .map_err(|e| format!("invalid mirror headers: {e}"))?;
+    // content-length is evidence only: the transport derives it from the body.
     let mut headers = vec![
         ("content-type".to_owned(), "application/json".to_owned()),
         ("content-length".to_owned(), body.len().to_string()),
@@ -112,12 +113,6 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
         .cloned()
         .unwrap_or(serde_json::Value::Null);
     let evidence = serde_json::json!({"scenario":scenario,"request_sig":request_sig,"request_ts":ts,"nonce":nonce,"request_method":"POST","request_target":"/mcp","request_body_b64u":b64(&body),"request_headers":headers.iter().map(|(k,v)| serde_json::json!([k,v])).collect::<Vec<_>>()});
-    let (host, port) = parse_origin(&url)?;
-    let addr = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| e.to_string())?
-        .next()
-        .ok_or("URL has no address")?;
     let pkbytes = mcp_jack::encoding::decode_b64url_fixed(&get("--server-public-key")?, 32)
         .map_err(|e| e.to_string())?;
     let pk: [u8; 32] = pkbytes
@@ -179,24 +174,25 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
         .filter(|(_, _, activation)| now_at_open >= *activation)
         .max_by_key(|(_, _, activation)| *activation);
     let response_pk = selected_successor.map_or(pk, |(_, public_key, _)| *public_key);
-    let mut sock =
-        TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| e.to_string())?;
-    sock.set_read_timeout(Some(Duration::from_secs(90)))
+    let mut wire_headers = headers.clone();
+    wire_headers.retain(|(name, _)| name != "content-length");
+    wire_headers.push(("connection".into(), "close".into()));
+    let transport = HttpTransport::builder()
+        .timeout(Duration::from_secs(90))
+        .build()
         .map_err(|e| e.to_string())?;
-    sock.set_write_timeout(Some(Duration::from_secs(10)))
+    let response = transport
+        .open_stream(HttpRequest {
+            method: "POST".into(),
+            url: format!("{url}/mcp"),
+            headers: wire_headers,
+            body,
+        })
         .map_err(|e| e.to_string())?;
-    let mut wire = format!("POST /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n");
-    for (k, v) in &headers {
-        wire.push_str(k);
-        wire.push_str(": ");
-        wire.push_str(v);
-        wire.push_str("\r\n");
-    }
-    wire.push_str("\r\n");
-    sock.write_all(wire.as_bytes())
-        .and_then(|_| sock.write_all(&body))
-        .map_err(|e| format!("request write: {e}"))?;
-    let (status, rh, response_headers, mut reader) = read_head(sock)?;
+    let status = response.status;
+    let rh = response.headers;
+    let response_headers: std::collections::HashMap<String, String> = rh.iter().cloned().collect();
+    let mut reader = response.body;
     let now_path = clock_path.clone();
     let _rotation_store = flag(&a, "--rotation-store");
     let _durable_dir = flag(&a, "--durable-dir");
@@ -205,7 +201,7 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
             .get("content-type")
             .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/event-stream"));
     if !is_sse {
-        let payload = read_body_bounded(&mut reader, &response_headers, 2 * 1024 * 1024)?;
+        let payload = read_body_bounded(reader.as_mut(), 2 * 1024 * 1024)?;
         let parsed: serde_json::Value =
             serde_json::from_slice(&payload).unwrap_or(serde_json::Value::Null);
         let actual = if status == 429 {
@@ -313,7 +309,6 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
         .min(idle_timeout_ms)
         .clamp(1, 90_000);
     let deadline = opened_at + Duration::from_millis(loop_deadline_ms);
-    let mut chunk = [0u8; 8192];
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -335,22 +330,9 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
             }));
             break;
         }
-        if reader.sock.set_read_timeout(Some(remaining)).is_err() {
-            terminal = Some(mcp_jack::stream::StreamFailure::new(
-                mcp_jack::stream::StreamCode::Truncated,
-                verifier.frames_verified(),
-            ));
-            break;
-        }
-        let n = match reader.read_body(&mut chunk, &response_headers) {
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => 0,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
+        let chunk = match reader.next_chunk(Instant::now() + remaining) {
+            Ok(ChunkRead::Data(chunk)) => chunk,
+            Ok(ChunkRead::Timeout) => {
                 // 4.5: silence runs from the last byte (or the verified open when no byte
                 // arrived) and must be strictly greater than the idle limit.
                 let base = last_byte_at.unwrap_or(opened_at);
@@ -369,23 +351,14 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
                 }));
                 break;
             }
-            Err(e) => {
-                terminal = Some(mcp_jack::stream::StreamFailure::new(
-                    mcp_jack::stream::StreamCode::Truncated,
-                    verifier.frames_verified(),
-                ));
-                let _ = e;
-                break;
-            }
+            // 4.4: a broken connection is a body that ended.
+            Ok(_) | Err(_) => break,
         };
-        if n == 0 {
-            break;
-        }
         last_byte_at = Some(Instant::now());
         let before = verifier.frames_verified();
         let arrived_at_ms = opened_at.elapsed().as_millis().min(i64::MAX as u128) as i64;
-        let events = sse.push(&chunk[..n], arrived_at_ms);
-        let step = verifier.push(&chunk[..n], arrived_at_ms);
+        let events = sse.push(&chunk, arrived_at_ms);
+        let step = verifier.push(&chunk, arrived_at_ms);
         terminal = step.terminal;
         let verified = verifier.frames_verified().saturating_sub(before);
         if terminal.is_some_and(|f| {
@@ -429,7 +402,6 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
             emit(&row);
             delivered += 1;
             if cancel {
-                let _ = reader.sock.shutdown(std::net::Shutdown::Both);
                 terminal = None;
                 break;
             }
@@ -474,6 +446,8 @@ fn run_inner(request_sig_out: &mut Option<String>) -> Result<(), String> {
         && last_message.get("id") == Some(&request_id)
         && (last_message.get("result").is_some() ^ last_message.get("error").is_some())
         && last_message.get("method").is_none();
+    // Dropping the body closes the connection (3.7).
+    drop(reader);
     if cancel && delivered > 0 {
         wait_cancel_log(request_log.as_deref(), &request_sig);
     }
@@ -512,207 +486,19 @@ fn wait_cancel_log(path: Option<&str>, request_sig: &str) {
     }
 }
 
-fn parse_origin(url: &str) -> Result<(String, u16), String> {
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or("only http:// origins are supported")?;
-    if rest.contains('/') || rest.contains('?') || rest.contains('#') {
-        return Err("--url must be a bare origin".into());
-    }
-    let (host, port) = rest
-        .rsplit_once(':')
-        .ok_or("origin requires an explicit port")?;
-    let port = port.parse::<u16>().map_err(|_| "invalid URL port")?;
-    if host.is_empty() {
-        return Err("empty URL host".into());
-    }
-    Ok((host.to_owned(), port))
-}
-type ResponseHeaders = std::collections::HashMap<String, String>;
-type ResponseHead = (u16, Vec<(String, String)>, ResponseHeaders, BodyReader);
-
-fn read_head(mut sock: TcpStream) -> Result<ResponseHead, String> {
-    let mut bytes = Vec::new();
-    let mut b = [0u8; 2048];
-    let end = loop {
-        if bytes.len() > MAX_HEAD {
-            return Err("HTTP response head too large".into());
-        }
-        let n = sock.read(&mut b).map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("incomplete HTTP response head".into());
-        }
-        bytes.extend_from_slice(&b[..n]);
-        if let Some(i) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i + 4;
-        }
-    };
-    let head = std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid HTTP response head")?;
-    let mut lines = head.split("\r\n");
-    let status = lines
-        .next()
-        .and_then(|x| x.split_whitespace().nth(1))
-        .and_then(|x| x.parse().ok())
-        .ok_or("invalid HTTP status")?;
-    let mut hs = Vec::new();
-    let mut map = std::collections::HashMap::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let value = v.trim().to_owned();
-            hs.push((k.trim().to_owned(), value.clone()));
-            map.insert(key, value);
-        }
-    }
-    Ok((
-        status,
-        hs,
-        map,
-        BodyReader {
-            sock,
-            pending: bytes[end..].to_vec(),
-            chunked: false,
-            remaining: None,
-            done: false,
-        },
-    ))
-}
-struct BodyReader {
-    sock: TcpStream,
-    pending: Vec<u8>,
-    chunked: bool,
-    remaining: Option<usize>,
-    done: bool,
-}
-impl BodyReader {
-    fn fill(&mut self) -> std::io::Result<bool> {
-        let mut b = [0; 8192];
-        let n = self.sock.read(&mut b)?;
-        if n == 0 {
-            return Ok(false);
-        }
-        self.pending.extend_from_slice(&b[..n]);
-        Ok(true)
-    }
-    fn read_body(&mut self, out: &mut [u8], headers: &ResponseHeaders) -> std::io::Result<usize> {
-        if self.done {
-            return Ok(0);
-        }
-        if headers
-            .get("transfer-encoding")
-            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
-        {
-            self.chunked = true;
-            loop {
-                if let Some(n) = self.remaining {
-                    if n == 0 {
-                        while self.pending.len() < 2 {
-                            if !self.fill()? {
-                                self.done = true;
-                                return Ok(0);
-                            }
-                        }
-                        if self.pending.get(..2) != Some(b"\r\n") {
-                            self.done = true;
-                            return Ok(0);
-                        }
-                        self.pending.drain(..2);
-                        self.remaining = None;
-                        continue;
-                    }
-                    while self.pending.is_empty() {
-                        if !self.fill()? {
-                            self.done = true;
-                            return Ok(0);
-                        }
-                    }
-                    let take = n.min(out.len()).min(self.pending.len());
-                    out[..take].copy_from_slice(&self.pending[..take]);
-                    self.pending.drain(..take);
-                    self.remaining = Some(n - take);
-                    return Ok(take);
-                }
-                loop {
-                    if let Some(i) = self.pending.windows(2).position(|x| x == b"\r\n") {
-                        let line = String::from_utf8_lossy(&self.pending[..i]);
-                        let size = usize::from_str_radix(line.split(';').next().unwrap_or(""), 16)
-                            .map_err(|_| {
-                                std::io::Error::new(
-                                    std::io::ErrorKind::InvalidData,
-                                    "invalid chunk size",
-                                )
-                            })?;
-                        self.pending.drain(..i + 2);
-                        if size == 0 {
-                            self.done = true;
-                            return Ok(0);
-                        } else {
-                            self.remaining = Some(size);
-                            break;
-                        }
-                    } else if self.pending.len() > 128 {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "chunk header too large",
-                        ));
-                    } else if !self.fill()? {
-                        self.done = true;
-                        return Ok(0);
-                    }
-                }
-            }
-        }
-        if let Some(n) = headers
-            .get("content-length")
-            .and_then(|v| v.parse::<usize>().ok())
-        {
-            if n == 0 {
-                self.done = true;
-                return Ok(0);
-            }
-            while self.pending.is_empty() {
-                if !self.fill()? {
-                    self.done = true;
-                    return Ok(0);
-                }
-            }
-            let take = n.min(out.len()).min(self.pending.len());
-            out[..take].copy_from_slice(&self.pending[..take]);
-            self.pending.drain(..take);
-            return Ok(take);
-        }
-        while self.pending.is_empty() {
-            if !self.fill()? {
-                self.done = true;
-                return Ok(0);
-            }
-        }
-        let take = out.len().min(self.pending.len());
-        out[..take].copy_from_slice(&self.pending[..take]);
-        self.pending.drain(..take);
-        Ok(take)
-    }
-}
-fn read_body_bounded(
-    reader: &mut BodyReader,
-    headers: &std::collections::HashMap<String, String>,
-    max: usize,
-) -> Result<Vec<u8>, String> {
+fn read_body_bounded(reader: &mut dyn StreamBody, max: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    let mut buffer = [0; 8192];
+    let deadline = Instant::now() + Duration::from_secs(90);
     loop {
-        let n = reader
-            .read_body(&mut buffer, headers)
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        } else if out.len().saturating_add(n) > max {
-            return Err("HTTP body too large".into());
-        } else {
-            out.extend_from_slice(&buffer[..n]);
+        match reader.next_chunk(deadline).map_err(|e| e.to_string())? {
+            ChunkRead::Data(chunk) if out.len().saturating_add(chunk.len()) <= max => {
+                out.extend_from_slice(&chunk);
+            }
+            ChunkRead::Data(_) => return Err("HTTP body too large".into()),
+            ChunkRead::End => return Ok(out),
+            _ => return Err("HTTP body read timed out".into()),
         }
     }
-    Ok(out)
 }
 fn frame_json(
     f: &mcp_jack::stream::JackFrame,

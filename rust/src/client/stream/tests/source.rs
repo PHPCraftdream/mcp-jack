@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::auth_header::parse_request_auth;
 use crate::auth_header::{format_response_auth, ResponseAuth};
@@ -423,4 +423,39 @@ fn open_stream_delivers_the_verified_messages() {
         dropped.load(Ordering::SeqCst),
         "the end of the stream closes the body without waiting for the drop (spec 05 section 3.7)"
     );
+}
+
+/// Records the deadline it is read with and then fails.
+struct DeadlineBody {
+    own: Instant,
+    seen: Arc<Mutex<Option<Instant>>>,
+}
+
+impl StreamBody for DeadlineBody {
+    fn next_chunk(&mut self, deadline: Instant) -> Result<ChunkRead, TransportError> {
+        *self.seen.lock().expect("seen lock") = Some(deadline);
+        Err(TransportError::Transport("jack client: stop".to_string()))
+    }
+
+    fn buffer_deadline(&self) -> Option<Instant> {
+        Some(self.own)
+    }
+}
+
+#[test]
+fn a_buffered_answer_is_read_within_the_transport_deadline() {
+    let own = Instant::now() + Duration::from_secs(600);
+    let seen = Arc::new(Mutex::new(None));
+    let recorded = Arc::clone(&seen);
+    let responder: Responder = Box::new(move |_| StreamResponse {
+        status: 200,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: Box::new(DeadlineBody {
+            own,
+            seen: Arc::clone(&recorded),
+        }),
+    });
+    let transport = signing(FakeTransport::new(responder), client_signer(ALICE_SEED_HEX));
+    assert!(transport.open_stream(request()).is_err());
+    assert_eq!(*seen.lock().expect("seen lock"), Some(own));
 }

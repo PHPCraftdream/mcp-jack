@@ -24,6 +24,8 @@
 //! version a `-32022` reply can offer instead is a legacy one: an `Auto` client
 //! takes it through the `initialize` handshake, never as a modern request.
 
+mod call;
+
 use std::sync::atomic::Ordering;
 use std::sync::MutexGuard;
 
@@ -257,12 +259,18 @@ fn legacy_tool_call(
     legacy_exchange(client, signer, pinned_ts, |version, session| {
         let id = next_id(client);
         let body = Client::build_request_body(id, tool, args_json);
-        let mut headers = vec![("MCP-Protocol-Version".to_owned(), version.to_owned())];
-        if let Some(session) = session {
-            headers.push(("Mcp-Session-Id".to_owned(), session.to_owned()));
-        }
+        let headers = session_headers(version, session);
         send_body(client, signer, pinned_ts, body, &headers)
     })
+}
+
+/// The lifecycle headers of a negotiated legacy session.
+fn session_headers(version: &str, session: Option<&str>) -> Vec<(String, String)> {
+    let mut headers = vec![("MCP-Protocol-Version".to_owned(), version.to_owned())];
+    if let Some(session) = session {
+        headers.push(("Mcp-Session-Id".to_owned(), session.to_owned()));
+    }
+    headers
 }
 
 /// Sends one legacy request and applies the two recovery rules of `C9`: a
@@ -371,13 +379,7 @@ fn handshake(
     )?;
     let negotiated = accept_initialize(&resp, id)?;
 
-    let mut headers = vec![(
-        "MCP-Protocol-Version".to_owned(),
-        negotiated.version.clone(),
-    )];
-    if let Some(session) = &negotiated.session {
-        headers.push(("Mcp-Session-Id".to_owned(), session.clone()));
-    }
+    let headers = session_headers(&negotiated.version, negotiated.session.as_deref());
     let resp = send_rpc(
         client,
         signer,
@@ -690,28 +692,36 @@ fn lock_modern(client: &Client) -> MutexGuard<'_, ModernState> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Maps a verified reply: a non-2xx JSON-RPC error object with a numeric code
+/// Maps a verified `tools/call` reply: a non-2xx JSON-RPC error object with a numeric code
 /// becomes [`ClientError::Rpc`] carrying that code ([`ClientError::reply_error`]
 /// reconstructs the typed [`ReplyError`] view), Jack's legacy string-code
 /// envelope the [`ClientError::Http`] fallback, and a 2xx `tools/call` result
 /// its structuredContent.
 fn map_tool_reply(resp: HttpResponse) -> Result<Value, ClientError> {
-    if !is_success(resp.status) {
-        if let Some(reply) = ReplyError::parse(resp.status, &resp.body) {
-            return Err(ClientError::Rpc(RpcError {
-                code: reply.code,
-                message: reply.message,
-                data: reply.data,
-            }));
-        }
-        let (code, message) = parse_error_body(&resp.body);
-        return Err(ClientError::Http(HttpError {
-            status: resp.status,
-            code,
-            message,
+    match map_reply_failure(&resp) {
+        Some(error) => Err(error),
+        None => crate::client::rpc::decode_tool_result(&resp.body),
+    }
+}
+
+/// The error of a verified non-2xx reply; `None` for a 2xx.
+fn map_reply_failure(resp: &HttpResponse) -> Option<ClientError> {
+    if is_success(resp.status) {
+        return None;
+    }
+    if let Some(reply) = ReplyError::parse(resp.status, &resp.body) {
+        return Some(ClientError::Rpc(RpcError {
+            code: reply.code,
+            message: reply.message,
+            data: reply.data,
         }));
     }
-    crate::client::rpc::decode_tool_result(&resp.body)
+    let (code, message) = parse_error_body(&resp.body);
+    Some(ClientError::Http(HttpError {
+        status: resp.status,
+        code,
+        message,
+    }))
 }
 
 /// The era detection of one verified response (`C9`), against the versions

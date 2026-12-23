@@ -1,9 +1,15 @@
 # Changelog
 
-This file records repository history. The dated `0.1.0` section below is the current version section; no release has been made, nothing is published, and entries here are not release authorization.
+This file records repository history. The dated `0.1.0` section below is the current version section; entries here are not release authorization, and the registries show what is published.
 
 ## 0.1.0 (2026-11-26)
 
+- Preparation for publication (2026-12-23):
+  - Rust: `Client::call` sends any MCP method in the configured era and returns the verified `result`.
+  - Rust: `HttpTransport::open_stream` reports why opening a stream failed, refuses a duplicate `Host` header, and reads an answer that is not a stream within the configured timeout instead of 5 seconds (`StreamBody::buffer_deadline`).
+  - READMEs rewritten for the Rust crate and the npm package; their examples are compiled files kept identical by a test (`rust/examples/`, now packaged, and `ts/test/readme/`). Go examples for client and server.
+  - Corrected statements on recovery commands, signed streams and Windows support.
+  - Replaced yanked crate versions in the lock files: `pin-project-lite` 0.2.19, `serde` 1.0.230, `sha2` 0.11.3.
 - **Management commands in all three SDKs** ([spec 07](spec/07-commands.md)): the same 20 commands behind one embeddable call (Go package `commands`, Rust feature `commands`, TypeScript `mcp-jack/commands`), with identical options, help, output, diagnostics, exit status and files. `jack` runs them through the Go package and adds `gateway`, `bridge` and `events receive`.
   - A host chooses the command groups it offers: `client` (a program that uses a key), `admin` (one that administers a server), `server` (one that runs a server). No choice means all, as in `jack`. Names and help of a choice are identical in the three SDKs.
   - New commands `whoami` and `key-rotate`. Help goes to stdout. The only option form is `--name value`.
@@ -112,17 +118,17 @@ This file records repository history. The dated `0.1.0` section below is the cur
 
 ### Known limitations
 
-- Recovery after an abnormal stop (kill, OOM, power loss) is a manual operator procedure: the Go CLI ships `nonce-inspect` and `nonce-reconcile-terminal`; Rust and TypeScript recovery is library-only. Until recovery completes, stores stay dirty/unknown and every entry point refuses to serve (fail closed).
+- Recovery after an abnormal stop (kill, OOM, power loss) is a manual operator procedure: all three SDKs ship the `nonce-inspect` and `nonce-reconcile-terminal` management commands (`jack` runs the Go ones), each for stores created by the same SDK. Until recovery completes, stores stay dirty/unknown and every entry point refuses to serve (fail closed).
 - One owner of the nonce/ring state per deployment; no cluster or HA mode.
-- Upstream SSE answers are unsupported; the gateway closes the stream and answers a signed 501.
+- The legacy gateway profile (the default) refuses upstream SSE answers with a signed 501; `modern` and `both` sign the stream when a modern request opted in.
 - Bounded MCP profile: legacy Streamable HTTP 2025-11-25 via stdio, one JSON-RPC object per POST, no sessions, no GET stream.
 - Signatures do not cover arbitrary headers and provide no confidentiality; TLS is the transport's job.
-- On Windows the CLI stores fail closed by design; the SDKs are tested on Windows and their durable stores run there without privacy checks.
+- On Windows the management commands run; the gateway, bridge and events receiver do not. The SDKs are tested on Windows and their durable stores run there without privacy checks.
 - Audit delivery is best effort.
 - Rust and TypeScript have property/mutation tests and a shared corpus but no coverage-guided fuzzing (Go has a bounded fuzz campaign).
-- All three SDKs ship the durable nonce store (file-backed stores on Linux, Windows and, via the portable profile, macOS and every other platform; explicit opt-in). The operator recovery CLI commands exist only in the Go `jack` CLI; Rust and TypeScript expose library recovery functions only.
-- A below-high-water or out-of-domain clock sample latches the durable stores unsafe; a forward jump alone does not, though a later sample below the raised high-water mark does. Recovery inspect/reconcile commands exist in the Go CLI; Rust and TypeScript recovery is library-only. See `docs/operations.md` and `docs/security-review-package.md`.
-- No human or third-party audit has been done; the only independent reviews are two source-only reviews by an AI reviewer (see `docs/independent-review.md`).
+- All three SDKs ship the durable nonce store (file-backed stores on Linux, Windows and, via the portable profile, macOS and every other platform; explicit opt-in). The operator recovery commands exist in all three SDKs.
+- A below-high-water or out-of-domain clock sample latches the durable stores unsafe; a forward jump alone does not, though a later sample below the raised high-water mark does. Recovery inspect/reconcile commands exist in all three SDKs. See `docs/operations.md` and `docs/security-review-package.md`.
+- No human or third-party audit has been done; the only other reviews are AI source reviews (see `docs/independent-review.md`).
 
 ## Development history
 

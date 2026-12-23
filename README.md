@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/PHPCraftdream/mcp-jack/actions/workflows/ci.yml/badge.svg)](https://github.com/PHPCraftdream/mcp-jack/actions/workflows/ci.yml)
 
-mcp-jack is feature-complete for v0.1.0, the current, still-unreleased line. Nothing is published: no Go module tag, no npm package, no crates.io crate, no git tag, no GitHub Release. The code has not been independently audited. This README describes the repository as it is.
+mcp-jack is feature-complete for v0.1.0, its first release line. The code has not been independently audited. This README describes the repository as it is.
 
 Toolchain floors: Go 1.25.0 (`go.mod`), Rust 1.88 (MSRV, `rust/Cargo.toml`), Node >= 20 (TypeScript; CI runs Node 20 and 22).
 
@@ -47,12 +47,12 @@ Operations such as restart or a configuration change need more than "whoever rea
 
 ## Installation
 
-Nothing below is published yet. The Rust and TypeScript package manifests are at `0.1.0`; no Go module tag has been created.
+The owner publishes releases by hand ([release settings](docs/release-settings.md)): the npm package `mcp-jack`, the crate `mcp-jack` and the Go module tag `v0.1.0`. Until a version shows up there, build from source.
 
-- **Go module** `github.com/PHPCraftdream/mcp-jack` — not in the Go module proxy. Released only by a `v0.1.0` git tag whose creation is a separate owner decision; `go install github.com/PHPCraftdream/mcp-jack/cmd/jack@v0.1.0` works only after that tag exists — until then build from source. Use it as a source/replace dependency or vendor the checkout.
-- **Rust crate** `mcp-jack` — manifest at `0.1.0`; the `publish = false` guard was removed on the owner's order. Not yet on crates.io; publication happens only via the owner-dispatched manual workflow.
-- **TypeScript package** `mcp-jack` — manifest at `0.1.0`; the `private: true` guard was removed on the owner's order. Not yet on npm; publication happens only via the owner-dispatched manual workflow.
-- **CLI** `jack` — not distributed. Build from source with `go build ./cmd/jack`.
+- **Go module** `github.com/PHPCraftdream/mcp-jack`: `go get github.com/PHPCraftdream/mcp-jack@v0.1.0`.
+- **Rust crate** `mcp-jack`: `cargo add mcp-jack@0.1` ([rust/README.md](rust/README.md)).
+- **TypeScript package** `mcp-jack`: `npm install mcp-jack@^0.1.0` ([ts/README.md](ts/README.md)).
+- **CLI** `jack`: no binaries are distributed. Use `go install github.com/PHPCraftdream/mcp-jack/cmd/jack@v0.1.0` or `go build ./cmd/jack`.
 
 ## Management commands
 
@@ -126,6 +126,33 @@ Gateway config (`/etc/jack/gateway.json`). `native_admin` lets an administrator 
 
 Exact schemas and all flags: [docs/design/cli.md](docs/design/cli.md). Operator guide, including recovery after an abnormal stop: [docs/operations.md](docs/operations.md).
 
+## Quickstart: SDK server
+
+`server.NewHandler` wraps an MCP HTTP handler: only signed requests from registered keys reach it, and every answer is signed.
+
+```go
+// public, private: the persisted response-signing key; clients pin public.
+state := server.NewMemoryState() // lost on restart, like the nonce store below
+invite, err := server.BootstrapAdmin(state, time.Now().Unix(), 900, server.NativeOptions{})
+// ... hand the invite to the first administrator; do not log it.
+verifier, err := server.NewVerifier(server.Config{
+    Aud:    "my-server",
+    State:  state,
+    Nonces: server.NewNonceStore(),
+    Native: server.NewNativeTools(server.NativeOptions{}),
+})
+// ...
+mcp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    caller, ok := server.IdentityFromContext(r.Context())
+    // ... authorize caller and answer the MCP request.
+})
+handler, err := server.NewHandler(server.HandlerConfig{Verifier: verifier, ServerKey: private}, mcp)
+// ...
+err = http.ListenAndServe("127.0.0.1:8080", handler)
+```
+
+The full program is `ExampleNewHandler` in package `server`.
+
 ## Quickstart: SDK client
 
 ```go
@@ -133,15 +160,19 @@ signer, err := userkey.GenerateClientKey()
 // ...
 c, err := client.NewClient(client.Config{
     BaseURL:   "http://127.0.0.1:8080/mcp",
-    Aud:       "jack-gateway",
+    Aud:       "my-server", // "jack-gateway" for the gateway example above
     Signer:    signer,
     ServerKey: serverPubKey, // serverPubKey is the independently pinned 32-byte server public key.
 })
 // ...
+// ctx is the caller's context. A new key is registered once with an invite code.
+_, err = c.Enroll(ctx, invite, "agent", signer)
+// ...
 var out struct{ OK bool `json:"ok"` }
-// ctx is the caller's context.
 err = c.CallTool(ctx, "ping", map[string]any{}, &out)
 ```
+
+The full program is `ExampleNewClient` in package `client`.
 
 Rust client: see [rust/README.md](rust/README.md). TypeScript client: see [ts/README.md](ts/README.md).
 
@@ -161,7 +192,7 @@ The server can rotate its response-signing key without re-pinning clients. One `
 | 6 | The gateway, bridge and events receiver do not run on Windows; the management commands do. The SDKs are tested on Windows and macOS in CI, and their durable nonce and rotation stores run on Linux (strict profile), on Windows (Windows profile) and on every other platform (portable profile), with no privacy checks outside Linux (the operator protects the store directory). |
 | 7 | Audit delivery is best effort. |
 | 8 | Rust and TypeScript are covered by deterministic property/mutation tests and a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign). |
-| 9 | The release has had no human or third-party audit. It has had an internal pre-review ([docs/security-review-package.md](docs/security-review-package.md)) and AI reviews and an AI security audit that read the source without running it ([docs/independent-review.md](docs/independent-review.md)). |
+| 9 | The release has had no human or third-party audit. It has had an internal pre-review ([docs/security-review-package.md](docs/security-review-package.md)) and six rounds of AI source review, the last three of them multi-reviewer audits, none of which built or ran the project ([docs/independent-review.md](docs/independent-review.md)). |
 | 10 | All three SDKs ship the durable nonce store (file-backed stores on Linux, Windows and, via the portable profile, macOS and every other platform; explicit opt-in; no privacy checks outside Linux). Operator recovery commands exist in all three SDKs; a store is readable only by the SDK that created it. |
 | 11 | A forward clock jump latches the durable stores unsafe for good and no command in any SDK clears the latch, and unauthenticated load is limited only by the gateway's global admission limits; see "Operational limits to plan for" in [docs/operations.md](docs/operations.md). |
 
@@ -175,10 +206,10 @@ See also [docs/operations.md](docs/operations.md) and [docs/threat-model.md](doc
 | [docs/compatibility.md](docs/compatibility.md) | supported MCP revisions, modern profile and interop evidence scope |
 | [docs/threat-model.md](docs/threat-model.md) | threat model |
 | [docs/security-review-package.md](docs/security-review-package.md) | internal pre-review findings, SDK divergences and questions for an external reviewer |
-| [docs/independent-review.md](docs/independent-review.md) | results of the AI reviews and the AI security audit: findings, coverage, dispositions |
+| [docs/independent-review.md](docs/independent-review.md) | results of the AI reviews and audits: findings, coverage, dispositions |
 | [docs/cross-language-conformance.md](docs/cross-language-conformance.md) | audit of what proves that Go, Rust and TypeScript behave identically: rules, shared vectors, interop coverage, gaps |
 | [SECURITY.md](SECURITY.md) | security policy |
-| [CHANGELOG.md](CHANGELOG.md) | repository history and unreleased changes |
+| [CHANGELOG.md](CHANGELOG.md) | repository history |
 | [docs/conformance-kit.md](docs/conformance-kit.md) | user guide for the public conformance kit (Go `conformance/` package, Rust `conformance` Cargo feature, TypeScript `mcp-jack/conformance` subpath): slot coverage, minimal per-language usage and report interpretation for third-party implementors of the SDK's extension slots |
 | [docs/versioning.md](docs/versioning.md) | versioning policy |
 | [spec/README.md](spec/README.md) | contract specification and fixtures |
@@ -194,7 +225,7 @@ The MCP 2026-07-28 modern profile adds validated metadata mirrors, optional sign
 
 ## Checks
 
-Standing CI lanes: go (ubuntu+windows), go race, Go CLI binary process qualification, Go CLI native Darwin process qualification, Go CLI portable artifact qualification, fixture freshness, rust (ubuntu+windows), rust 1.88 check, ts (ubuntu+windows at node 20/22), 3x3 interop matrix, 3x3 rotation interop matrix, 3x3 credential-transfer matrix, management-command identity tests (Linux and Windows) and cross test, official MCP SDK end-to-end job, consumer ts/rust/go, coverage (go/rust/ts), bounded Go fuzz campaign, licences, six vulnerability scans, and spec fixtures. These are configured checks, not claimed results.
+Standing CI lanes (`ci.yml`): go (ubuntu, windows, macos), go and Rust compile checks for FreeBSD and Go and Rust tests on FreeBSD, go race, Go CLI binary process qualification, Go CLI native Darwin process qualification, Go CLI portable artifact qualification, fixture freshness, layout lint, release tooling checks, rust (ubuntu, windows, macos), rust 1.88 check, ts (ubuntu, windows, macos at node 20/22), the 3x3 interop, rotation, modern-profile, webhook, stream, durable-nonce and credential-transfer matrices, stream harness self-test, management-command identity tests (Linux and Windows) and cross test, official MCP SDK end-to-end jobs (compat and modern), rmcp embedding (ubuntu, windows), consumer ts/rust/go and placeholder publish dry run. Separate workflows: coverage (go/rust/ts), bounded Go fuzz campaign, licences, spec fixtures, and 13 vulnerability scan jobs (govulncheck in three modes on the root module and on two nested Go modules, cargo-deny advisories on four Cargo graphs, npm audit on four npm graphs). These are configured checks, not claimed results.
 
 ## Licence
 
