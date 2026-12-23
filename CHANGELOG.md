@@ -1,8 +1,8 @@
 # Changelog
 
-This file records repository history. The dated `0.1.0` section below is the current version section; entries here are not release authorization, and the registries show what is published.
+This file records repository history. The `0.1.0` section below is the current version section; entries here are not release authorization, and the registries show what is published.
 
-## 0.1.0 (2026-11-26)
+## 0.1.0
 
 - Preparation for publication (2026-12-23):
   - Rust: `Client::call` sends any MCP method in the configured era and returns the verified `result`.
