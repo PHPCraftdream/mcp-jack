@@ -575,6 +575,18 @@
         "error": "encryption_bad_response"
       },
       {
+        "name": "raw-cr",
+        "seq": 0,
+        "wire": "wlLNgVVK6zANLLoj0cfYpQCerVVdJOeh",
+        "error": "encryption_bad_response"
+      },
+      {
+        "name": "invalid-utf8",
+        "seq": 0,
+        "wire": "m4-OE1NGpkqoAzryaYKUrH9k6A",
+        "error": "encryption_bad_response"
+      },
+      {
         "name": "empty-message",
         "seq": 0,
         "wire": "wDdutmJz4B-Uq06RtFgbMg",

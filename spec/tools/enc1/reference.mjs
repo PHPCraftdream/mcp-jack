@@ -1,5 +1,6 @@
 // Reference model of spec/candidate/session-encryption.md. Written from the
 // text, not from an SDK; every random value is an argument.
+import { isUtf8 } from "node:buffer";
 import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman } from "node:crypto";
 
 export const b64u = (bytes) => Buffer.from(bytes).toString("base64url");
@@ -153,7 +154,7 @@ export const sealFrame = (key, seq, data) => b64u(aeadSeal(key, ...frameParams(s
 export function openFrame(key, seq, wire) {
   const sealed = unb64u(wire);
   const data = b64u(sealed) === wire ? aeadOpen(key, ...frameParams(seq), sealed) : null;
-  // An empty message is not a legal message frame (05 section 2.9).
-  if (!data || data.length === 0) throw new Enc1Error("encryption_bad_response");
+  // Section 4.4: nothing that 05 sections 2.9 and 2.10 forbid in a data value.
+  if (!data || data.length === 0 || data.includes(0x0d) || !isUtf8(data)) throw new Enc1Error("encryption_bad_response");
   return data;
 }
