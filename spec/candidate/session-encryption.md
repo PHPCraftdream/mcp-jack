@@ -53,6 +53,7 @@ Result:
 - Both sides MUST reject an all-zero X25519 result. The server answers `400 key_rejected`.
 - The client MUST verify the response as in 01 section 5, with the pinned or rotation-known server key, before using any member of the result.
 - The call MUST be sent unencrypted; inside an envelope it is `403 operation_denied`.
+- The opening request carries no `Mcp-*` header other than those [04](../04-modern-profile.md) requires for this very call and, in the legacy era, `MCP-Protocol-Version`. In particular it never carries `Mcp-Session-Id` or anything of the request that caused it.
 
 ### 3.2 Key derivation
 
@@ -129,7 +130,7 @@ An envelope shorter than 52 bytes (request) or 36 bytes (response) is malformed.
 - `key = HKDF-Expand(K_s2c, "mcp-jack/enc1/response\n" || request-sig (64 raw bytes) || rid, 32)`; the nonce is 12 zero bytes.
 - The additional data is `mcp-jack/enc1/response`, the decimal status and `sid` (base64url), joined with LF.
 - The server signs the envelope as the response body (01 section 5).
-- A response with an empty body and an empty `H` is sent with an empty body.
+- A response with an empty body and an empty `H` is sent with an empty body. A `204`, `205` or `304` cannot carry an envelope: it is always sent with an empty body, and headers that would belong in `H` are dropped, never sent outside.
 
 ### 4.4 Streams
 
@@ -140,7 +141,7 @@ If the encrypted request opted in to `s1`, the stream keeps the format of 05, wi
 - the additional data is `mcp-jack/enc1/stream`, LF, the decimal `seq`;
 - the data value on the wire is `base64url(ciphertext || tag)`.
 
-The frame signature covers the encrypted value. The client verifies the frame first and decrypts second. `jack-end` keeps its empty data. The transport signal of 05 section 2.18 is encrypted as well and recognised after decryption. `frameMaxBytes` limits the decrypted value; the encoded limit follows from it.
+The frame signature covers the encrypted value. The client verifies the frame first and decrypts second. A decrypted value that is empty, is not UTF-8 or contains a raw CR ends the stream with `encryption_bad_response`: decryption must not let through what 05 section 2.10 forbids. `jack-end` keeps its empty data. The transport signal of 05 section 2.18 is encrypted as well and recognised after decryption. `frameMaxBytes` limits the decrypted value; the encoded limit follows from it.
 
 ## 5. Modes
 
@@ -202,9 +203,10 @@ Client, for the answer to an encrypted request: verify the signature, then decry
 
 | `code` | Meaning |
 |---|---|
-| `encryption_unavailable` | The mode is `required` and the server does not support `enc1`. |
+| `encryption_unavailable` | The server verifiably does not support `enc1`, and the client may not send in the clear. |
+| `encryption_required` | Refused locally, nothing was sent: the request may not go out in the clear and cannot be encrypted (another method than `POST`, or headers that `H` cannot carry). |
 | `encryption_plaintext_response` | A verified answer that had to be encrypted is not. |
-| `encryption_bad_response` | A response or frame does not decrypt or violates 4.1. |
+| `encryption_bad_response` | A response or frame does not decrypt or violates 4.1 or 4.4, or the verified answer to `jack.session.open` is not usable. |
 
 Errors and logs MUST NOT contain keys, plaintext or the shared secret.
 
