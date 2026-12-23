@@ -346,8 +346,17 @@ func TestNativeResponseParsingAndSnapshotParityAreAuthoritative(t *testing.T) {
 		}
 		authorization.Release()
 	}
+	// An encrypted answer is judged by the page inside, whatever the envelope weighs.
+	envelope := append([]byte("JKR1"), bytes.Repeat([]byte{7}, rotation.MaxResultBodyBytes)...)
+	authorization, err := provider.AuthorizeResponse(server.ResponseKeyRequest{Tool: server.ToolServerKey, Status: 200, Body: envelope, Plaintext: validBody})
+	if err != nil {
+		t.Fatalf("encrypted page: %v", err)
+	}
+	authorization.Release()
 	for name, input := range map[string]server.ResponseKeyRequest{
 		"oversized":        {Tool: server.ToolServerKey, Status: 200, Body: bytes.Repeat([]byte{' '}, rotation.MaxResultBodyBytes+1)},
+		"sealed-oversized": {Tool: server.ToolServerKey, Status: 200, Body: envelope, Plaintext: bytes.Repeat([]byte{' '}, rotation.MaxResultBodyBytes+1)},
+		"sealed-malformed": {Tool: server.ToolServerKey, Status: 200, Body: envelope, Plaintext: []byte("{")},
 		"malformed-json":   {Tool: server.ToolServerKey, Status: 200, Body: []byte("{")},
 		"invalid-envelope": {Tool: server.ToolServerKey, Status: 200, Body: []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)},
 	} {
@@ -702,6 +711,84 @@ func TestNativeRefreshActualHTTPDurableNonceAndClientRestart(t *testing.T) {
 	final, err := sender.Refresh(ctx)
 	if err != nil || final.Committed || final.Revision != 2 || final.Terminal != ack.Terminal || nativeCalls.Load() != 3 || appCalls.Load() != 1 || requests.Load() != 5 {
 		t.Fatal("explicit post-activation duplicate refresh changed ACK or retried", err)
+	}
+}
+
+// The server signs an envelope but has to check the page inside it.
+func TestEncryptedRefreshFromRotatingServer(t *testing.T) {
+	var active atomic.Value
+	var bodies [][]byte
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		bodies = append(bodies, body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		active.Load().(handlerSlot).handler.ServeHTTP(w, r)
+	}))
+	defer httpServer.Close()
+	endpoint := "http://" + httpServer.Listener.Addr().String() + "/mcp"
+	f := setupWithEndpoint(t, endpoint, nil)
+	provider, err := rotationserver.New(f.store, f.inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Announce("next", jack.KeyID(f.keys[1].PublicKey())); err != nil {
+		t.Fatal(err)
+	}
+	caller := requestSigner{makeSigner(88)}
+	state := server.NewMemoryState()
+	if err := state.Update(func(edit *server.StateEdit) error {
+		edit.PutKey(server.RegistryEntry{Kid: caller.KID(), PublicKey: jack.EncodeBase64URL(caller.PublicKey()), Name: "caller"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := server.NewVerifier(server.Config{Aud: "provider-test", State: state, Nonces: server.NewNonceStore(), Now: f.now.Load,
+		ServerKeys: provider, Native: server.NewNativeTools(server.NativeOptions{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := server.NewHandler(server.HandlerConfig{Verifier: verifier, ResponseKeys: provider, Encryption: server.EncryptionRequired},
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	active.Store(handlerSlot{handler: handler})
+	httpServer.Start()
+
+	checkpoint := rotation.Checkpoint{Hash: "-", KID: jack.KeyID(f.keys[0].PublicKey())}
+	copy(checkpoint.PublicKey[:], f.keys[0].PublicKey())
+	trustOptions := durable.TrustOptions{Binding: rotation.Binding{Endpoint: endpoint, Audience: "provider-test"}, Window: 30, Checkpoint: checkpoint, Now: f.now.Load}
+	trustPath := filepath.Join(integrationDirectory(t), "trust.db")
+	if err := durable.InitializeTrustUnused(trustPath, trustOptions); err != nil {
+		t.Fatal(err)
+	}
+	trust, err := durable.OpenTrust(trustPath, trustOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer trust.Close()
+	sender, err := rotationclient.NewHTTP(trust, caller, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.SetEncryption(jack.EncryptionRequired); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := sender.Refresh(context.Background())
+	if err != nil || !ack.Committed || ack.Terminal.Ordinal != 1 {
+		t.Fatalf("encrypted refresh: %+v %v", ack, err)
+	}
+	reply, err := sender.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":9,"method":"ping"}`))
+	if err != nil || reply.Status != 200 || string(reply.Body) != `{"ok":true}` {
+		t.Fatalf("encrypted call: %+v %v", reply, err)
+	}
+	httpServer.Close()
+	if len(bodies) != 3 || !bytes.Contains(bodies[0], []byte("jack.session.open")) || !bytes.HasPrefix(bodies[1], []byte("JKE1")) || !bytes.HasPrefix(bodies[2], []byte("JKE1")) {
+		t.Fatalf("%d requests, want one opening and two envelopes", len(bodies))
 	}
 }
 

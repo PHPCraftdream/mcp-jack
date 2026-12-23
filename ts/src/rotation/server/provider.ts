@@ -1,5 +1,4 @@
 import { validatePublicKey } from "../../core/ed25519.js";
-import { SIGNED_PLAINTEXT } from "../../enc1/hooks.js";
 import { encodeBase64URL, keyId } from "../../core/encoding.js";
 import { ROTATION_MAX_RETAINED_KEYS } from "../wire/chain.js";
 import type { RotationCheckpoint } from "../wire/chain.js";
@@ -47,8 +46,8 @@ export interface RotationResponseKeyRequest {
   readonly requestSignature: string;
   /** The bytes that are signed; an envelope when the request was encrypted. */
   readonly body: Uint8Array;
-  /** @internal enc1: the plaintext of `body`. */
-  readonly [SIGNED_PLAINTEXT]?: Uint8Array;
+  /** The body before encryption when `body` is an enc1 envelope, else absent. */
+  readonly plaintext?: Uint8Array;
 }
 
 /** identity/time/lease are pinned before building the response; final is single-shot (Go server.ResponseKeyAuthorization). */
@@ -219,7 +218,7 @@ export class RotationServerProvider {
   private decodeNativeResponse(input: RotationResponseKeyRequest): DecodedRotationResult | undefined {
     if (input.tool !== TOOL_SERVER_KEY || input.status !== 200) return undefined;
     // An encrypted answer is signed as an envelope; the page check reads what was sealed into it.
-    const body = input[SIGNED_PLAINTEXT] ?? input.body;
+    const body = input.plaintext ?? input.body;
     if (!(body instanceof Uint8Array) || body.length > ROTATION_MAX_BODY_BYTES) return unavailable();
     try {
       const root = parseCandidateJsonRaw(utf8.decode(body));

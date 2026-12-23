@@ -30,7 +30,11 @@ type ResponseKeyRequest struct {
 	Status           int
 	Tool             string
 	RequestSignature string
-	Body             []byte
+	// Body holds the exact bytes that are signed.
+	Body []byte
+	// Plaintext is the body before encryption when Body is an enc1 envelope,
+	// else nil.
+	Plaintext []byte
 }
 
 // ResponseKeyAuthorization pins identity/time and the lease until the write completes.
@@ -148,9 +152,9 @@ func releaseResponseAuthorization(release func()) {
 	release()
 }
 
-func (h *handler) writeAuthorized(w http.ResponseWriter, status int, header http.Header, body []byte, requestSignature, tool string) {
+func (h *handler) writeAuthorized(w http.ResponseWriter, status int, header http.Header, body, plain []byte, requestSignature, tool string) {
 	payload := append([]byte(nil), body...)
-	input := ResponseKeyRequest{Status: status, Tool: tool, RequestSignature: requestSignature, Body: append([]byte(nil), payload...)}
+	input := ResponseKeyRequest{Status: status, Tool: tool, RequestSignature: requestSignature, Body: append([]byte(nil), payload...), Plaintext: append([]byte(nil), plain...)}
 	authorization, err := authorizeResponse(h.keys, input)
 	defer releaseResponseAuthorization(authorization.Release)
 	refuse := func() {

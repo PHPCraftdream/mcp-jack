@@ -4,8 +4,6 @@
 export const FRAME_OPENER = Symbol("mcp-jack.enc1.frame-opener");
 /** StreamSignerOptions: encrypts `message` values before they are signed. */
 export const FRAME_SEALER = Symbol("mcp-jack.enc1.frame-sealer");
-/** RotationResponseKeyRequest: the plaintext of a signed envelope, for the server-key page check. */
-export const SIGNED_PLAINTEXT = Symbol("mcp-jack.enc1.signed-plaintext");
 /** RotationResponse: decrypts the body once its signature has been verified. */
 export const OPEN_VERIFIED_BODY = Symbol("mcp-jack.enc1.open-verified-body");
 /** VerifyRequest: the server's handling of one request between authentication and dispatch. */

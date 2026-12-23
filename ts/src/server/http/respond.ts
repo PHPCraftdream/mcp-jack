@@ -5,7 +5,6 @@ import { formatResponseAuth } from "../../core/auth-header.js";
 import { encodeBase64URL, keyId } from "../../core/encoding.js";
 import { validatePublicKey, verify as verifyEd25519 } from "../../core/ed25519.js";
 import { responseSigningString } from "../../core/signing.js";
-import { SIGNED_PLAINTEXT } from "../../enc1/hooks.js";
 import { envelopeBodyText } from "../../modern/server.js";
 import { ROTATION_MAX_TIMESTAMP } from "../../rotation/wire/record.js";
 import type { RotationResponseAuthorization, RotationResponseKeyRequest } from "../../rotation/server/provider.js";
@@ -111,7 +110,7 @@ function authorized(provider: ResponseKeyProvider, status: number, headers: Head
   let authorization: RotationResponseAuthorization;
   try {
     const request: RotationResponseKeyRequest = { status, tool, requestSignature: requestSig, body,
-      ...(plaintext === undefined ? {} : { [SIGNED_PLAINTEXT]: plaintext }) };
+      ...(plaintext === undefined ? {} : { plaintext }) };
     authorization = provider.authorizeResponse(request);
   } catch {
     return refuse();

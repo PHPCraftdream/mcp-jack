@@ -37,7 +37,7 @@ The zero value is off, and an unknown mode is a construction error. Session limi
 1. The envelope is authenticated once. The decrypted body continues with the same authenticated result: no second nonce, no second signature check, one audit event per native call as before.
 2. In mode `off`, behaviour is byte-identical to a server without this feature, including the answer to `jack.session.open` and to a body starting with `JKE1`.
 3. A response is encrypted after its final status and body are known and immediately before it is signed. No path answers an opened envelope in the clear: `reject`, native results, era refusals, `501`, `502`, `429` and internal errors included.
-4. With the durable nonce profile and with key rotation the signing gates see the encrypted body, that is, the bytes that are signed.
+4. With the durable nonce profile and with key rotation the signing gates see the encrypted body, that is, the bytes that are signed. The request to a rotating key provider also carries the plaintext, because the provider checks the `jack.server.key` page.
 5. The session table is checked against the server's monotone effective time, so a clock step back does not revive a session.
 6. Removing or rotating a user key makes its sessions unusable at once, because the request no longer authenticates. Its table entries may wait for expiry.
 

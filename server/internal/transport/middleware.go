@@ -728,16 +728,17 @@ func (h *handler) writeSignedMethod(w http.ResponseWriter, m string, status int,
 // writeSigned signs the response over its status, the request signature and
 // the exact body bytes (spec 01 section 5) and writes it.
 func (h *handler) writeSigned(w http.ResponseWriter, status int, header http.Header, body []byte, requestSig, tool string) {
+	var plain []byte
 	if sealed, ok := w.(*session.Writer); ok {
 		// Encrypt what is final, immediately before signing it.
-		status, header, body, ok = sealed.Seal(status, header, body)
+		status, header, body, plain, ok = sealed.Seal(status, header, body)
 		if !ok {
 			writeError(sealed.ResponseWriter, http.StatusInternalServerError, "internal_error", "internal error")
 			return
 		}
 	}
 	if h.keys != nil {
-		h.writeAuthorized(w, status, header, body, requestSig, tool)
+		h.writeAuthorized(w, status, header, body, plain, requestSig, tool)
 		return
 	}
 	now := verify.RawNow(h.v)
