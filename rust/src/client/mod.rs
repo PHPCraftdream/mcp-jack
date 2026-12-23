@@ -4,6 +4,7 @@
 //! sections 4 and 5). It speaks the protocol-native jack.* tools (spec 03
 //! sections 3.1-3.3).
 
+mod encryption;
 pub mod error;
 pub mod modern;
 mod network;
@@ -15,6 +16,10 @@ pub mod stream;
 pub mod tools;
 pub mod transport;
 
+#[cfg(feature = "commands")]
+pub(crate) use encryption::one_shot;
+pub(crate) use encryption::ClientEncryption;
+pub use encryption::EncryptingTransport;
 #[cfg(feature = "client-http")]
 pub use network::http_transport;
 pub use network::url;

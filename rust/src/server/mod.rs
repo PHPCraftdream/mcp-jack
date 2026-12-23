@@ -10,6 +10,8 @@ pub mod native;
 mod registry;
 pub mod response_keys;
 pub mod server_key;
+#[cfg(feature = "http")]
+mod sessions;
 pub mod stream;
 pub mod verify;
 pub mod webhook_key;

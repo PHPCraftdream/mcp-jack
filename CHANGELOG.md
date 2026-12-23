@@ -4,6 +4,7 @@ This file records repository history. The `0.1.0` section below is the current v
 
 ## 0.1.0
 
+- Rust: encrypted sessions (`enc1`, [candidate profile](spec/candidate/session-encryption.md)), off by default: client, server, signed streams and the management commands. New dependency `chacha20poly1305`.
 - Preparation for publication (2026-12-23):
   - Rust: `Client::call` sends any MCP method in the configured era and returns the verified `result`.
   - Rust: `HttpTransport::open_stream` reports why opening a stream failed, refuses a duplicate `Host` header, and reads an answer that is not a stream within the configured timeout instead of 5 seconds (`StreamBody::buffer_deadline`).

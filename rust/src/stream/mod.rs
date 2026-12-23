@@ -72,10 +72,13 @@ pub enum StreamCode {
     Idle,
     FrameTooLarge,
     AfterCutoff,
+    /// A frame of an encrypted stream does not decrypt (`enc1` section 6). Not
+    /// one of the 4.6 codes, so it is not in [`StreamCode::ALL`].
+    EncryptionBadResponse,
 }
 
 impl StreamCode {
-    /// Every code, in the order of spec 05 section 4.6.
+    /// Every code of spec 05 section 4.6, in its order.
     pub const ALL: [StreamCode; 13] = [
         StreamCode::MissingAuth,
         StreamCode::MalformedAuth,
@@ -108,6 +111,7 @@ impl StreamCode {
             StreamCode::Idle => "stream_idle",
             StreamCode::FrameTooLarge => "stream_frame_too_large",
             StreamCode::AfterCutoff => "stream_after_cutoff",
+            StreamCode::EncryptionBadResponse => "encryption_bad_response",
         }
     }
 

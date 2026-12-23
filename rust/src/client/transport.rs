@@ -13,6 +13,7 @@ use crate::client::error::{ClientError, UnauthenticatedResponseError};
 use crate::client::signer::Signer;
 use crate::client::stream::VerifiedStream;
 use crate::client::url::request_target;
+use crate::encryption::keys::SessionKeys;
 use crate::error::JackError;
 
 /// The exact redirect statuses `SigningTransport` refuses. 300 (Multiple
@@ -318,6 +319,19 @@ impl<T: Transport> SigningTransport<T> {
         pinned_ts: Option<i64>,
         req: HttpRequest,
     ) -> Result<HttpResponse, TransportError> {
+        self.signed_round_trip(signer, pinned_ts, req, true)
+            .map(|(resp, _)| resp)
+    }
+
+    /// The verified response together with the `sig` it is bound to. Without
+    /// the guard the content type is left to the caller.
+    pub(crate) fn signed_round_trip(
+        &self,
+        signer: &dyn Signer,
+        pinned_ts: Option<i64>,
+        req: HttpRequest,
+        refuse_stream: bool,
+    ) -> Result<(HttpResponse, String), TransportError> {
         let (wire_req, signed) = self.sign_wire_request(signer, pinned_ts, req)?;
         // The inner transport already returns TransportError and its value may
         // itself be Streaming/Protocol/etc: pass it through unchanged.
@@ -333,27 +347,12 @@ impl<T: Transport> SigningTransport<T> {
 
         // Streaming guard BEFORE verification: a stream cannot be verified
         // (spec 01 section 5, open question Q1).
-        if is_event_stream(resp.header_values("Content-Type")) {
+        if refuse_stream && is_event_stream(resp.header_values("Content-Type")) {
             return Err(TransportError::Streaming);
         }
 
-        self.verify_v1_response(resp, &signed.auth.sig)
-    }
-    /// `round_trip_as` without the stream guard: the management commands verify
-    /// first and judge the content type afterwards (spec 07 section 6).
-    #[cfg(feature = "commands")]
-    pub(crate) fn round_trip_buffered(
-        &self,
-        signer: &dyn Signer,
-        pinned_ts: Option<i64>,
-        req: HttpRequest,
-    ) -> Result<HttpResponse, TransportError> {
-        let (wire_req, signed) = self.sign_wire_request(signer, pinned_ts, req)?;
-        let resp = self.transport.round_trip(wire_req)?;
-        if is_redirect_status(resp.status) {
-            return Err(redirect_refusal(resp.status));
-        }
-        self.verify_v1_response(resp, &signed.auth.sig)
+        let resp = self.verify_v1_response(resp, &signed.auth.sig)?;
+        Ok((resp, signed.auth.sig))
     }
     fn verify_v1_response(
         &self,
@@ -403,6 +402,18 @@ impl<T: Transport + crate::client::stream::StreamSource> SigningTransport<T> {
         signer: &dyn Signer,
         req: HttpRequest,
     ) -> Result<OpenStreamResult, TransportError> {
+        self.signed_open_stream(signer, req, None)
+            .map(|(result, _)| result)
+    }
+
+    /// `open_stream_as`, returning the request `sig`; `keys` are those of an
+    /// encrypted request.
+    pub(crate) fn signed_open_stream(
+        &self,
+        signer: &dyn Signer,
+        req: HttpRequest,
+        keys: Option<Arc<SessionKeys>>,
+    ) -> Result<(OpenStreamResult, String), TransportError> {
         let (mut wire_req, signed) = self.sign_wire_request(signer, None, req)?;
         // 1.1: the SDK owns the opt-in header on this call; every caller value is replaced.
         set_header(&mut wire_req.headers, "Jack-Accept", "s1");
@@ -459,19 +470,22 @@ impl<T: Transport + crate::client::stream::StreamSource> SigningTransport<T> {
                 body,
             };
             let verified = self.verify_v1_response(response, &signed.auth.sig)?;
-            return Ok(OpenStreamResult::Response(verified));
+            return Ok((OpenStreamResult::Response(verified), signed.auth.sig));
         }
 
         // The pinned server key is the only trusted stream key; the transport clock is reused.
-        let config = crate::stream::StreamVerifierBuilder::pinned(
+        let mut config = crate::stream::StreamVerifierBuilder::pinned(
             crate::encoding::key_id(&self.server_key),
             self.server_key,
-            signed.auth.sig,
+            signed.auth.sig.clone(),
         )
         .window_seconds(self.window_seconds)
         .clock(self.now.clone());
-        VerifiedStream::from_response(response, config)
-            .map(|stream| OpenStreamResult::Stream(Box::new(stream)))
+        if let Some(keys) = keys {
+            config = config.encrypted(keys, raw_signature(&signed.auth.sig)?);
+        }
+        let stream = VerifiedStream::from_response(response, config)?;
+        Ok((OpenStreamResult::Stream(Box::new(stream)), signed.auth.sig))
     }
 }
 
@@ -479,6 +493,14 @@ impl<T: Transport> Transport for SigningTransport<T> {
     fn round_trip(&self, req: HttpRequest) -> Result<HttpResponse, TransportError> {
         self.round_trip_as(self.signer.as_ref(), None, req)
     }
+}
+
+/// The 64 bytes of a request `sig` this side produced.
+pub(crate) fn raw_signature(sig: &str) -> Result<[u8; 64], TransportError> {
+    crate::encoding::decode_b64url_fixed(sig, 64)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| TransportError::Client("jack client: malformed request signature".into()))
 }
 
 /// Reports whether the Content-Type field lines declare a stream. The lines

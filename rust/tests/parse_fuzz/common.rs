@@ -1,6 +1,6 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-pub const SEEDS: [u64; 6] = [0x51a1, 0xa017, 0xacce, 0xead3, 0x51a6, 0xec31];
+pub const SEEDS: [u64; 7] = [0x51a1, 0xa017, 0xacce, 0xead3, 0x51a6, 0xec31, 0xe2c1];
 
 pub fn iterations() -> usize {
     std::env::var("MCP_JACK_FUZZ_ITERATIONS")

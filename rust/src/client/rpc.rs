@@ -10,6 +10,8 @@ use crate::client::modern::flow::FlowState;
 use crate::client::modern::{ClientEra, EventCatalog, PrivateResultCache, ToolCatalog};
 use crate::client::signer::Signer;
 use crate::client::transport::{Clock, NonceSource, SigningTransport, Transport};
+use crate::client::ClientEncryption;
+use crate::encryption::Encryption;
 
 /// Builder for a client with one pinned server identity.
 pub struct RpcClientBuilder {
@@ -21,6 +23,7 @@ pub struct RpcClientBuilder {
     now: Option<Clock>,
     nonce: Option<NonceSource>,
     window_seconds: i64,
+    encryption: Encryption,
 }
 
 impl RpcClientBuilder {
@@ -41,7 +44,14 @@ impl RpcClientBuilder {
             now: None,
             nonce: None,
             window_seconds: 0,
+            encryption: Encryption::Off,
         }
+    }
+
+    /// The `enc1` setting; [`Encryption::Off`] by default.
+    pub fn encryption(mut self, mode: Encryption) -> Self {
+        self.encryption = mode;
+        self
     }
 
     /// Sets the signing and response-verification clock.
@@ -104,6 +114,7 @@ impl RpcClientBuilder {
             flow: Mutex::new(FlowState::default()),
             era_lock: Mutex::new(()),
             modern: Mutex::new(ModernState::default()),
+            encryption: ClientEncryption::new(self.encryption),
         })
     }
 }
@@ -156,6 +167,8 @@ pub struct Client {
     /// `C5`, `C8`, `C11`), default empty. One lock covers both, because
     /// replacing a catalog invalidates what it projected.
     pub(crate) modern: Mutex<ModernState>,
+    /// The mode and the sessions of this client.
+    pub(crate) encryption: ClientEncryption,
 }
 
 // Manual impl: Debug must never expose signer or key material (spec 01
@@ -275,6 +288,12 @@ impl Client {
     /// and follows the verified verdict (`C9`).
     pub fn with_era(mut self, era: ClientEra) -> Self {
         self.era = era;
+        self
+    }
+
+    /// Replaces the `enc1` setting and forgets every session.
+    pub fn with_encryption(mut self, mode: Encryption) -> Self {
+        self.encryption = ClientEncryption::new(mode);
         self
     }
 

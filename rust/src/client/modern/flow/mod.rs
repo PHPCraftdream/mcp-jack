@@ -520,9 +520,12 @@ fn send_body(
         headers,
         body: body.into_bytes(),
     };
-    Ok(client
-        .transport
-        .round_trip_as(signer.unwrap_or(client.signer.as_ref()), pinned_ts, req)?)
+    Ok(client.encryption.round_trip_as(
+        &client.transport,
+        signer.unwrap_or(client.signer.as_ref()),
+        pinned_ts,
+        req,
+    )?)
 }
 
 /// Sends one modern request for any method: `_meta` plus the mirror headers

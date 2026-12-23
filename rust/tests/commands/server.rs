@@ -12,6 +12,7 @@ use tower::{Layer, ServiceExt};
 
 use mcp_jack::auth_header::{format_response_auth, parse_request_auth, ResponseAuth};
 use mcp_jack::encoding::encode_b64url;
+use mcp_jack::encryption::Encryption;
 use mcp_jack::server::http::HandlerBuilder;
 use mcp_jack::server::modern::Profile;
 use mcp_jack::server::native::{Native, NativeOptions};
@@ -76,6 +77,8 @@ struct Shared {
 pub struct Server {
     address: SocketAddr,
     shared: Arc<Shared>,
+    service: Arc<Mutex<Served>>,
+    state_path: String,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -115,7 +118,37 @@ fn signed(reply: &Reply, request_sig: &str) -> http::Response<Full<Bytes>> {
         .expect("response")
 }
 
+/// The SDK server over the state file.
+fn service(state: &str, encryption: Encryption) -> Served {
+    let state = Arc::new(FileState::open(state).expect("state file"));
+    let verifier = Arc::new(
+        VerifierBuilder::new(AUD.to_owned(), state)
+            .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
+            .try_build()
+            .expect("verifier"),
+    );
+    let inner = tower::service_fn(
+        (|_| std::future::ready(Ok(http::Response::new(Full::new(Bytes::new())))))
+            as fn(http::Request<Full<Bytes>>) -> Inner,
+    );
+    HandlerBuilder::new(verifier, server_key())
+        .with_profile(Profile::Both)
+        .encryption(encryption)
+        .build()
+        .layer(inner)
+}
+
+type Inner = std::future::Ready<Result<http::Response<Full<Bytes>>, Infallible>>;
+type Served = mcp_jack::server::http::JackService<
+    tower::util::ServiceFn<fn(http::Request<Full<Bytes>>) -> Inner>,
+>;
+
 impl Server {
+    /// A new server over the same state with another setting.
+    pub fn restart_encrypted(&mut self, encryption: Encryption) {
+        *self.service.lock().unwrap() = service(&self.state_path, encryption);
+    }
+
     /// Serves the state file at `state` on a loopback port.
     pub fn start(state: &str) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -123,20 +156,9 @@ impl Server {
             .enable_all()
             .build()
             .expect("runtime");
-        let state = Arc::new(FileState::open(state).expect("state file"));
-        let verifier = Arc::new(
-            VerifierBuilder::new(AUD.to_owned(), state)
-                .native_tools(Some(Arc::new(Native::new(NativeOptions::default()))))
-                .try_build()
-                .expect("verifier"),
-        );
-        let inner = tower::service_fn(|_: http::Request<Full<Bytes>>| async {
-            Ok::<_, Infallible>(http::Response::new(Full::new(Bytes::new())))
-        });
-        let service = HandlerBuilder::new(verifier, server_key())
-            .with_profile(Profile::Both)
-            .build()
-            .layer(inner);
+        let state_path = state.to_owned();
+        let service = Arc::new(Mutex::new(service(&state_path, Encryption::Off)));
+        let restarted = Arc::clone(&service);
         let shared = Arc::new(Shared {
             seen: Mutex::new(Vec::new()),
             behaviour: Mutex::new(Behaviour::Serve),
@@ -148,11 +170,12 @@ impl Server {
         let accept = Arc::clone(&shared);
         runtime.spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (shared, service) = (Arc::clone(&accept), service.clone());
+                let (shared, service) = (Arc::clone(&accept), Arc::clone(&restarted));
                 tokio::spawn(async move {
                     let handle = hyper::service::service_fn(
                         move |request: http::Request<hyper::body::Incoming>| {
-                            let (shared, service) = (Arc::clone(&shared), service.clone());
+                            let shared = Arc::clone(&shared);
+                            let service = service.lock().unwrap().clone();
                             async move {
                                 let (parts, body) = request.into_parts();
                                 let body = body.collect().await.expect("body").to_bytes();
@@ -196,6 +219,8 @@ impl Server {
         Self {
             address,
             shared,
+            service,
+            state_path,
             _runtime: runtime,
         }
     }

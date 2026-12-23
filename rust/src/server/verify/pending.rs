@@ -48,27 +48,27 @@ pub struct PendingRequest {
 
 /// The verified state of one [`PendingRequest`].
 #[derive(Debug)]
-pub(super) struct PendingState {
+pub(crate) struct PendingState {
     /// Authenticated result: kid, nonce_recorded, request sig, rpc id, tool
     /// name and, on Linux, the committed durable admission lease.
-    pub(super) res: VerifyResult,
+    pub(crate) res: VerifyResult,
     /// Authenticated key id (the Jack-Auth kid).
-    pub(super) kid: String,
+    pub(crate) kid: String,
     /// ts parameter of the Jack-Auth header (rotate proofs bind it).
-    pub(super) ts: i64,
+    pub(crate) ts: i64,
     /// Authorization time of the native tool and its audit event.
-    pub(super) now: i64,
+    pub(crate) now: i64,
     /// Server audience the request was verified against.
-    pub(super) aud: String,
+    pub(crate) aud: String,
     /// Registry entry of the authenticated key; None for the enrollment
     /// exception, which is always a native call.
-    pub(super) caller: Option<RegistryEntry>,
+    pub(crate) caller: Option<RegistryEntry>,
     /// What dispatch must do with the request.
-    pub(super) action: PendingAction,
+    pub(crate) action: PendingAction,
 }
 
 /// The one dispatch operation a [`PendingRequest`] may need.
-pub(super) enum PendingAction {
+pub(crate) enum PendingAction {
     /// Ordinary MCP traffic, a client answer, or a non-`POST` request: accept
     /// and forward with the verified identity.
     Forward,
@@ -80,6 +80,25 @@ pub(super) enum PendingAction {
 }
 
 impl PendingRequest {
+    /// The parts of a pending call to `tool`, consuming it; any other pending
+    /// request is handed back.
+    #[cfg(feature = "http")]
+    // allow(result_large_err): the Err arm is the ordinary request.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn into_call(mut self, tool: &str) -> Result<PendingState, Self> {
+        let matches = matches!(
+            self.state.as_ref().map(|s| &s.action),
+            Some(PendingAction::Native { tool: name, .. }) if name == tool
+        );
+        match self.state.take() {
+            Some(state) if matches => Ok(state),
+            state => {
+                self.state = state;
+                Err(self)
+            }
+        }
+    }
+
     /// The authenticated result of a pending request that is answered WITHOUT
     /// dispatching (e.g. a modern-profile refusal of spec 04 `S1`-`S12`): it
     /// carries the kid, request signature, nonce flag and rpc id that a signed

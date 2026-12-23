@@ -24,6 +24,7 @@ use super::wire::stream_limit_body;
 use super::{BoxError, JackService, SigningProfile, CONTENT_TYPE};
 use crate::client::transport::Clock;
 use crate::encoding::{encode_b64url, key_id};
+use crate::encryption::keys::Secret;
 use crate::server::response_keys::{
     ReleaseGuard, ResponseKeyAuthorization, ResponseKeyRequest, ResponseSigner,
 };
@@ -182,6 +183,8 @@ pub(crate) struct StreamWork {
     /// The 3.3 slot, released when the work is dropped on every path.
     slot: StreamSlot,
     cancellation: Arc<AtomicBool>,
+    /// Encrypts the frame values of an encrypted request.
+    frame_key: Option<Secret>,
 }
 
 /// A handler body polled from the pump thread.
@@ -505,6 +508,7 @@ where
             release,
             slot,
             cancellation: seam.cancellation(),
+            frame_key: res.seal.as_ref().map(|c| c.stream_key(&sid_bytes)),
         });
 
         // 2.1: exactly the success shape; the transport replaces the empty placeholder body.
@@ -573,6 +577,7 @@ fn pump(work: StreamWork, mut tx: Sender<Bytes, std::convert::Infallible>) {
         release: _release,
         slot: _slot,
         cancellation,
+        frame_key,
     } = work;
     let pump_started = Instant::now();
     let duration_deadline =
@@ -593,6 +598,7 @@ fn pump(work: StreamWork, mut tx: Sender<Bytes, std::convert::Infallible>) {
         cutoff: cutoff_value,
         started_ms: epoch_ms,
         signer,
+        frame_key,
     });
     // 3.4: the wake window is bounded by the 3.5 grant, so a heartbeat comment cannot outrun the
     // client's idle budget.
