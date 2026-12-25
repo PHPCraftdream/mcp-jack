@@ -7,7 +7,7 @@ export * from "./transport/transport.js";
 export * from "./rpc.js";
 export * from "./tools.js";
 export * from "./profile.js";
-export * from "./transport/url-policy.js";
+export { checkDestination } from "./transport/url-policy.js";
 export * from "./modern.js";
 export * from "./stream/session.js";
 export * from "./stream/pump.js";

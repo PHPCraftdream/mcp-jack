@@ -8,9 +8,10 @@
 //! is a pure function of the raw URL string: it only accepts or refuses.
 
 use crate::client::error::ClientError;
+use crate::encryption::Encryption;
 
 const BAD_URL: &str = "jack client: base url must be an absolute http/https URL with a host";
-const HTTPS_REQUIRED: &str = "jack client: https required for non-loopback host (plain http is allowed only for 127.x.y.z or [::1])";
+const HTTPS_REQUIRED: &str = "jack client: https required for non-loopback host (plain http is allowed only for 127.x.y.z or [::1], or with encryption required)";
 
 /// Why the client URL policy refused a URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,16 +46,34 @@ impl From<UrlRefusal> for ClientError {
 /// accepted untouched),
 /// backslashes, bytes outside 0x21..=0x7e, and every non-canonical loopback
 /// spelling (`localhost`, `127.1`, `0x7f.0.0.1`, `[::ffff:127.0.0.1]`, ...).
+///
+/// This is the policy of a client that does not require encryption. One that
+/// does accepts `http` for any host (spec `candidate/session-encryption.md`
+/// section 5.5).
 pub fn validate_base_url(url: &str) -> Result<(), ClientError> {
     check(url).map(|_| ()).map_err(ClientError::from)
 }
 
+/// The policy of a client in the given mode.
+pub(crate) fn check_mode(url: &str, mode: Encryption) -> Result<(), UrlRefusal> {
+    match check(url) {
+        Err(UrlRefusal::HttpsRequired) if mode == Encryption::Required => Ok(()),
+        outcome => outcome.map(|_| ()),
+    }
+}
+
+/// The rules that do not depend on the mode, for a document that names a URL
+/// but not the mode.
+pub(crate) fn check_syntax(url: &str) -> Result<(), UrlRefusal> {
+    check_mode(url, Encryption::Required)
+}
+
 /// Extracts the origin-form request target (path plus ?query, no fragment)
-/// from a URL accepted by the policy, byte-for-byte as configured (spec 01
-/// section 3.1). An empty path becomes "/". The policy is applied first, so a
-/// refused URL never yields a target.
+/// from a URL, byte-for-byte as configured (spec 01 section 3.1). An empty path
+/// becomes "/". A URL that no encryption mode accepts yields no target; whether
+/// this client may use the URL is a separate check.
 pub fn request_target(url: &str) -> Result<String, ClientError> {
-    let remainder = check(url)?;
+    let (remainder, _) = split(url)?;
     // The request target is path?query with the fragment cut. An empty path
     // becomes "/"; a query-only URL becomes "/?query".
     let path_and_query = match remainder.find('#') {
@@ -68,10 +87,19 @@ pub fn request_target(url: &str) -> Result<String, ClientError> {
     })
 }
 
-/// Runs the policy; returns the text after the authority (path, query and
-/// fragment, untouched) on success.
+/// Runs the policy without encryption; returns the text after the authority
+/// (path, query and fragment, untouched) on success.
 pub(crate) fn check(url: &str) -> Result<&str, UrlRefusal> {
-    use UrlRefusal::{HttpsRequired, Malformed};
+    match split(url)? {
+        (_, true) => Err(UrlRefusal::HttpsRequired),
+        (remainder, false) => Ok(remainder),
+    }
+}
+
+/// Runs the syntax rules; returns the text after the authority and whether the
+/// connection is `http` to a host that is not a loopback literal.
+fn split(url: &str) -> Result<(&str, bool), UrlRefusal> {
+    use UrlRefusal::Malformed;
 
     // Rule 1: empty, space/controls/DEL, non-ASCII bytes, backslash anywhere.
     if url.is_empty()
@@ -154,17 +182,12 @@ pub(crate) fn check(url: &str) -> Result<&str, UrlRefusal> {
         }
     }
     // Rules 5-6: https for any host; http only for a literal loopback host.
-    if !is_https {
-        let loopback = if bracketed {
-            host.eq_ignore_ascii_case("::1")
-        } else {
-            is_canonical_loopback_ipv4(host)
-        };
-        if !loopback {
-            return Err(HttpsRequired);
-        }
-    }
-    Ok(&rest[auth_end..])
+    let loopback = if bracketed {
+        host.eq_ignore_ascii_case("::1")
+    } else {
+        is_canonical_loopback_ipv4(host)
+    };
+    Ok((&rest[auth_end..], !is_https && !loopback))
 }
 
 /// Canonical dotted-decimal IPv4 with first octet exactly 127: four decimal
@@ -208,11 +231,9 @@ mod tests {
     fn expect_https_required(url: &str) {
         let err = validate_base_url(url).expect_err("must be rejected");
         assert_eq!(err.to_string(), HTTPS_REQUIRED, "{url:?}");
-        assert_eq!(
-            request_target(url),
-            Err(ClientError::Client(HTTPS_REQUIRED.to_string())),
-            "request_target must fail too: {url:?}"
-        );
+        assert!(check_mode(url, Encryption::Optional).is_err(), "{url:?}");
+        assert_eq!(check_mode(url, Encryption::Required), Ok(()), "{url:?}");
+        assert!(request_target(url).is_ok(), "{url:?}");
     }
 
     #[test]

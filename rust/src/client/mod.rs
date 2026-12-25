@@ -18,10 +18,10 @@ pub mod transport;
 
 #[cfg(feature = "commands")]
 pub(crate) use encryption::one_shot;
-pub(crate) use encryption::ClientEncryption;
 pub use encryption::EncryptingTransport;
 #[cfg(feature = "client-http")]
 pub(crate) use encryption::Wire;
+pub(crate) use encryption::{check_destination, ClientEncryption};
 #[cfg(feature = "client-http")]
 pub use network::http_transport;
 pub use network::url;

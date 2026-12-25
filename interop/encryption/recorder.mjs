@@ -25,7 +25,7 @@ export function foreignRefusal(request) {
   return { status: 403, headers: [['Content-Type', 'application/json'], ['Jack-Auth', `v1 kid=${kid},ts=${ts},sig=${sig}`]], body: REFUSAL };
 }
 
-export async function startRecorder(upstream) {
+export async function startRecorder(upstream, host = '127.0.0.1') {
   const recorder = { upstream, fault: null, exchanges: [] };
   const wire = [];
   let refusal = null;
@@ -84,7 +84,7 @@ export async function startRecorder(upstream) {
     });
   });
   server.on('clientError', (_, socket) => socket.destroy());
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  await new Promise((done) => server.listen(0, host, done));
 
   return Object.assign(recorder, {
     port: server.address().port,

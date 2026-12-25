@@ -65,6 +65,8 @@ type OpenConfig struct {
 	// Frames, set for a request inside an encrypted session, returns the
 	// decryptor of the message frames from the request signature and stream id.
 	Frames func(requestSig, streamSID string) (func(seq uint64, wire string) (string, error), error)
+	// Mode is the encryption mode of the client, for the destination policy.
+	Mode jack.Encryption
 }
 
 // ErrClosed is returned by Next after Close.
@@ -130,7 +132,7 @@ func Open(req *http.Request, cfg OpenConfig) (*Stream, *http.Response, string, e
 		cfg.Nonce = randomNonce
 	}
 	// Destination policy first: a refused destination is never signed.
-	if err := urlpolicy.CheckRequestDestination(req); err != nil {
+	if err := urlpolicy.CheckRequest(req, cfg.Mode, cfg.Base); err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}

@@ -553,7 +553,7 @@ fn import_envelope(input: &[u8], sink: ImportSink) -> Result<(bool, ParsedPrivat
 }
 
 fn validate_expected_identity(expected: &ExpectedIdentity) -> Result<[u8; 32], UserKeyError> {
-    if crate::client::url::validate_base_url(&expected.url).is_err() || expected.aud.is_empty() {
+    if crate::client::url::check_syntax(&expected.url).is_err() || expected.aud.is_empty() {
         return Err(transfer_error("server_identity_mismatch", None));
     }
     let public_key = canonical_b64_32(&expected.server_public_key, "server_public_key")
@@ -611,7 +611,7 @@ fn import_credential_document(
     if aud.is_empty() {
         return Err(transfer_error("wrong_field_type", Some("aud")));
     }
-    if crate::client::url::validate_base_url(url).is_err() {
+    if crate::client::url::check_syntax(url).is_err() {
         return Err(transfer_error("bad_url", Some("url")));
     }
     let supplied_server_kid = canonical_b64_32(server_kid, "server_kid")?;

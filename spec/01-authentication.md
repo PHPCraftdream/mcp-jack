@@ -1,6 +1,6 @@
 # 01. Authentication
 
-Status: v0.1, frozen on the wire for the 0.1.x line at commit `c8ea1a0b37e68ab6dcdfb19fd0e427668cf1f343`, with one amendment accepted by the repository owner on 2026-12-22, before any release: enrollment proves the invite instead of sending it ([03-user-management.md](03-user-management.md) section 3.2). Normative unless marked *informative*.
+Status: v0.1, frozen on the wire for the 0.1.x line at commit `c8ea1a0b37e68ab6dcdfb19fd0e427668cf1f343`, with two amendments accepted by the repository owner before any release: enrollment proves the invite instead of sending it ([03-user-management.md](03-user-management.md) section 3.2, 2026-12-22), and a connection with required encryption does not need TLS (section 1, 2026-12-25). Normative unless marked *informative*.
 
 The key words MUST, MUST NOT, SHOULD, MAY are used as in RFC 2119.
 
@@ -8,7 +8,12 @@ The key words MUST, MUST NOT, SHOULD, MAY are used as in RFC 2119.
 
 mcp-jack authenticates every HTTP request and every response with an Ed25519 signature. There is no bearer token and no session: a captured message cannot be reused outside its time window, against another server, or with a different body.
 
-Confidentiality and server-certificate validation are delegated to TLS. Implementations MUST use HTTPS for any non-loopback connection. The signatures here provide authentication, integrity, replay protection and an audit identity; they do not replace TLS. [candidate/session-encryption.md](candidate/session-encryption.md) defines optional encryption of the MCP content; the signatures then cover the encrypted bytes and nothing in this document changes.
+The signatures here provide authentication, integrity, replay protection and an audit identity; they do not provide confidentiality. A client MUST protect every non-loopback connection in one of two ways:
+
+- HTTPS, with validation of the server certificate; or
+- plain HTTP with `encryption` set to `required` ([candidate/session-encryption.md](candidate/session-encryption.md) section 5.5). The content is then encrypted under keys that the client and the server authenticate with their own Ed25519 keys; no certificate and no certificate authority is involved.
+
+A client MUST refuse any other non-loopback connection locally, before signing. With encryption the signatures cover the encrypted bytes and nothing else in this document changes.
 
 ## 2. Keys and encodings
 

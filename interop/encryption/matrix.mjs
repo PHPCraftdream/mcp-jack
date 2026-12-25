@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { KEYS, REPO_ROOT, ensure, loadTargets, redact, resolveArgv } from '../commands/lib.mjs';
+import { externalAddress } from '../commands/server.mjs';
 import { foreignRefusal, startRecorder } from './recorder.mjs';
 
 const LANGS = ['go', 'rust', 'typescript'];
@@ -89,6 +90,8 @@ class World {
     this.pair = pair;
     this.programs = [];
     this.state = stateFile();
+    // The address clients dial.
+    this.host = '127.0.0.1';
   }
 
   async server(mode, extra = []) {
@@ -98,13 +101,13 @@ class World {
     ensure(ready.ready === true && Number.isInteger(ready.port), 'malformed ready line');
     server.executed = () => server.lines.slice(1).map((l) => JSON.parse(l));
     if (this.recorder) this.recorder.upstream = ready.port;
-    else this.recorder = await startRecorder(ready.port);
+    else this.recorder = await startRecorder(ready.port, this.host);
     return server;
   }
 
-  client(mode) {
-    const client = program(this.pair.client, ['--url', `http://127.0.0.1:${this.recorder.port}/mcp`, '--aud', AUD,
-      '--seed-hex', KEYS.alice.seed_hex, '--server-public-key', KEYS.svc.public_key, '--encryption', mode]);
+  client(mode, serverKey = KEYS.svc.public_key) {
+    const client = program(this.pair.client, ['--url', `http://${this.host}:${this.recorder.port}/mcp`, '--aud', AUD,
+      '--seed-hex', KEYS.alice.seed_hex, '--server-public-key', serverKey, '--encryption', mode]);
     this.programs.push(client);
     return (operation) => {
       client.send(operation);
@@ -423,12 +426,58 @@ const durableScenario = {
   },
 };
 
+/** Section 5.5: plain HTTP to a network address of this machine, no certificate. */
+function portScenario(id, run) {
+  return { id: `port/${id}`, run: (world) => { world.host = externalAddress(); return run(world); } };
+}
+
+const withHeader = (operation, name) => ({ ...operation, headers: [...operation.headers, [name, MARK.note]] });
+
+const portScenarios = [
+  portScenario('required', async (world) => {
+    const server = await world.server('required');
+    const run = world.client('required');
+    for (const [, operation, check] of OPERATIONS) check(await run(operation));
+    same(world.recorder.exchanges.map((r) => r.kind), ['open', ...OPERATIONS.map(() => 'envelope')], 'requests on the wire');
+    ensure(server.executed().length > 0 && server.executed().every((e) => e.encrypted), 'a call was not encrypted');
+    checkHidden(world.recorder);
+  }),
+  ...['off', 'optional'].map((mode) => portScenario(mode, async (world) => {
+    await world.server('optional');
+    const run = world.client(mode);
+    for (const operation of [ECHO, modern('stream', 'app.stream', MARK.event), { op: 'get' }]) {
+      same((await run(operation)).status, null, `${operation.op} without required encryption`);
+    }
+    same(world.recorder.exchanges.length, 0, 'requests on the wire');
+  })),
+  portScenario('credential-headers', async (world) => {
+    await world.server('required');
+    const run = world.client('required');
+    for (const name of ['Authorization', 'Proxy-Authorization', 'Cookie']) {
+      for (const operation of [ECHO, modern('stream', 'app.stream', MARK.event)]) {
+        const answer = await run(withHeader(operation, name));
+        same([answer.status, answer.code], [null, 'encryption_required'], `${operation.op} with ${name}`);
+      }
+    }
+    same(world.recorder.exchanges.length, 0, 'requests on the wire');
+    checkEcho(await run(ECHO), 'echo without the header');
+  }),
+  portScenario('wrong-server-key', async (world) => {
+    const server = await world.server('required');
+    const answer = await world.client('required', KEYS.erin.public_key)(ECHO);
+    same([answer.status, answer.code], [null, 'unknown_server_key'], 'answer under another key');
+    same(kindsFrom(world.recorder, 0), ['open'], 'requests');
+    same(server.executed(), [], 'calls of the handler');
+    checkHidden(world.recorder);
+  }),
+];
+
 function scenarios() {
   return [
     ...MODES.flatMap((client) => MODES.map((server) => modeScenario(client, server))),
     ...['optional', 'required'].flatMap((mode) => Object.keys(FAULTS).map((fault) => downgradeScenario(mode, fault))),
     restartScenario('optional'), restartScenario('required'), evictionScenario, expiryScenario, replayScenario,
-    applicationConflictScenario, requirementScenario, enrollScenario, durableScenario,
+    applicationConflictScenario, requirementScenario, enrollScenario, durableScenario, ...portScenarios,
   ];
 }
 

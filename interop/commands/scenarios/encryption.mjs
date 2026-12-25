@@ -6,6 +6,7 @@ import {
 } from '../../../spec/tools/enc1/reference.mjs';
 import { inviteKeyOf, kidOf, parseAuth, strictB64u } from '../../../spec/tools/reference-verifier.mjs';
 import { AUD, KEYS, created, ensure, refusal } from '../lib.mjs';
+import { externalAddress } from '../server.mjs';
 import {
   INVITE_CODE, enrollExtra, enrollSetup, exchange, expectedRequest, failureBody, inviteAnswer, result, rotate, signed, simpleCommands,
 } from './remote.mjs';
@@ -283,6 +284,43 @@ const sharedDeadline = {
   },
 };
 
+/** A server on a network address of this machine: plain HTTP, no certificate. */
+function portScenarios() {
+  const whoami = (id, overrides, expect) => ({
+    id: `encryption/port/${id}`,
+    async run(run) {
+      const spec = simpleCommands(run).whoami;
+      const encrypted = overrides.encryption === 'required' ? encryptedServer() : undefined;
+      await exchange(run, spec.cli, {
+        overrides, encrypted, host: externalAddress(), reply: () => signed(result(spec.answer)), expect: expect(spec),
+      });
+    },
+  });
+  const refused = () => refusal('config');
+  return [
+    whoami('required', settings('required'), (spec) => ({ stdout: spec.output, requests: encryptedRequests(expectedRequest(spec.tool, spec.args)) })),
+    {
+      // The first call of a new user: no session is possible yet.
+      id: 'encryption/port/enroll',
+      async run(run) {
+        const inviteFile = enrollSetup(run);
+        await exchange(run, ['enroll', '--invite-file', inviteFile, '--name', 'carol'], {
+          overrides: settings('required'), encrypted: encryptedServer(), extra: enrollExtra('carol'), host: externalAddress(),
+          reply: () => signed(result({ kid: KEYS.alice.kid, name: 'carol', admin: true })),
+          expect: {
+            requests: [expectedRequest('jack.enroll', {
+              invite_key: inviteKeyOf(INVITE_CODE).invite_key, invite_proof: '<proof>', name: 'carol', public_key: KEYS.alice.public_key,
+            })],
+          },
+        });
+      },
+    },
+    whoami('optional', settings('optional'), refused),
+    whoami('off', settings('off'), refused),
+    whoami('absent', {}, refused),
+  ];
+}
+
 export function encryptionScenarios() {
-  return [...successScenarios(), ...openingScenarios(), ...answerScenarios(), sharedDeadline];
+  return [...successScenarios(), ...openingScenarios(), ...answerScenarios(), ...portScenarios(), sharedDeadline];
 }

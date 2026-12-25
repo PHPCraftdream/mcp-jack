@@ -22,7 +22,7 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | { reado
  *
  * `baseUrl` must satisfy the client URL policy (checkDestination, applied to
  * the raw string): https for any host, http only for a literal 127.x.y.z or
- * [::1]. Percent escapes are refused in the authority only; percent-encoded
+ * [::1], or for any host with `encryption` "required". Percent escapes are refused in the authority only; percent-encoded
  * path/query bytes are accepted and signed as given. There is no insecure opt-out. A caller-supplied `fetchImpl` must use
  * TLS for https, connect to exactly the URL it is given and not follow
  * redirects; the SDK cannot police an arbitrary custom fetch.
@@ -107,7 +107,7 @@ export class Client {
 
   constructor(config: ClientConfig) {
     // Policy on the raw string first, before any URL parsing or normalisation.
-    checkDestination(config.baseUrl);
+    checkDestination(config.baseUrl, config.encryption);
     let base: URL;
     try {
       base = new URL(config.baseUrl);

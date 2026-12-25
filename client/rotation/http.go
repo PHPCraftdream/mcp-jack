@@ -14,6 +14,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
+	"github.com/PHPCraftdream/mcp-jack/client/internal/urlpolicy"
 	"github.com/PHPCraftdream/mcp-jack/internal/enc1"
 	"github.com/PHPCraftdream/mcp-jack/internal/enc1/encclient"
 	"github.com/PHPCraftdream/mcp-jack/rotation"
@@ -35,7 +36,8 @@ type HTTPClient struct {
 // SetEncryption selects the client mode of encrypted sessions
 // (spec/candidate/session-encryption.md section 5); call it before the first
 // request. With encryption on, an attempt may be preceded by jack.session.open
-// and, after encryption_session_unknown, repeated once.
+// and, after encryption_session_unknown, repeated once. An http endpoint on a
+// non-loopback host needs EncryptionRequired; without it every request fails.
 func (sender *HTTPClient) SetEncryption(mode jack.Encryption) error {
 	if !mode.Valid() {
 		return localError("rotation_state_unknown")
@@ -74,7 +76,9 @@ func NewHTTPWithTransport(store ClientTrustState, signer client.Signer, timeout 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := client.NewClient(client.Config{BaseURL: controller.binding.Endpoint, Aud: controller.binding.Audience, Signer: signer, ServerKey: controller.checkpoint.PublicKey[:]}); err != nil {
+	if _, err := client.NewClient(client.Config{BaseURL: controller.binding.Endpoint, Aud: controller.binding.Audience, Signer: signer, ServerKey: controller.checkpoint.PublicKey[:],
+		// The real mode is set later; every request checks the endpoint under it.
+		Encryption: jack.EncryptionRequired}); err != nil {
 		return nil, localError("rotation_state_unknown")
 	}
 	endpoint, err := url.Parse(controller.binding.Endpoint)
@@ -89,6 +93,9 @@ func (sender *HTTPClient) exchange(ctx context.Context, body []byte, limit int, 
 		return Response{}, localError("rotation_result_invalid")
 	}
 	if err := ctx.Err(); err != nil {
+		return Response{}, err
+	}
+	if err := urlpolicy.Check(sender.controller.binding.Endpoint, sender.encryption); err != nil {
 		return Response{}, err
 	}
 	owned := append([]byte(nil), body...)

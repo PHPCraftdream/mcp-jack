@@ -943,6 +943,7 @@ func TestNewClientURLPolicyFixture(t *testing.T) {
 				Signer:    seedSignerByName(t, "alice"),
 				ServerKey: pub,
 			})
+			_, errRequired := NewClient(Config{BaseURL: c.URL, Aud: fixtureAud, Signer: seedSignerByName(t, "alice"), ServerKey: pub, Encryption: EncryptionRequired})
 			errValidate := validateProfile(p)
 			_, errLoad := LoadProfile(bytes.NewReader(doc))
 			_, errFromProfile := NewClientFromProfile(p, seedSignerByName(t, "alice"), nil)
@@ -950,15 +951,18 @@ func TestNewClientURLPolicyFixture(t *testing.T) {
 			paths := []struct {
 				name string
 				err  error
+				// syntax: the path accepts http hosts that need encryption.
+				syntax bool
 			}{
-				{"NewClient", errNew},
-				{"validateProfile", errValidate},
-				{"LoadProfile", errLoad},
-				{"NewClientFromProfile", errFromProfile},
+				{"NewClient", errNew, false},
+				{"NewClient required", errRequired, true},
+				{"validateProfile", errValidate, true},
+				{"LoadProfile", errLoad, true},
+				{"NewClientFromProfile", errFromProfile, false},
 			}
 			for _, e := range paths {
 				switch {
-				case !c.Allow:
+				case !c.Allow && !(e.syntax && c.AllowEncrypted):
 					if e.err == nil || !isPolicyError(e.err) {
 						t.Fatalf("%s(%q) = %v, want policy refusal", e.name, c.URL, e.err)
 					}

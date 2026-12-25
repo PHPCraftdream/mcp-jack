@@ -417,8 +417,8 @@
     {
       "id": "neg-cred-bad-url",
       "expect_class": "bad_url",
-      "expect_why": "plain http to a non-loopback host is refused by the client URL policy",
-      "envelope": "{\"aud\":\"https://svc.example.test\",\"client_key\":\"{\\\"crv\\\":\\\"Ed25519\\\",\\\"d\\\":\\\"FZSUIe6CQazeIZxM_5PMNGoEiOBJ3v9h2jEnmLdY0o8\\\",\\\"kid\\\":\\\"TXF9TkhWm8UNPD-pk0NiJtux3ecJ69fMW8J9_YBDGNs\\\",\\\"kty\\\":\\\"OKP\\\",\\\"type\\\":\\\"user-key/private\\\",\\\"v\\\":1,\\\"x\\\":\\\"kelVoYoxb3XSb-kFkOMEZNQ_x6GUFJNgdI2RjrsdgJE\\\"}\",\"server_kid\":\"wltl591LbtvQV2vee3U5IpVRhqVxpnEeuh1NZh_mL88\",\"server_public_key\":\"wjtM7aRy1vnp-ZPuyY_99ncsbRVv28vGJTIZzFXvOMw\",\"type\":\"user-key/credential/client\",\"url\":\"http://svc.example.test\",\"v\":1}"
+      "expect_why": "user information in the authority is refused by the client URL policy",
+      "envelope": "{\"aud\":\"https://svc.example.test\",\"client_key\":\"{\\\"crv\\\":\\\"Ed25519\\\",\\\"d\\\":\\\"FZSUIe6CQazeIZxM_5PMNGoEiOBJ3v9h2jEnmLdY0o8\\\",\\\"kid\\\":\\\"TXF9TkhWm8UNPD-pk0NiJtux3ecJ69fMW8J9_YBDGNs\\\",\\\"kty\\\":\\\"OKP\\\",\\\"type\\\":\\\"user-key/private\\\",\\\"v\\\":1,\\\"x\\\":\\\"kelVoYoxb3XSb-kFkOMEZNQ_x6GUFJNgdI2RjrsdgJE\\\"}\",\"server_kid\":\"wltl591LbtvQV2vee3U5IpVRhqVxpnEeuh1NZh_mL88\",\"server_public_key\":\"wjtM7aRy1vnp-ZPuyY_99ncsbRVv28vGJTIZzFXvOMw\",\"type\":\"user-key/credential/client\",\"url\":\"http://user@svc.example.test\",\"v\":1}"
     },
     {
       "id": "neg-cred-empty-aud",

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -408,3 +409,86 @@ func TestBoundedGatewayStateDropsOldestUsedInvites(t *testing.T) {
 		t.Fatal("a newer used invite was dropped instead of the oldest")
 	}
 }
+
+// One host must not shut the others out of a port on the network.
+func TestGatewayLimitsOneSource(t *testing.T) {
+	for listen, want := range map[string]int{"127.0.0.1:1": 0, "[::1]:1": 0, "0.0.0.0:1": 2, "203.0.113.7:1": 2} {
+		if got := perSourceConnections(listen, 4); got != want {
+			t.Errorf("perSourceConnections(%s) = %d, want %d", listen, got, want)
+		}
+	}
+	for address, want := range map[string]string{"203.0.113.7:5": "203.0.113.7", "[::ffff:203.0.113.7]:5": "203.0.113.7", "[2001:db8:1:2:3::4]:5": "2001:db8:1:2::/64"} {
+		if got := source(address); got != want {
+			t.Errorf("source(%s) = %s, want %s", address, got, want)
+		}
+	}
+
+	inner := &scriptedListener{}
+	for _, from := range []string{"203.0.113.7:1", "203.0.113.7:2", "203.0.113.7:3", "198.51.100.1:1"} {
+		inner.conns = append(inner.conns, &scriptedConn{from: from})
+	}
+	limited := &boundedListener{Listener: inner, slots: make(chan struct{}, 8), timeout: time.Second, perSource: 2}
+	var accepted []net.Conn
+	for range 3 {
+		c, err := limited.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted = append(accepted, c)
+	}
+	if got := accepted[2].RemoteAddr().String(); got != "198.51.100.1:1" {
+		t.Errorf("third connection from %s, want the other host", got)
+	}
+	_ = accepted[0].Close()
+	inner.conns = append(inner.conns, &scriptedConn{from: "203.0.113.7:4"})
+	if c, err := limited.Accept(); err != nil || c.RemoteAddr().String() != "203.0.113.7:4" {
+		t.Error("a released connection does not free its place:", err)
+	}
+
+	handler := gatewayAdmissionHandler(gatewayconfig.Config{Listen: "0.0.0.0:1", MaxConcurrent: 4}, time.Second, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	call := func(from string) int {
+		request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		request.RemoteAddr = from
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+	refused := 0
+	for range 3 * gatewayAdmissionRate {
+		if call("203.0.113.7:9") == http.StatusServiceUnavailable {
+			refused++
+		}
+	}
+	// A new second may start on the way, which only admits more of the flood.
+	if refused == 0 || call("198.51.100.1:9") != http.StatusOK {
+		t.Errorf("refused %d of the flood; the other host must be served", refused)
+	}
+}
+
+type scriptedListener struct {
+	net.Listener
+	conns []net.Conn
+}
+
+func (l *scriptedListener) Accept() (net.Conn, error) {
+	if len(l.conns) == 0 {
+		return nil, net.ErrClosed
+	}
+	c := l.conns[0]
+	l.conns = l.conns[1:]
+	return c, nil
+}
+
+type scriptedConn struct {
+	net.Conn
+	from string
+}
+
+func (c *scriptedConn) RemoteAddr() net.Addr      { return scriptedAddr(c.from) }
+func (*scriptedConn) SetDeadline(time.Time) error { return nil }
+func (*scriptedConn) Close() error                { return nil }
+
+type scriptedAddr string
+
+func (scriptedAddr) Network() string  { return "tcp" }
+func (a scriptedAddr) String() string { return string(a) }

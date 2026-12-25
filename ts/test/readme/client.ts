@@ -9,7 +9,7 @@ export async function enrollAndCall(keyFile: string, serverPublicKey: string, in
 
   // A profile holds public data only; `loadProfile` and `saveProfile` read and write it as JSON.
   const profile: client.Profile = {
-    url: "http://127.0.0.1:8080/mcp", // http only for 127.x.y.z and [::1], otherwise https
+    url: "http://127.0.0.1:8080/mcp", // http only for 127.x.y.z and [::1] or with encryption "required", otherwise https
     aud: "https://svc.example.test",
     serverPublicKey,
   };

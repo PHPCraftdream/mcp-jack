@@ -41,6 +41,8 @@ interface PolicyCase {
   readonly name: string;
   readonly url: string;
   readonly allow: boolean;
+  /** A refused row that a client requiring encryption accepts. */
+  readonly allowEncrypted: boolean;
 }
 
 /** Reads and strictly decodes spec/fixtures/client-url-policy.json. */
@@ -63,7 +65,7 @@ function loadPolicyCases(): readonly PolicyCase[] {
     if (typeof name !== "string" || typeof url !== "string" || typeof allow !== "boolean") {
       throw new Error(`client-url-policy.json: cases[${index}] has a wrong field type`);
     }
-    return { name, url, allow };
+    return { name, url, allow, allowEncrypted: item["allow_encrypted"] === true };
   });
 }
 
@@ -114,6 +116,8 @@ function spySigner(): { signer: Signer; uses: () => number } {
 const server = newTestServer();
 
 test("policy table is loaded", () => {
+  assert.ok(cases.some((c) => c.allowEncrypted));
+  assert.ok(!cases.some((c) => c.allow && c.allowEncrypted));
   assert.ok(cases.length >= 200, `expected the full table, got ${cases.length} cases`);
 });
 
@@ -124,7 +128,10 @@ test("checkDestination runs every fixture case", () => {
       assert.doesNotThrow(() => checkDestination(c.url), `${c.name}: ${JSON.stringify(c.url)} must be allowed`);
     } else {
       assert.throws(() => checkDestination(c.url), DestinationRefusedError, `${c.name}: ${JSON.stringify(c.url)} must be refused`);
+      assert.throws(() => checkDestination(c.url, "optional"), DestinationRefusedError, `${c.name}: optional`);
     }
+    if (c.allow || c.allowEncrypted) assert.doesNotThrow(() => checkDestination(c.url, "required"), `${c.name}: required`);
+    else assert.throws(() => checkDestination(c.url, "required"), DestinationRefusedError, `${c.name}: required`);
     exercised++;
   }
   assert.equal(exercised, cases.length);
@@ -141,6 +148,10 @@ test("Client constructor runs every fixture case", async () => {
       assert.throws(make, DestinationRefusedError, `${c.name}: constructor must refuse`);
       assert.equal(spy.calls.length, 0, `${c.name}: fetch must not be called`);
       assert.equal(sp.uses(), 0, `${c.name}: signer must not be used`);
+      const required = (): Client => new Client({ baseUrl: c.url, aud: fixtureAud, signer: sp.signer, serverKey: server.pub, encryption: "required" });
+      // The WHATWG parser refuses a few hosts the policy lets through, such as 127.0.0.256.
+      if (c.allowEncrypted && URL.canParse(c.url)) assert.doesNotThrow(required, `${c.name}: required`);
+      else assert.throws(required, Error, `${c.name}: required`);
       refused++;
     } else {
       assert.doesNotThrow(() => new URL(c.url), `${c.name}: an allowed row must parse as a WHATWG URL`);
@@ -166,8 +177,13 @@ test("profile validation and loading run every fixture case", async () => {
     const profile: Profile = { url: c.url, aud: fixtureAud, serverPublicKey: encodeBase64URL(server.pub) };
     const doc = JSON.stringify(profileToJSON(profile));
     if (!c.allow) {
-      assert.throws(() => validateProfile(profile), Error, `${c.name}: validateProfile must refuse`);
-      assert.throws(() => loadProfile(doc), Error, `${c.name}: loadProfile must refuse`);
+      if (c.allowEncrypted && URL.canParse(c.url)) {
+        assert.equal(loadProfile(doc).url, c.url, `${c.name}: a profile may name it`);
+        assert.doesNotThrow(() => clientFromProfile(profile, signer, { encryption: "required" }), `${c.name}: required`);
+      } else {
+        assert.throws(() => validateProfile(profile), Error, `${c.name}: validateProfile must refuse`);
+        assert.throws(() => loadProfile(doc), Error, `${c.name}: loadProfile must refuse`);
+      }
       assert.throws(() => clientFromProfile(profile, signer, { fetchImpl: spy.fetchImpl }), Error, `${c.name}: clientFromProfile must refuse`);
       assert.equal(spy.calls.length, 0, `${c.name}: fetch must not be called`);
       tally.refusedRows++;

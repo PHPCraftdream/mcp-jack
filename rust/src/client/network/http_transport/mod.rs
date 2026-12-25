@@ -305,8 +305,7 @@ impl HttpTransport {
         req: HttpRequest,
         deadline: Instant,
     ) -> Result<HttpResponse, TransportError> {
-        crate::client::url::validate_base_url(&req.url)
-            .map_err(|e| TransportError::Client(e.to_string()))?;
+        crate::client::check_destination(&req)?;
         let target = crate::client::url::request_target(&req.url)
             .map_err(|e| TransportError::Client(e.to_string()))?;
         let absolute = req

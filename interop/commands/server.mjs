@@ -1,14 +1,22 @@
 // The scripted server: records every request byte and signs its answers with
 // the reference encoding of spec 01 section 5.
 import { createServer } from 'node:http';
+import { networkInterfaces } from 'node:os';
 import { parseAuth, responseSigningString } from '../../spec/tools/reference-verifier.mjs';
+
+/** An address of this machine that is not loopback: what another host would dial. */
+export function externalAddress() {
+  const found = Object.values(networkInterfaces()).flat().find((a) => !a.internal && a.family === 'IPv4');
+  if (!found) throw new Error('this machine has no IPv4 address besides loopback');
+  return found.address;
+}
 
 /**
  * handler(request, raw) returns {status, headers, body, sign: {seed, kid} | null,
  * drop, hang, onClose, delayMs}; `request` is {method, target, headers, body} with the
  * body as text and `raw` its bytes. The returned object's `handler` may be replaced.
  */
-export async function startServer(handler, { signText }) {
+export async function startServer(handler, { signText, host = '127.0.0.1' }) {
   const requests = [];
   const server = { handler };
   const pending = new Set();
@@ -35,11 +43,11 @@ export async function startServer(handler, { signText }) {
     done.then(() => pending.delete(done));
   });
   http.on('clientError', (_, socket) => socket.destroy());
-  await new Promise((r) => http.listen(0, '127.0.0.1', r));
+  await new Promise((r) => http.listen(0, host, r));
   const { port } = http.address();
   Object.assign(server, {
-    port,
-    url: `http://127.0.0.1:${port}/mcp`,
+    authority: `${host}:${port}`,
+    url: `http://${host}:${port}/mcp`,
     requests,
     settle: () => Promise.all(pending),
     close: () => new Promise((r) => { http.close(r); http.closeAllConnections(); }),

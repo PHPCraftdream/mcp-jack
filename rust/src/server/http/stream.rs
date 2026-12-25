@@ -217,7 +217,7 @@ where
 
 /// Parks the pump thread until `future` completes or `deadline` passes (`None` on expiry).
 fn block_on_until<F: Future>(future: F, deadline: Option<Instant>) -> Option<F::Output> {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
     let mut cx = Context::from_waker(&waker);
     loop {
@@ -258,7 +258,7 @@ fn block_on_until_or_cancelled<F: Future>(
     deadline: Instant,
     cancellation: &AtomicBool,
 ) -> Option<F::Output> {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
     let mut cx = Context::from_waker(&waker);
     loop {

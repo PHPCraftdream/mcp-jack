@@ -4,14 +4,70 @@ package urlpolicy
 import (
 	"errors"
 	"net/http"
+	"strings"
+
+	jack "github.com/PHPCraftdream/mcp-jack"
 )
 
 // ErrMalformedDestination and ErrInsecureDestination are the two refusal
 // reasons of CheckDestination.
 var (
 	ErrMalformedDestination = errors.New("jack client: destination refused: malformed destination url")
-	ErrInsecureDestination  = errors.New("jack client: destination refused: https is required for non-loopback hosts")
+	ErrInsecureDestination  = errors.New("jack client: destination refused: https or required encryption is needed for non-loopback hosts")
 )
+
+// Check is CheckDestination for a client in the given mode: with encryption
+// required, http is accepted for any host
+// (spec/candidate/session-encryption.md section 5.5).
+func Check(raw string, mode jack.Encryption) error {
+	err := CheckDestination(raw)
+	if mode == jack.EncryptionRequired && errors.Is(err, ErrInsecureDestination) {
+		return nil
+	}
+	return err
+}
+
+// CheckSyntax applies the rules that do not depend on the mode, for a document
+// that names a URL but not the mode.
+func CheckSyntax(raw string) error { return Check(raw, jack.EncryptionRequired) }
+
+// CheckRequest is CheckRequestDestination for a client in the given mode. Over
+// http to a non-loopback host it also refuses what would carry credentials
+// outside the encryption: such headers, and an http proxy with a password,
+// for which net/http adds a header below the signing transport.
+func CheckRequest(req *http.Request, mode jack.Encryption, base http.RoundTripper) error {
+	err := CheckRequestDestination(req)
+	if mode != jack.EncryptionRequired || !errors.Is(err, ErrInsecureDestination) {
+		return err
+	}
+	for _, headers := range []http.Header{req.Header, req.Trailer} {
+		for name := range headers {
+			switch strings.ToLower(name) {
+			case "authorization", "proxy-authorization", "cookie":
+				return readable("its " + strings.ToLower(name) + " header")
+			}
+		}
+	}
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if t, ok := base.(*http.Transport); ok && t != nil && t.Proxy != nil {
+		// A failing Proxy function fails the request itself.
+		if proxy, err := t.Proxy(req); err == nil && proxy != nil && proxy.User != nil && proxy.Scheme == "http" {
+			return readable("the password of its proxy")
+		}
+	}
+	return nil
+}
+
+func readable(what string) error {
+	return &jack.Error{Code: jack.CodeEncryptionRequired, Message: "the request is not sent: " + what + " would be readable over http"}
+}
+
+// Exposed reports a destination that only encryption protects.
+func Exposed(req *http.Request) bool {
+	return errors.Is(CheckRequestDestination(req), ErrInsecureDestination)
+}
 
 // CheckDestination applies the client URL policy (docs/design/interop.md
 // section 9) to the RAW destination string, before any URL parsing. It is
@@ -86,7 +142,7 @@ func CheckDestination(raw string) error {
 // be sent. It refuses a nil URL, an opaque URL and any userinfo.
 func CheckRequestDestination(req *http.Request) error {
 	u := req.URL
-	if u == nil || u.Opaque != "" || u.User != nil {
+	if u == nil || u.Opaque != "" || u.User != nil || strings.ContainsAny(u.Host, "/?#") {
 		return ErrMalformedDestination
 	}
 	path := u.EscapedPath()

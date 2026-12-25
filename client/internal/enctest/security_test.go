@@ -143,7 +143,13 @@ func TestExemptCallsCarryNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Mcp-Session-Id", sessMark)
+		request.Header["mcp-session-id"] = []string{sessMark}
+		if c.plain {
+			// An envelope would carry it inside; an exempt call must drop it.
+			request.Header.Set("Mcp-Param-Text", argMark)
+			request.Header.Set("Mcp-Name", argMark)
+			request.ContentLength, request.Trailer = -1, http.Header{"Mcp-Param-Text": {argMark}}
+		}
 		response, err := w.transport(jack.EncryptionRequired, w.signer).RoundTrip(request)
 		if err != nil {
 			t.Fatal(name, err)
@@ -152,6 +158,28 @@ func TestExemptCallsCarryNothingElse(t *testing.T) {
 		got := w.tape.exchanges()[before:]
 		if last := got[len(got)-1]; last.isEnvelope() == c.plain {
 			t.Errorf("%s: sent plain = %v", name, !last.isEnvelope())
+		}
+	}
+	for _, message := range []string{
+		`{"jsonrpc":"2.0","id":"` + argMark + `","method":"tools/call","params":{"name":"jack.enroll","arguments":{` + exact + `}}}`,
+		`{"jsonrpc":"2.0","id":1,"note":"` + argMark + `","method":"tools/call","params":{"name":"jack.enroll","arguments":{` + exact + `}}}`,
+	} {
+		request, err := http.NewRequest(http.MethodPost, w.url, strings.NewReader(message))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.transport(jack.EncryptionRequired, w.signer).RoundTrip(request); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.tape.exchanges(); !got[len(got)-1].isEnvelope() {
+			t.Error("sent plain:", message)
+		}
+	}
+	for _, e := range w.tape.exchanges() {
+		for name := range e.requestHeader {
+			if !e.isEnvelope() && strings.HasPrefix(strings.ToLower(name), "mcp-") {
+				t.Error("an exempt call carries", name)
+			}
 		}
 	}
 	w.tape.noSecrets(t)

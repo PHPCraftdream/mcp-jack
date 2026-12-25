@@ -190,8 +190,8 @@ export class Run {
     this.secrets.push(raw, ...['hex', 'base64', 'base64url'].map((e) => Buffer.from(raw.toString(e).replace(/=+$/, ''))));
   }
 
-  async server(handler) {
-    const server = await startServer(handler, { signText });
+  async server(handler, options = {}) {
+    const server = await startServer(handler, { signText, ...options });
     this.servers.push(server);
     return server;
   }

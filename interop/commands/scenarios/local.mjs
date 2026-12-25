@@ -4,6 +4,7 @@ import { inviteKeyOf, strictB64u } from '../../../spec/tools/reference-verifier.
 import { chmodSync, symlinkSync } from 'node:fs';
 import { sep } from 'node:path';
 import { KEYS, POSIX, created, ensure, fixtures, identityOf, near, refusal, textOf } from '../lib.mjs';
+import { externalAddress } from '../server.mjs';
 import { encryptedRequests, encryptedServer } from './encryption.mjs';
 import { client, clientConfig, expectedRequest, publicEnvelope, result, signed, simpleCommands, INVITE_CODE } from './remote.mjs';
 
@@ -130,7 +131,9 @@ function configScenario(c) {
 async function clientCase(run, c, escaped) {
   const spec = simpleCommands(run).whoami;
   const encrypted = encryptedServer({ aud: parsedDocument(c.document).aud });
-  const server = await run.server(encrypted.handler(() => signed(result(spec.answer))));
+  // An accepted endpoint on another host is really dialled there.
+  const remote = c.accepted && /"endpoint"\s*:\s*"http:\/\/mcp\.test/.test(c.document);
+  const server = await run.server(encrypted.handler(() => signed(result(spec.answer))), remote ? { host: externalAddress() } : {});
   client(run, server);
   run.file('file', KEYS.alice.seed);
   // Where a reader that normalizes `key/../x` would end up.

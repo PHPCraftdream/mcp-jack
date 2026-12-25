@@ -80,7 +80,7 @@ export function startServer(dir: string) {
 }
 ```
 
-- `jackFetchHandler(config, next)` is a Fetch-standard `(Request) => Promise<Response>` handler; `serveNode` adapts it to `node:http`. Terminate TLS in front of it: clients accept `http` only for loopback IP literals.
+- `jackFetchHandler(config, next)` is a Fetch-standard `(Request) => Promise<Response>` handler; `serveNode` adapts it to `node:http`. Terminate TLS in front of it, or set `encryption: "required"` on both sides: otherwise clients accept `http` only for loopback IP literals.
 - The verifier authenticates and authorizes every request, answers the `jack.*` tools itself and forwards the rest to `next`. Verified answers are signed with `serverKey`. The audience check uses the configured `aud`, never the `Host` header.
 - `jackIdentity(req)` returns a frozen `{ kid, name, admin }` snapshot, taken only from a verified signature. The `admin` flag gates only the `jack.admin.*` tools; authorizing your own MCP operations is your job.
 - `FileState` rewrites its file atomically and keeps the registry in memory, so one process must own the file. Protect its directory, especially on Windows.
@@ -107,7 +107,7 @@ export async function enrollAndCall(keyFile: string, serverPublicKey: string, in
 
   // A profile holds public data only; `loadProfile` and `saveProfile` read and write it as JSON.
   const profile: client.Profile = {
-    url: "http://127.0.0.1:8080/mcp", // http only for 127.x.y.z and [::1], otherwise https
+    url: "http://127.0.0.1:8080/mcp", // http only for 127.x.y.z and [::1] or with encryption "required", otherwise https
     aud: "https://svc.example.test",
     serverPublicKey,
   };
@@ -130,7 +130,7 @@ export async function enrollAndCall(keyFile: string, serverPublicKey: string, in
 
 The destination is checked as a raw string before anything is signed or sent (`client.checkDestination`):
 
-- `https` for any well-formed host; `http` only for a literal canonical `127.x.y.z` or `[::1]` (not `localhost`);
+- `https` for any well-formed host; `http` only for a literal canonical `127.x.y.z` or `[::1]` (not `localhost`), or for any host with `encryption: "required"`; then `Authorization`, `Proxy-Authorization` and `Cookie` are refused, because encryption does not cover them;
 - userinfo, percent escapes in the authority, backslashes, non-ASCII or whitespace bytes and bad ports are refused with `DestinationRefusedError`;
 - redirects are never followed (`RedirectRefusedError`);
 - there is no insecure opt-out. A custom `fetchImpl` must use TLS for `https`, connect to exactly the given URL and not follow redirects.

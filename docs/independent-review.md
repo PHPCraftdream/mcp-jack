@@ -384,3 +384,24 @@ Found by the maintainers around the same time: a rotating server answered every 
 Stated in the specification or the operations guide: a resend after a restart is only safe with durable nonces, and all instances behind one `aud` need the same setting. Open: when a session ends at the retirement of the server key that signed its opening, to be decided before general clients support key rotation.
 
 Not covered: the libraries themselves, timing behaviour, and the completeness of the tests.
+
+## Encrypted sessions without TLS, reviewed at `039c8be` (2026-12-25)
+
+**Method.** The change lets a client that requires encryption use plain HTTP to any host, and `jack gateway` listen on a network address ([5.5](../spec/candidate/session-encryption.md)). Two AI reviewers (Claude Opus 5.6, high effort) in separate contexts read the code: one Go with the gateway and the bridge, one Rust and TypeScript. They built and ran nothing.
+
+A third reviewer was to judge the protocol itself against an attacker on the network path. Its run ended early and gave no verdict, only a note that the threat model was out of date (fixed). The author of the change went through that part again, which is not an independent review. **The protocol without TLS has therefore had no independent review**, by an AI or a human.
+
+**Outcome.** No way was found for tool content to leave in the clear through the clients of the three SDKs, the bridge or the commands.
+
+| Id | Priority | Finding | Disposition |
+|---|---|---|---|
+| Y1 | Medium | The password of an `http` proxy went out readable, added below the signing transport (Go) | Fixed: refused where the SDK can see the proxy; documented for other transports |
+| Y2 | Medium | One address could take every connection and call of a gateway port on the network | Fixed: a limit per source address. Many sources at once still need a firewall; documented |
+| Y3 | Medium | `SigningTransport` used alone, a client without encryption, sent an enrollment, an opening or a body with a forged magic over `http` to another host (Rust) | Fixed: refused before signing; `HttpTransport` also checks the method and the `Mcp-*` headers |
+| Y4 | Low | An exempt call could carry content in its `id`, in extra members, in `Mcp-*` headers and, in Go, in trailers (all SDKs) | Fixed, and stated in 5.3 |
+| Y5 | Low | A mode changed while the body was being read applied to the second half of the call (Go) | Fixed: read once per call |
+| Y6 | Low | A cookie added on the path made a client with a `Jar` refuse its later calls (Go) | Fixed: `Set-Cookie` is dropped there |
+| Y7 | Low | Rust refused an enrollment whose `_meta` and `Mcp-Method` header did not come together | Fixed: same rule as Go and TypeScript |
+| Y8 | Low | A caller's buffer was read again after a session had been opened (TypeScript) | Fixed: copied |
+| Y9 | Low | A hand-built `url.URL` with `#` in its host passed as loopback (Go) | Fixed: refused |
+| Y10 | Low | Several rules had no regression test; some API comments described the old rule | Added; corrected |

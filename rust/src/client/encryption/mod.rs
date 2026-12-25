@@ -17,12 +17,13 @@ use crate::client::modern::build_mirrors;
 use crate::client::signer::Signer;
 use crate::client::stream::StreamSource;
 use crate::client::transport::{
-    raw_signature, HttpRequest, HttpResponse, OpenStreamResult, SigningTransport, Transport,
-    TransportError,
+    is_envelope, raw_signature, HttpRequest, HttpResponse, OpenStreamResult, SigningTransport,
+    Transport, TransportError,
 };
+use crate::client::url::{self, UrlRefusal};
 use crate::encryption::Encryption;
 use crate::error::codes;
-use exempt::{is_exempt, without_mcp_session};
+use exempt::{is_exempt, with_own_headers};
 use session::{local_error, open_answer, Answer, Opening, Prepared, Session};
 
 /// How long an `optional` client remembers a verified "not supported".
@@ -63,6 +64,50 @@ fn unavailable() -> TransportError {
         codes::ENCRYPTION_UNAVAILABLE,
         "the server does not support encryption",
     )
+}
+
+/// The URL policy for one request on the wire. `http` to another host may carry
+/// only an envelope or one of the two exempt calls (spec section 5.5), and beside
+/// them no `Mcp-*` header that belongs inside. A transport does not know the mode;
+/// the callers that do check it first.
+pub(crate) fn check_destination(req: &HttpRequest) -> Result<(), TransportError> {
+    match url::check(&req.url) {
+        Ok(_) => Ok(()),
+        Err(UrlRefusal::HttpsRequired) if is_protected(req) => check_credentials(req),
+        Err(refusal) => Err(TransportError::Client(refusal.message().to_owned())),
+    }
+}
+
+fn is_protected(req: &HttpRequest) -> bool {
+    let carries = |prefix: &str| {
+        req.headers
+            .iter()
+            .any(|(name, _)| name.to_ascii_lowercase().starts_with(prefix))
+    };
+    if is_envelope(&req.body) {
+        return req.method == "POST" && !carries("mcp-");
+    }
+    is_exempt(req) && !carries("mcp-session-id")
+}
+
+/// Encryption does not cover the outer headers, so none that carries a
+/// credential goes over `http` to another host.
+fn check_credentials(req: &HttpRequest) -> Result<(), TransportError> {
+    if url::check(&req.url) != Err(UrlRefusal::HttpsRequired) {
+        return Ok(());
+    }
+    let credential = req.headers.iter().find(|(name, _)| {
+        ["authorization", "proxy-authorization", "cookie"]
+            .iter()
+            .any(|secret| name.eq_ignore_ascii_case(secret))
+    });
+    match credential {
+        Some((name, _)) => Err(local_error(
+            codes::ENCRYPTION_REQUIRED,
+            &format!("the {name} header would be readable over http"),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// How one request goes out.
@@ -243,7 +288,7 @@ pub(crate) fn one_shot<T: Transport>(
         return wire.plain(request);
     }
     if is_exempt(&request) {
-        return wire.plain(without_mcp_session(request));
+        return wire.plain(with_own_headers(request));
     }
     let prepared = Prepared::new(&request)?;
     let opening = Opening::new()?;
@@ -271,9 +316,18 @@ impl ClientEncryption {
         }
     }
 
+    /// `http` to another host needs the `required` mode (spec section 5.5).
+    fn check_mode(&self, req: &HttpRequest) -> Result<(), TransportError> {
+        url::check_mode(&req.url, self.mode)
+            .map_err(|refusal| TransportError::Client(refusal.message().to_owned()))
+    }
+
     /// Decides from the request itself; a refusal here has signed and sent
     /// nothing.
     fn plan(&self, req: &HttpRequest, now: i64) -> Result<Plan, TransportError> {
+        self.check_mode(req)?;
+        // Before the opening, whose failure is shared with waiting callers.
+        check_credentials(req)?;
         if self.mode == Encryption::Off {
             return Ok(Plan::Plain);
         }
@@ -328,7 +382,7 @@ impl ClientEncryption {
         request: HttpRequest,
     ) -> Result<OpenStreamResult, TransportError> {
         let url = request.url.clone();
-        let result = signing.open_stream_as(signer, request)?;
+        let (result, _) = signing.signed_open_stream(signer, request, None)?;
         if let OpenStreamResult::Response(response) = &result {
             self.heed(&url, response);
         }
@@ -425,7 +479,7 @@ impl ClientEncryption {
     ) -> Result<HttpResponse, TransportError> {
         let prepared = match self.plan(&req, wire.now())? {
             Plan::Plain => return self.plain(wire, req),
-            Plan::Exempt => return self.plain(wire, without_mcp_session(req)),
+            Plan::Exempt => return self.plain(wire, with_own_headers(req)),
             Plan::Refused(response) => return Ok(response),
             Plan::Sealed(prepared) => prepared,
             Plan::PlainOnly(refusal) => {
@@ -457,6 +511,7 @@ impl ClientEncryption {
         req: HttpRequest,
     ) -> Result<HttpResponse, TransportError> {
         if self.mode == Encryption::Off {
+            self.check_mode(&req)?;
             return signing.round_trip_as(signer, pinned_ts, req);
         }
         let mut wire = SigningWire {
@@ -482,7 +537,7 @@ impl ClientEncryption {
         };
         let prepared = match self.plan(&req, wire.now())? {
             Plan::Plain => return self.plain_stream(signing, signer, req),
-            Plan::Exempt => return self.plain_stream(signing, signer, without_mcp_session(req)),
+            Plan::Exempt => return self.plain_stream(signing, signer, with_own_headers(req)),
             Plan::Refused(response) => return Ok(OpenStreamResult::Response(response)),
             Plan::Sealed(prepared) => prepared,
             Plan::PlainOnly(refusal) => {

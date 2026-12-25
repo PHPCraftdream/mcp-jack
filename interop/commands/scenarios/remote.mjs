@@ -60,7 +60,7 @@ function checkRequest(request, { server, caller, extra, raw }) {
   ensure(verifySig(caller.public_key, signing, parsed.sig), 'request signature does not verify');
   auth[1] = auth[1].replace(parsed.nonce, '<nonce>').replace(`ts=${parsed.ts}`, 'ts=<ts>').replace(parsed.sig, '<sig>');
   const host = header('host');
-  if (host?.[1] === `127.0.0.1:${server.port}`) host[1] = '<host>';
+  if (host?.[1] === server.authority) host[1] = '<host>';
   const length = header('content-length');
   if (length?.[1] === String(body.length)) length[1] = '<length>';
   if (extra) request.body = extra(request.body, parsed);
@@ -90,10 +90,10 @@ export function expectedRequest(tool, args, { caller = KEYS.alice, modern = fals
  * One command against one scripted answer. `reply(args)` builds the answer
  * from the request arguments. `encrypted` is the enc1 side of encryption.mjs.
  */
-export async function exchange(run, command, { reply, overrides = {}, caller = KEYS.alice, extra, expect, at, encrypted } = {}) {
+export async function exchange(run, command, { reply, overrides = {}, caller = KEYS.alice, extra, expect, at, encrypted, host } = {}) {
   const plainHandler = (request) => reply(argumentsOf(request));
   const handler = encrypted ? encrypted.handler(plainHandler) : plainHandler;
-  const server = at?.server ?? await run.server(handler);
+  const server = at?.server ?? await run.server(handler, host === undefined ? {} : { host });
   server.handler = handler;
   const path = at?.config ?? client(run, server, { overrides, key: caller.seed });
   const observation = await run.exec([command[0], '--config', path, ...command.slice(1)], { server });

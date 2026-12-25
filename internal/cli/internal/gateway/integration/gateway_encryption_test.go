@@ -7,7 +7,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
+	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,6 +28,38 @@ import (
 // A gateway with encryption hands the upstream the decrypted request, and keeps
 // its legacy header policy for what arrived inside the envelope.
 func TestGatewayEncryption(t *testing.T) {
+	t.Run("loopback", func(t *testing.T) { gatewayEncryption(t, modernFreeLoopbackAddress(t)) })
+	// The gateway's own port on the network: plain HTTP and no certificate.
+	t.Run("network", func(t *testing.T) { gatewayEncryption(t, freeNetworkAddress(t)) })
+}
+
+// freeNetworkAddress is a free port on an address other hosts could dial.
+func freeNetworkAddress(t *testing.T) string {
+	t.Helper()
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addresses {
+		network, ok := a.(*net.IPNet)
+		if !ok || network.IP.IsLoopback() || network.IP.To4() == nil {
+			continue
+		}
+		listener, err := net.Listen("tcp", net.JoinHostPort(network.IP.String(), "0"))
+		if err != nil {
+			continue
+		}
+		defer listener.Close()
+		return listener.Addr().String()
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatal("no network address besides loopback")
+	}
+	t.Skip("no network address besides loopback")
+	return ""
+}
+
+func gatewayEncryption(t *testing.T, listen string) {
 	dir := clitest.PrivateDir(t)
 	const requestBody = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{}}}`
 	socket := clitest.UnixUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +70,6 @@ func TestGatewayEncryption(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
 	}))
-	listen := modernFreeLoopbackAddress(t)
 	gatewayPublic, gatewayPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

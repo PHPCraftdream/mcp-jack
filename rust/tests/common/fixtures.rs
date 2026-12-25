@@ -499,6 +499,9 @@ pub struct UrlPolicyCase {
     /// only: Rust has no parser and must accept every allow=true row.
     #[serde(default)]
     pub parse_reject: Vec<String>,
+    /// A refused row that a client requiring encryption accepts.
+    #[serde(default)]
+    pub allow_encrypted: bool,
 }
 
 /// client-url-policy.json: the normative table of the client URL policy.

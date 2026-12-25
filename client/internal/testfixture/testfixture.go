@@ -17,6 +17,8 @@ type URLPolicyCase struct {
 	URL         string   `json:"url"`
 	Allow       bool     `json:"allow"`
 	ParseReject []string `json:"parse_reject"`
+	// AllowEncrypted marks a refused row that required encryption admits.
+	AllowEncrypted bool `json:"allow_encrypted"`
 }
 
 // GoParseRejects reports whether the fixture row is flagged as rejected by

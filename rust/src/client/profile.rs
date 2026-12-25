@@ -9,6 +9,7 @@ use crate::client::error::ClientError;
 use crate::client::rpc::{Client, RpcClientBuilder};
 use crate::client::signer::Signer;
 use crate::client::transport::Transport;
+use crate::encryption::Encryption;
 
 /// A client configuration document. Go: dec.DisallowUnknownFields() is
 /// covered by `deny_unknown_fields`.
@@ -40,14 +41,12 @@ pub fn load_profile(text: &str) -> Result<Profile, ClientError> {
 /// Enforces spec 01 sections 3 and 6 field rules (Go: validateProfile, in
 /// the same order).
 fn validate_profile(p: &Profile) -> Result<(), ClientError> {
-    // Full client URL policy (https for non-loopback hosts) at profile load.
-    crate::client::url::check(&p.url).map_err(|r| match r {
-        crate::client::url::UrlRefusal::Malformed => ClientError::Client(
+    // A profile does not hold the encryption mode, so http to another host is
+    // judged by the client that uses it.
+    crate::client::url::check_syntax(&p.url).map_err(|_| {
+        ClientError::Client(
             "jack client: profile url must be an absolute http/https URL with a host".to_string(),
-        ),
-        crate::client::url::UrlRefusal::HttpsRequired => {
-            ClientError::Client(format!("jack client: profile url: {}", r.message()))
-        }
+        )
     })?;
     if p.aud.is_empty() {
         return Err(ClientError::Client(
@@ -106,7 +105,9 @@ impl Profile {
 impl Client {
     /// Builds a Client from a validated profile (Go's NewClientFromProfile:
     /// referenced by profile_test.go but not defined in the Go package —
-    /// this port defines it).
+    /// this port defines it). Encryption is off until [`Client::with_encryption`];
+    /// an `http` URL of another host is accepted here, but every request to it
+    /// fails unless that mode is [`Encryption::Required`].
     pub fn from_profile(
         profile: &Profile,
         signer: Arc<dyn Signer>,
@@ -121,7 +122,10 @@ impl Client {
             server_key,
             transport,
         )
+        // Only for the URL check of the builder.
+        .encryption(Encryption::Required)
         .try_build()
+        .map(|client| client.with_encryption(Encryption::Off))
     }
 }
 
@@ -210,13 +214,6 @@ mod tests {
                 ),
             ),
             (
-                "url plain http to a remote host",
-                doc(&p).replace(
-                    &format!("\"url\":\"{url_value}\""),
-                    "\"url\":\"http://svc.example.test/mcp\"",
-                ),
-            ),
-            (
                 "url with userinfo",
                 doc(&p).replace(
                     &format!("\"url\":\"{url_value}\""),
@@ -243,19 +240,14 @@ mod tests {
                 ),
                 "kid not 32-byte base64url" => assert_eq!(
                     err,
-                    ClientError::Client("jack client: profile kid: jack: invalid base64url".to_string())
+                    ClientError::Client(
+                        "jack client: profile kid: jack: invalid base64url".to_string()
+                    )
                 ),
                 "url missing host" | "url with userinfo" => assert_eq!(
                     err,
                     ClientError::Client(
                         "jack client: profile url must be an absolute http/https URL with a host"
-                            .to_string()
-                    )
-                ),
-                "url plain http to a remote host" => assert_eq!(
-                    err,
-                    ClientError::Client(
-                        "jack client: profile url: jack client: https required for non-loopback host (plain http is allowed only for 127.x.y.z or [::1])"
                             .to_string()
                     )
                 ),
