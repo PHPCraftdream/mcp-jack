@@ -416,7 +416,7 @@ const CREDENTIAL_BASE_MUTATIONS = Object.freeze({
   'neg-cred-missing-server-kid': { allow: ['server_kid'], remove: ['server_kid'] },
   'neg-cred-extra-server-private-key': { allow: ['server_private_key'], expect: { server_private_key: '27O5sjd6_PRkCVbNLwEbIwxpfh0DZCURwFI9lWF-UHE' } },
   'neg-cred-server-kid-mismatch': { allow: ['server_kid'], expect: { server_kid: 'TXF9TkhWm8UNPD-pk0NiJtux3ecJ69fMW8J9_YBDGNs' } },
-  'neg-cred-bad-url': { allow: ['url'], expect: { url: 'http://svc.example.test' } },
+  'neg-cred-bad-url': { allow: ['url'], expect: { url: 'http://user@svc.example.test' } },
   'neg-cred-empty-aud': { allow: ['aud'], expect: { aud: '' } },
   'neg-escaped-url-slash': { allow: [] },
   'neg-cred-client-key-noncanonical': { allow: ['client_key'], inner: 'noncanonical' },

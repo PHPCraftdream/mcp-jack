@@ -1,6 +1,6 @@
 # Encryption matrix: program contract
 
-`interop/encryption/matrix.mjs` runs the client program of each SDK against the server program of each SDK and checks the acceptance points 2 to 6 of [session-encryption](../../spec/candidate/session-encryption.md) section 9. Between them stands a relay that records every byte and can change an answer.
+`interop/encryption/matrix.mjs` runs the client program of each SDK against the server program of each SDK and checks the acceptance points 2 to 6 and 8 of [session-encryption](../../spec/candidate/session-encryption.md) section 9. Between them stands a relay that records every byte and can change an answer. In the `port/*` scenarios the relay listens on a network address of the machine instead of 127.0.0.1, so the client talks plain HTTP to another host; they need an IPv4 address besides loopback.
 
 ```sh
 node interop/encryption/matrix.mjs [--servers go,rust,typescript] [--clients go,rust,typescript] [--scenario <id prefix>] [--list]

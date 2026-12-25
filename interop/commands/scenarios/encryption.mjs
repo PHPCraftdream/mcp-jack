@@ -6,6 +6,7 @@ import {
 } from '../../../spec/tools/enc1/reference.mjs';
 import { inviteKeyOf, kidOf, parseAuth, strictB64u } from '../../../spec/tools/reference-verifier.mjs';
 import { AUD, KEYS, created, ensure, refusal } from '../lib.mjs';
+import { externalAddress } from '../server.mjs';
 import {
   INVITE_CODE, enrollExtra, enrollSetup, exchange, expectedRequest, failureBody, inviteAnswer, result, rotate, signed, simpleCommands,
 } from './remote.mjs';
@@ -283,6 +284,27 @@ const sharedDeadline = {
   },
 };
 
+/** A server on a network address of this machine: plain HTTP, no certificate. */
+function portScenarios() {
+  const whoami = (id, overrides, expect) => ({
+    id: `encryption/port/${id}`,
+    async run(run) {
+      const spec = simpleCommands(run).whoami;
+      const encrypted = overrides.encryption === 'required' ? encryptedServer() : undefined;
+      await exchange(run, spec.cli, {
+        overrides, encrypted, host: externalAddress(), reply: () => signed(result(spec.answer)), expect: expect(spec),
+      });
+    },
+  });
+  const refused = () => refusal('config');
+  return [
+    whoami('required', settings('required'), (spec) => ({ stdout: spec.output, requests: encryptedRequests(expectedRequest(spec.tool, spec.args)) })),
+    whoami('optional', settings('optional'), refused),
+    whoami('off', settings('off'), refused),
+    whoami('absent', {}, refused),
+  ];
+}
+
 export function encryptionScenarios() {
-  return [...successScenarios(), ...openingScenarios(), ...answerScenarios(), sharedDeadline];
+  return [...successScenarios(), ...openingScenarios(), ...answerScenarios(), ...portScenarios(), sharedDeadline];
 }
