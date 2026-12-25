@@ -400,7 +400,7 @@ function importCredentialDocument(input: Uint8Array): CredentialData {
     fail("wrong_field_type", "aud", aud.length);
   }
   try {
-    checkDestination(url);
+    checkDestination(url, "required"); // the client that uses it knows the mode
   } catch {
     fail("bad_url", "url");
   }
@@ -469,7 +469,7 @@ function validateIdentityTuple(input: unknown, mismatch: boolean): ValidatedIden
     reject("wrong_field_type", "server_kid");
   }
   try {
-    checkDestination(url);
+    checkDestination(url, "required"); // the client that uses it knows the mode
   } catch {
     reject("bad_url", "url");
   }

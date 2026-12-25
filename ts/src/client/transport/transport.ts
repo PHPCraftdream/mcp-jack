@@ -7,7 +7,7 @@ import { STREAM_ACCEPT_HEADER, STREAM_SCHEME } from "../../stream/codes.js";
 import { randomNonce, signRequest, verifyResponse } from "../signing/auth.js";
 import type { Clock, NonceSource } from "../signing/auth.js";
 import type { Signer } from "../signing/signer.js";
-import { checkDestination } from "./url-policy.js";
+import { checkCredentialHeaders, checkDestination } from "./url-policy.js";
 import { RedirectRefusedError } from "../errors.js";
 // Type-only, so the config field adds no runtime edge; the re-emitting path of
 // spec 05 section 6.1 is the one value this module takes from the stream client.
@@ -417,9 +417,10 @@ export async function exchangeSigned(
   init: SigningFetchInit | undefined,
   options: ExchangeOptions,
 ): Promise<Exchange> {
-  checkDestination(rawDestination(input));
   const store = sessionsOf(config);
+  checkDestination(rawDestination(input), store?.mode);
   const normalized = await normalizeInput(input, init);
+  checkCredentialHeaders(normalized.url, normalized.headers);
   options.link(normalized.forwarded.signal);
   const refused = store === undefined ? undefined : methodRefusal(store, normalized.method);
   if (refused !== undefined) {
@@ -533,7 +534,7 @@ async function refuseRedirected(resp: Response, requested: string): Promise<void
  * Client URL policy: before anything else (before the body is read and before
  * any signer, nonce or fetchImpl is touched) the destination is checked by
  * checkDestination: https for any host, http only for a literal 127.x.y.z or
- * [::1]; otherwise DestinationRefusedError is thrown. Percent escapes are
+ * [::1] or, without credential headers, with `encryption` "required"; otherwise DestinationRefusedError is thrown. Percent escapes are
  * refused in the authority only (which also refuses zone IDs); percent-encoded
  * path and query bytes are accepted and signed as given. The policy sees a string
  * input as given; a URL input is checked on its serialised `.href` and a

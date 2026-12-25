@@ -107,7 +107,7 @@ export class Client {
 
   constructor(config: ClientConfig) {
     // Policy on the raw string first, before any URL parsing or normalisation.
-    checkDestination(config.baseUrl);
+    checkDestination(config.baseUrl, config.encryption);
     let base: URL;
     try {
       base = new URL(config.baseUrl);

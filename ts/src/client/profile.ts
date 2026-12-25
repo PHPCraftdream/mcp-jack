@@ -59,8 +59,9 @@ export function validateProfile(p: Profile): void {
   if (scheme === null || p.url.length === scheme[0].length || "/?#".includes(p.url.charAt(scheme[0].length))) {
     throw new Error("jack client: profile url must be an absolute http/https URL with a host");
   }
-  // Client URL policy on the raw string (https any host; http loopback literals only).
-  checkDestination(p.url);
+  // Client URL policy on the raw string. A profile does not hold the encryption
+  // mode, so http to another host is judged by the client that uses it.
+  checkDestination(p.url, "required");
   let u: URL;
   try {
     u = new URL(p.url);

@@ -69,7 +69,6 @@ function pin(members: Members, keyName: string, kidName: string): { key: Uint8Ar
 export function parseClientConfig(bytes: Uint8Array): ClientConfig {
   const members = document(bytes, ["endpoint", "aud", "server_public_key", "server_kid", "key_file", "key_format", "call_timeout_ms"], ["era", "encryption"]);
   const endpoint = textMember(members, "endpoint");
-  checkDestination(endpoint);
   new URL(endpoint); // refuses what the string policy lets through and cannot be dialled
   const aud = textMember(members, "aud");
   const server = pin(members, "server_public_key", "server_kid");
@@ -77,6 +76,7 @@ export function parseClientConfig(bytes: Uint8Array): ClientConfig {
   const era = members.has("era") ? textMember(members, "era") : "legacy";
   const encryption = members.has("encryption") ? textMember(members, "encryption") : "off";
   if (encryption !== "off" && encryption !== "optional" && encryption !== "required") refuseDocument();
+  checkDestination(endpoint, encryption);
   if (aud === "" || (keyFormat !== "raw-seed" && keyFormat !== "private-envelope" && keyFormat !== "credential") ||
     (era !== "legacy" && era !== "modern" && era !== "auto")) refuseDocument();
   return { endpoint, aud, serverKey: server.key, serverPublicKey: server.publicKey, serverKid: server.kid,

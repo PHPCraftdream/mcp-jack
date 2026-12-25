@@ -60,7 +60,7 @@ export class RotationHTTPClient {
       const snapshot = store.snapshot().snapshot;
       this.profile = Object.freeze({ binding: snapshot.binding, window: snapshot.window, checkpoint: snapshot.checkpoint });
       const raw = this.profile.binding.endpoint;
-      checkDestination(raw);
+      checkDestination(raw, mode);
       this.endpoint = new URL(raw);
       const authority = /^[A-Za-z]+:\/\/[^/?#]+/.exec(raw)?.[0];
       if (authority === undefined) throw requestError("rotation_state_unknown");

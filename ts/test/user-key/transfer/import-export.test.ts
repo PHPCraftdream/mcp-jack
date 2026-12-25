@@ -228,7 +228,7 @@ test("row 3: issuance is byte-deterministic with a fixed random source and has n
     "invalid_public_key",
     "invalid server public key config",
   );
-  expectClass(() => issueUserKeyCredential({ ...svcTuple, url: "http://svc.example.test" }, first.source), "bad_url", "bad url config");
+  expectClass(() => issueUserKeyCredential({ ...svcTuple, url: "http://user@svc.example.test" }, first.source), "bad_url", "bad url config");
 });
 
 test("row 3/8: exportCredential returns fresh equal copies; mutating the ORIGINAL buffer leaves everything else unchanged", () => {

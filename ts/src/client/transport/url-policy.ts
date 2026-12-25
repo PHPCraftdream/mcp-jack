@@ -1,4 +1,6 @@
 /** Client destination-URL policy (spec 01 section 1; docs/design/interop.md section 9; table: spec/fixtures/client-url-policy.json). */
+import { Code, JackError } from "../../core/errors.js";
+import type { EncryptionMode } from "../../enc1/mode.js";
 import { DestinationRefusedError } from "../errors.js";
 
 const HOST_CHARS = /^[A-Za-z0-9._-]+$/;
@@ -48,8 +50,12 @@ function isLoopbackIPv4(host: string): boolean {
  * bytes, `localhost` aliases and every non-canonical IP spelling are refused.
  * Path, query and fragment are not inspected beyond the byte rule, so
  * percent-encoded path/query bytes stay accepted and are signed as given.
+ *
+ * With `encryption` "required" http is accepted for any well-formed host,
+ * because the content is encrypted and the server is known by its key
+ * (spec/candidate/session-encryption.md section 5.5).
  */
-export function checkDestination(raw: string): void {
+export function checkDestination(raw: string, encryption: EncryptionMode = "off"): void {
   if (typeof raw !== "string" || raw === "") {
     throw new DestinationRefusedError("empty url");
   }
@@ -127,7 +133,22 @@ export function checkDestination(raw: string): void {
   if (scheme === "https") {
     return;
   }
-  if (!loopback) {
-    throw new DestinationRefusedError("http is only allowed for a literal loopback address (127.x.y.z or [::1]); use https");
+  if (!loopback && encryption !== "required") {
+    throw new DestinationRefusedError("http is only allowed for a literal loopback address (127.x.y.z or [::1]) or with encryption required; use https");
+  }
+}
+
+/**
+ * Refuses the headers that carry credentials when the connection is http to a
+ * host that is not loopback: encryption does not cover them. `raw` has already
+ * passed checkDestination.
+ */
+export function checkCredentialHeaders(raw: string, headers: Headers): void {
+  const name = ["authorization", "proxy-authorization", "cookie"].find((header) => headers.has(header));
+  if (name === undefined) return;
+  try {
+    checkDestination(raw);
+  } catch {
+    throw new JackError(0, Code.ENCRYPTION_REQUIRED, `jack client: the request is not sent: its ${name} header would be readable over http`);
   }
 }

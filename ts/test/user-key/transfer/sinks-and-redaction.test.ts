@@ -106,7 +106,7 @@ test("row 6: every fixture case lands on its intended sink with the exact first-
     "neg-cred-extra-server-private-key: added value is exactly keys.json bob.publicKey",
   );
   baselineChecked("neg-cred-server-kid-mismatch", credBaseline, { changed: { server_kid: (doc) => doc["server_kid"] === alice.kid } });
-  baselineChecked("neg-cred-bad-url", credBaseline, { changed: { url: (doc) => doc["url"] === "http://svc.example.test" } });
+  baselineChecked("neg-cred-bad-url", credBaseline, { changed: { url: (doc) => doc["url"] === "http://user@svc.example.test" } });
   baselineChecked("neg-cred-empty-aud", credBaseline, { changed: { aud: (doc) => doc["aud"] === "" } });
   baselineChecked("neg-escaped-url-slash", credBaseline);
   assert.ok(must(negCase("neg-escaped-url-slash").envelope, "neg-escaped-url-slash envelope").includes("https:\\/\\/svc"), "neg-escaped-url-slash: raw envelope contains escaped solidus spelling");
