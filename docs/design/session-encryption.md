@@ -27,10 +27,11 @@ The zero value is off, and an unknown mode is a construction error. Session limi
 
 1. Encryption sits in the signing transport, the layer official MCP clients are plugged into, so every caller gets it: the RPC client, streams, rotation, the bridge and the commands.
 2. A session belongs to one signer `kid`, `aud` and endpoint. A per-request signer never uses a session of another key. Concurrent first requests share one opening.
-3. The two exempt calls of section 5.3 are recognised from the body the SDK is about to sign, not from a caller's hint. Any `jack.enroll` goes out in the clear.
+3. The two exempt calls of section 5.3 are recognised from the body the SDK is about to sign, not from a caller's hint, and only when it holds exactly their own arguments.
 4. With `required`, a refused request causes no signature by the caller's key and no network activity, apart from the opening of a session.
 5. The mode `optional` remembers a verified "not supported" for the session lifetime of 3600 s, then asks again.
 6. A cancelled caller does not break an opening other callers wait for.
+7. `http` to a non-loopback host needs the mode `required` (section 5.5 of the spec). The check runs before any signature, when the client is built and again for every request. Rust's `Client::from_profile` and the rotation clients of Go and Rust get their mode after construction, so there only the request check applies. In Rust the transports, which do not know the mode, pass only an envelope or an exempt call to such a host.
 
 ## Server rules
 

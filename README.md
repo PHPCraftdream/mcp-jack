@@ -182,7 +182,7 @@ The server can rotate its response-signing key without re-pinning clients. One `
 
 ## Encrypted sessions
 
-Client and server can encrypt MCP bodies, stream messages and `Mcp-*` headers end to end, inside TLS. Each side has one setting, `encryption`:
+Client and server can encrypt MCP bodies, stream messages and `Mcp-*` headers end to end, inside TLS or without it. Each side has one setting, `encryption`:
 
 | Value | Server | Client |
 |---|---|---|
@@ -198,6 +198,24 @@ To force encryption, set `required` on both sides. The server's `required` prote
 
 In the SDKs it is a field or option of the client and of the server; the wrapped handler can ask how a request arrived. Sessions live in memory: after a restart of the server a client opens a new one by itself. Specification: [spec/candidate/session-encryption.md](spec/candidate/session-encryption.md). The construction has had no independent cryptographic review.
 
+### A port without HTTPS
+
+With `required` on the client, `http` works to any host: the content is encrypted under keys that both sides prove with their own Ed25519 keys. No certificate, domain or certificate authority is needed; the client only has to know the server's public key beforehand.
+
+```json
+"listen": "0.0.0.0:8080",
+"encryption": "required"
+```
+
+in `gateway.json`, and in the client configuration:
+
+```json
+"endpoint": "http://192.0.2.10:8080/mcp",
+"encryption": "required"
+```
+
+Without `required` the gateway refuses such a `listen` address and the client refuses such an `endpoint`. A server built with an SDK listens wherever its program binds it, so set `required` there as well. An observer of the network still sees addresses, the path, sizes, times, `kid`, other HTTP headers and the name and public key of an enrollment. The client therefore refuses to send `Authorization`, `Proxy-Authorization` and `Cookie` over such a connection. Use HTTPS where this metadata matters. Webhook delivery always needs `https`.
+
 ## Limitations
 
 | # | Limitation |
@@ -206,7 +224,7 @@ In the SDKs it is a field or option of the client and of the server; the wrapped
 | 2 | One owner of the nonce/ring state per deployment; no cluster or HA mode. |
 | 3 | Legacy gateway profile refuses upstream event-stream answers with signed 501; modern-capable profiles support signed streams only with `Jack-Accept: s1` (see [operations](docs/operations.md)). |
 | 4 | Legacy CLI profile: bounded Streamable HTTP 2025-11-25 entered through stdio, one JSON-RPC object per POST, no sessions, no GET stream. |
-| 5 | Signatures do not cover arbitrary headers and provide no confidentiality. TLS protects the connection; encrypted sessions (off by default) also hide MCP content from a component that terminates TLS, but not `kid`, sizes, timing, status or other HTTP headers. |
+| 5 | Signatures do not cover arbitrary headers and provide no confidentiality. TLS protects the connection, or encrypted sessions (off by default) do, which also hide MCP content from a component that terminates TLS, but not `kid`, sizes, timing, status or other HTTP headers. |
 | 6 | The gateway, bridge and events receiver do not run on Windows; the management commands do. The SDKs are tested on Windows and macOS in CI, and their durable nonce and rotation stores run on Linux (strict profile), on Windows (Windows profile) and on every other platform (portable profile), with no privacy checks outside Linux (the operator protects the store directory). |
 | 7 | Audit delivery is best effort. |
 | 8 | Rust and TypeScript are covered by deterministic property/mutation tests and a shared corpus, not coverage-guided fuzzing (Go has a bounded fuzz campaign). |

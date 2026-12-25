@@ -4,7 +4,7 @@ This file records repository history. The `0.1.0` section below is the current v
 
 ## 0.1.0
 
-- **Encrypted sessions** (`enc1`, [candidate profile](spec/candidate/session-encryption.md)), off by default, in the Go, Rust and TypeScript SDKs, the gateway, the bridge and the management commands. Bodies, signed-stream messages and `Mcp-*` headers are encrypted between client and server, inside TLS; every message stays signed as before.
+- **Encrypted sessions** (`enc1`, [candidate profile](spec/candidate/session-encryption.md)), off by default, in the Go, Rust and TypeScript SDKs, the gateway, the bridge and the management commands. Bodies, signed-stream messages and `Mcp-*` headers are encrypted between client and server; every message stays signed as before. With `required` a client also accepts plain `http` to any host, and `jack gateway` a non-loopback `listen` address: an encrypted port needs only the keys of both sides, no certificate.
   - One setting per side: `off`, `optional` or `required`. A `required` side refuses unencrypted MCP content. An `optional` client goes on unencrypted only after a signed refusal, so an attacker cannot switch encryption off.
   - Session keys come from fresh X25519 keys authenticated by the existing Ed25519 keys; ChaCha20-Poly1305 encrypts. A later theft of a signing key does not decrypt recorded traffic.
   - With `off` no byte on the wire changes. The combination of standard parts is our own and has had no independent cryptographic review.
@@ -127,7 +127,7 @@ This file records repository history. The `0.1.0` section below is the current v
 - One owner of the nonce/ring state per deployment; no cluster or HA mode.
 - The legacy gateway profile (the default) refuses upstream SSE answers with a signed 501; `modern` and `both` sign the stream when a modern request opted in.
 - Bounded MCP profile: legacy Streamable HTTP 2025-11-25 via stdio, one JSON-RPC object per POST, no sessions, no GET stream.
-- Signatures do not cover arbitrary headers and provide no confidentiality; TLS is the transport's job.
+- Signatures do not cover arbitrary headers and provide no confidentiality; that is the job of TLS or of encrypted sessions.
 - On Windows the management commands run; the gateway, bridge and events receiver do not. The SDKs are tested on Windows and their durable stores run there without privacy checks.
 - Audit delivery is best effort.
 - Rust and TypeScript have property/mutation tests and a shared corpus but no coverage-guided fuzzing (Go has a bounded fuzz campaign).

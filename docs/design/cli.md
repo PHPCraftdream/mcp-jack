@@ -147,7 +147,7 @@ Client configuration (all fields required):
 ```
 
 The endpoint is the exact configured client endpoint, including its path/query;
-the SDK applies its public HTTPS/literal-loopback URL policy before networking.
+the SDK applies its public URL policy (HTTPS, literal loopback, or any host with `encryption` `required`) before networking.
 The operator must establish all four tuple fields out of band. A credential's
 embedded identity never supplies trust. Credential loading always calls
 `userkey.ImportCredential(bytes, ExpectedIdentity{...})` with those independently
@@ -226,7 +226,9 @@ Gateway configuration (shown fields required; `native_admin` is optional and def
 
 Termination for remote clients is an external, trusted reverse-proxy deployment;
 configure it to preserve the signed origin-form target and exact body bytes.
-No public plaintext listener or automatic TLS provisioning is supplied.
+With `"encryption": "required"` the gateway may also listen on a non-loopback IP
+address itself, over plain HTTP with encrypted content (session-encryption 5.5).
+No other public listener and no automatic TLS provisioning is supplied.
 
 **Required deployment:** the wrapped application listens ONLY on the configured
 Unix socket, in an owner-controlled 0700 directory, with socket mode 0600, under
