@@ -177,7 +177,7 @@ After authentication (01 steps 1-8) a request that is not an envelope is refused
 - `jack.session.open`;
 - `jack.enroll`, since an unregistered key cannot open a session. It carries no secret (03 section 3.2), but the name and public key are visible.
 
-The client sends the two calls in the clear only when `params` holds the call and nothing else: exactly the arguments of section 3.1 or of 03 section 3.2 with their formats, and at most the `_meta` that [04](../04-modern-profile.md) requires, with empty client capabilities. Any other call of that name is encrypted like an ordinary one. Neither exempt call carries `Mcp-Session-Id`.
+The client sends the two calls in the clear only when `params` holds the call and nothing else: exactly the arguments of section 3.1 or of 03 section 3.2 with their formats, and at most the `_meta` that [04](../04-modern-profile.md) requires, with empty client capabilities. Any other call of that name is encrypted like an ordinary one. The message has no member besides `jsonrpc`, `id`, `method` and `params`, and `id` is a non-negative integer below 2^53. An exempt call carries no `Mcp-*` header except a correct `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`, so in particular no `Mcp-Session-Id`; the client drops the others.
 
 The refusal protects the server's answers and stops misconfigured clients. It cannot take back a request that a client has already sent in the clear; only the client's own `required` prevents that.
 
@@ -193,9 +193,9 @@ A server can offer an encrypted port with nothing but its own Ed25519 key. The c
 
 - A client MAY send to an `http` URL of a non-loopback host only when its mode is `required`. With `off` and `optional` it MUST refuse such a URL locally, before signing and before any network call: an `optional` client could end up sending in the clear.
 - The mode MUST NOT be lowered while such a URL is in use, and a missing server key is an error.
-- Outer headers are not encrypted. Over such a connection the client MUST refuse locally a request that carries `Authorization`, `Proxy-Authorization` or `Cookie`, on the opening request too. It refuses instead of dropping the header, so that the caller learns of it. Other headers of the application are sent as they are and are readable.
+- Outer headers are not encrypted. Over such a connection the client MUST refuse locally a request that carries `Authorization`, `Proxy-Authorization` or `Cookie`, on the opening request too. It refuses instead of dropping the header, so that the caller learns of it. The same holds for such a trailer and for the password of an `http` proxy the SDK can see. A client that keeps cookies MUST ignore `Set-Cookie` there, since anyone on the path can add it. Other headers of the application are sent as they are and are readable.
 - A profile or a transfer credential MAY name such a URL, since neither holds the mode. The check is made when the client is built and again for every request.
-- A server that is itself reachable over plain HTTP from other hosts SHOULD use `required`. `jack gateway` MUST refuse a non-loopback `listen` address in any other mode.
+- A server that is itself reachable over plain HTTP from other hosts SHOULD use `required`. `jack gateway` MUST refuse a non-loopback `listen` address in any other mode, and there limits the connections and calls of one source address.
 - A redirect is refused as everywhere, and an `https` URL never falls back to `http`.
 
 An observer of such a connection sees what section 1 lists as visible, which TLS would have hidden: target, status, `kid`, times, sizes, other headers, and the name and public key of an enrollment. An attacker on the path can block or delay messages, but cannot read or change the content or stand in for the server. Webhooks ([06](../06-webhooks.md)) are a separate channel and stay on `https`.

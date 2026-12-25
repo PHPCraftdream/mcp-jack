@@ -231,7 +231,7 @@ fn fixture_validate_base_url_and_request_target() {
             ));
         }
         n_validate += 1;
-        if request_target(&c.url).is_ok() != c.allow {
+        if request_target(&c.url).is_ok() != (c.allow || c.allow_encrypted) {
             failures.push(format!(
                 "{}: request_target({:?}) allow={}",
                 c.name, c.url, c.allow

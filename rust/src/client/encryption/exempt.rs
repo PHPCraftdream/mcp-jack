@@ -31,15 +31,15 @@ fn is_exempt_meta(meta: &Value) -> bool {
 }
 
 /// The `arguments` of an exempt call, whose `params` hold nothing else than its
-/// name and, in the modern form only, `_meta`.
-fn only_arguments(params: &Value, modern: bool) -> Option<&Value> {
-    let names: &[&str] = if modern {
-        &["_meta", "arguments", "name"]
-    } else {
-        &["arguments", "name"]
+/// name and at most `_meta`.
+fn only_arguments(params: &Value) -> Option<&Value> {
+    let allowed = match params.get("_meta") {
+        Some(meta) => {
+            is_exempt_meta(meta) && exactly(params, &["_meta", "arguments", "name"]).is_some()
+        }
+        None => exactly(params, &["arguments", "name"]).is_some(),
     };
-    let params = exactly(params, names)?;
-    (!modern || is_exempt_meta(&params["_meta"])).then(|| &params["arguments"])
+    allowed.then(|| &params["arguments"])
 }
 
 fn holds_bytes(value: &Value, size: usize) -> bool {
@@ -74,8 +74,13 @@ pub(super) fn is_exempt(request: &HttpRequest) -> bool {
     let Ok(message) = serde_json::from_slice::<Value>(&request.body) else {
         return false;
     };
+    let bare = exactly(&message, &["id", "jsonrpc", "method", "params"])
+        .is_some_and(|m| m["id"].as_u64().is_some_and(|id| id < 1 << 53));
+    if !bare {
+        return false;
+    }
     let params = &message["params"];
-    let arguments = only_arguments(params, request.header("Mcp-Method").is_some());
+    let arguments = only_arguments(params);
     match params["name"].as_str() {
         Some("jack.enroll") => arguments.is_some_and(is_enrollment),
         Some("jack.session.open") => arguments.is_some_and(is_opening),
@@ -83,11 +88,30 @@ pub(super) fn is_exempt(request: &HttpRequest) -> bool {
     }
 }
 
-/// An exempt call never carries the MCP session id (spec section 3.1); headers
-/// are unsigned, so it is dropped before signing.
-pub(super) fn without_mcp_session(mut request: HttpRequest) -> HttpRequest {
-    request
-        .headers
-        .retain(|(name, _)| !name.eq_ignore_ascii_case("Mcp-Session-Id"));
+/// The form of an MCP protocol version, `YYYY-MM-DD`.
+fn is_date(value: &str) -> bool {
+    value.len() == 10
+        && value.bytes().enumerate().all(|(at, byte)| match at {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+/// Keeps of the `Mcp-*` headers only those that describe the exempt call itself:
+/// nothing else of the caller, an MCP session id least of all, may be readable
+/// (spec section 5.3). Headers are unsigned, so they are dropped before signing.
+pub(super) fn with_own_headers(mut request: HttpRequest) -> HttpRequest {
+    let tool = serde_json::from_slice::<Value>(&request.body)
+        .ok()
+        .and_then(|message| message["params"]["name"].as_str().map(str::to_owned));
+    request.headers.retain(|(name, value)| {
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            "mcp-method" => value == "tools/call",
+            "mcp-name" => Some(value) == tool.as_ref(),
+            "mcp-protocol-version" => is_date(value),
+            _ => !name.starts_with("mcp-"),
+        }
+    });
     request
 }

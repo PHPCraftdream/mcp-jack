@@ -23,7 +23,7 @@ use crate::client::transport::{
 use crate::client::url::{self, UrlRefusal};
 use crate::encryption::Encryption;
 use crate::error::codes;
-use exempt::{is_exempt, without_mcp_session};
+use exempt::{is_exempt, with_own_headers};
 use session::{local_error, open_answer, Answer, Opening, Prepared, Session};
 
 /// How long an `optional` client remembers a verified "not supported".
@@ -67,16 +67,27 @@ fn unavailable() -> TransportError {
 }
 
 /// The URL policy for one request on the wire. `http` to another host may carry
-/// only an envelope or one of the two exempt calls (spec section 5.5). The mode is
-/// not known here, so the request itself has to show that it is protected.
+/// only an envelope or one of the two exempt calls (spec section 5.5), and beside
+/// them no `Mcp-*` header that belongs inside. A transport does not know the mode;
+/// the callers that do check it first.
 pub(crate) fn check_destination(req: &HttpRequest) -> Result<(), TransportError> {
     match url::check(&req.url) {
         Ok(_) => Ok(()),
-        Err(UrlRefusal::HttpsRequired) if is_envelope(&req.body) || is_exempt(req) => {
-            check_credentials(req)
-        }
+        Err(UrlRefusal::HttpsRequired) if is_protected(req) => check_credentials(req),
         Err(refusal) => Err(TransportError::Client(refusal.message().to_owned())),
     }
+}
+
+fn is_protected(req: &HttpRequest) -> bool {
+    let carries = |prefix: &str| {
+        req.headers
+            .iter()
+            .any(|(name, _)| name.to_ascii_lowercase().starts_with(prefix))
+    };
+    if is_envelope(&req.body) {
+        return req.method == "POST" && !carries("mcp-");
+    }
+    is_exempt(req) && !carries("mcp-session-id")
 }
 
 /// Encryption does not cover the outer headers, so none that carries a
@@ -277,7 +288,7 @@ pub(crate) fn one_shot<T: Transport>(
         return wire.plain(request);
     }
     if is_exempt(&request) {
-        return wire.plain(without_mcp_session(request));
+        return wire.plain(with_own_headers(request));
     }
     let prepared = Prepared::new(&request)?;
     let opening = Opening::new()?;
@@ -371,7 +382,7 @@ impl ClientEncryption {
         request: HttpRequest,
     ) -> Result<OpenStreamResult, TransportError> {
         let url = request.url.clone();
-        let result = signing.open_stream_as(signer, request)?;
+        let (result, _) = signing.signed_open_stream(signer, request, None)?;
         if let OpenStreamResult::Response(response) = &result {
             self.heed(&url, response);
         }
@@ -468,7 +479,7 @@ impl ClientEncryption {
     ) -> Result<HttpResponse, TransportError> {
         let prepared = match self.plan(&req, wire.now())? {
             Plan::Plain => return self.plain(wire, req),
-            Plan::Exempt => return self.plain(wire, without_mcp_session(req)),
+            Plan::Exempt => return self.plain(wire, with_own_headers(req)),
             Plan::Refused(response) => return Ok(response),
             Plan::Sealed(prepared) => prepared,
             Plan::PlainOnly(refusal) => {
@@ -526,7 +537,7 @@ impl ClientEncryption {
         };
         let prepared = match self.plan(&req, wire.now())? {
             Plan::Plain => return self.plain_stream(signing, signer, req),
-            Plan::Exempt => return self.plain_stream(signing, signer, without_mcp_session(req)),
+            Plan::Exempt => return self.plain_stream(signing, signer, with_own_headers(req)),
             Plan::Refused(response) => return Ok(OpenStreamResult::Response(response)),
             Plan::Sealed(prepared) => prepared,
             Plan::PlainOnly(refusal) => {

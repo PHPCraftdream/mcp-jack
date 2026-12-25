@@ -214,7 +214,7 @@ in `gateway.json`, and in the client configuration:
 "encryption": "required"
 ```
 
-Without `required` the gateway refuses such a `listen` address and the client refuses such an `endpoint`. A server built with an SDK listens wherever its program binds it, so set `required` there as well. An observer of the network still sees addresses, the path, sizes, times, `kid`, other HTTP headers and the name and public key of an enrollment. The client therefore refuses to send `Authorization`, `Proxy-Authorization` and `Cookie` over such a connection. Use HTTPS where this metadata matters. Webhook delivery always needs `https`.
+Without `required` the gateway refuses such a `listen` address and the client refuses such an `endpoint`. A server built with an SDK listens wherever its program binds it, so set `required` there as well. An observer of the network still sees addresses, the path, sizes, times, `kid`, other HTTP headers and the name and public key of an enrollment. The client therefore refuses to send `Authorization`, `Proxy-Authorization` and `Cookie` over such a connection. Use HTTPS where this metadata matters. No proxy protects such a port from floods: the gateway limits what one address can take, but put a firewall in front of a port open to the Internet. Webhook delivery always needs `https`.
 
 ## Limitations
 

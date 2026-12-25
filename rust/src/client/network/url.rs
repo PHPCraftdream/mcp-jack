@@ -69,16 +69,10 @@ pub(crate) fn check_syntax(url: &str) -> Result<(), UrlRefusal> {
 }
 
 /// Extracts the origin-form request target (path plus ?query, no fragment)
-/// from a URL accepted by the policy, byte-for-byte as configured (spec 01
-/// section 3.1). An empty path becomes "/". The policy is applied first, so a
-/// refused URL never yields a target.
+/// from a URL, byte-for-byte as configured (spec 01 section 3.1). An empty path
+/// becomes "/". A URL that no encryption mode accepts yields no target; whether
+/// this client may use the URL is a separate check.
 pub fn request_target(url: &str) -> Result<String, ClientError> {
-    check(url)?;
-    target(url)
-}
-
-/// [`request_target`] of a URL whose mode is checked elsewhere.
-pub(crate) fn target(url: &str) -> Result<String, ClientError> {
     let (remainder, _) = split(url)?;
     // The request target is path?query with the fragment cut. An empty path
     // becomes "/"; a query-only URL becomes "/?query".
@@ -237,11 +231,9 @@ mod tests {
     fn expect_https_required(url: &str) {
         let err = validate_base_url(url).expect_err("must be rejected");
         assert_eq!(err.to_string(), HTTPS_REQUIRED, "{url:?}");
-        assert_eq!(
-            request_target(url),
-            Err(ClientError::Client(HTTPS_REQUIRED.to_string())),
-            "request_target must fail too: {url:?}"
-        );
+        assert!(check_mode(url, Encryption::Optional).is_err(), "{url:?}");
+        assert_eq!(check_mode(url, Encryption::Required), Ok(()), "{url:?}");
+        assert!(request_target(url).is_ok(), "{url:?}");
     }
 
     #[test]

@@ -31,7 +31,7 @@ The zero value is off, and an unknown mode is a construction error. Session limi
 4. With `required`, a refused request causes no signature by the caller's key and no network activity, apart from the opening of a session.
 5. The mode `optional` remembers a verified "not supported" for the session lifetime of 3600 s, then asks again.
 6. A cancelled caller does not break an opening other callers wait for.
-7. `http` to a non-loopback host needs the mode `required` (section 5.5 of the spec). The check runs before any signature, when the client is built and again for every request. Rust's `Client::from_profile` and the rotation clients of Go and Rust get their mode after construction, so there only the request check applies. In Rust the transports, which do not know the mode, pass only an envelope or an exempt call to such a host.
+7. `http` to a non-loopback host needs the mode `required` (section 5.5 of the spec). The check runs before any signature, when the client is built and again for every request. Rust's `Client::from_profile` and the rotation clients of Go and Rust get their mode after construction, so there only the request check applies. In Rust `SigningTransport` alone is a client without encryption and refuses such a host; `HttpTransport`, which does not know the mode, passes only an envelope or an exempt call.
 
 ## Server rules
 

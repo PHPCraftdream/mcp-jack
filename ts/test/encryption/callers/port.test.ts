@@ -5,6 +5,7 @@ import { DestinationRefusedError } from "../../../src/client/errors.js";
 import { Client } from "../../../src/client/rpc.js";
 import { openSignedStream } from "../../../src/client/stream/session.js";
 import { createSigningFetch } from "../../../src/client/transport/transport.js";
+import { encodeBase64URL } from "../../../src/core/encoding.js";
 import type { Signer } from "../../../src/client/index.js";
 import { ALICE, BOB, MARKER, call, world } from "../support.js";
 
@@ -68,4 +69,50 @@ test("enc1 port: a wrong server key ends after the opening", async (context) => 
   await assert.rejects(client.callTool("echo", { text: MARKER }), { code: "unknown_server_key" });
   assert.deepEqual(w.received.map((r) => r.kind), ["open"]);
   assert.equal(w.executed.length, 0);
+});
+
+const ENROLLMENT = { invite_key: encodeBase64URL(Buffer.alloc(32, 1)), invite_proof: encodeBase64URL(Buffer.alloc(64, 2)), name: "newbie",
+  public_key: encodeBase64URL(Buffer.alloc(32, 3)) };
+
+test("enc1 port: an enrollment needs no session, and only itself is readable", async (context) => {
+  const w = await world(context, { encryption: "required" });
+  const { fetchImpl } = remote(w.endpoint);
+  const { signer, signs } = counting();
+  const init = (body: string) => ({ method: "POST", body, headers: { "content-type": "application/json", "mcp-session-id": MARKER,
+    "mcp-param-text": MARKER, "mcp-name": MARKER } });
+  const enrollment = call("jack.enroll", ENROLLMENT).toString();
+  for (const encryption of ["off", "optional"] as const) {
+    const send = createSigningFetch({ ...w.config(ALICE, encryption), signer }, fetchImpl);
+    await assert.rejects(send(REMOTE, init(enrollment)), DestinationRefusedError);
+  }
+  assert.deepEqual([signs(), w.received.length], [0, 0]);
+  const required = createSigningFetch(w.config(ALICE, "required"), fetchImpl);
+  // The key is registered already; only the way the call went matters.
+  await required(REMOTE, init(enrollment));
+  assert.deepEqual(w.received.map((r) => r.kind), ["tools/call jack.enroll"]);
+  assert.ok(!JSON.stringify(w.received[0]?.headers).includes(MARKER));
+  const message = JSON.parse(enrollment) as object;
+  for (const other of [{ ...message, id: MARKER }, { ...message, note: MARKER }]) {
+    await required(REMOTE, { ...init(JSON.stringify(other)), headers: { "content-type": "application/json" } });
+    assert.equal(w.received.at(-1)?.kind, "envelope");
+  }
+});
+
+test("enc1 port: the caller may reuse its buffer while a session is opened", async (context) => {
+  const w = await world(context, { encryption: "required" });
+  const { fetchImpl } = remote(w.endpoint);
+  const body = new Uint8Array(call("echo", { text: "before" }));
+  const send = createSigningFetch(w.config(ALICE, "required"), (input, init) => {
+    body.fill(0x20);
+    return fetchImpl(input, init);
+  });
+  assert.equal((await send(REMOTE, { method: "POST", headers: { "content-type": "application/json" }, body })).status, 200);
+  assert.ok(w.executed[0]?.body.includes("before"));
+});
+
+test("enc1 port: a GET is answered here", async (context) => {
+  const w = await world(context, { encryption: "required" });
+  const { fetchImpl, sent } = remote(w.endpoint);
+  assert.equal((await createSigningFetch(w.config(ALICE, "required"), fetchImpl)(REMOTE)).status, 405);
+  assert.equal(sent.length, 0);
 });

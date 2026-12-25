@@ -299,6 +299,22 @@ function portScenarios() {
   const refused = () => refusal('config');
   return [
     whoami('required', settings('required'), (spec) => ({ stdout: spec.output, requests: encryptedRequests(expectedRequest(spec.tool, spec.args)) })),
+    {
+      // The first call of a new user: no session is possible yet.
+      id: 'encryption/port/enroll',
+      async run(run) {
+        const inviteFile = enrollSetup(run);
+        await exchange(run, ['enroll', '--invite-file', inviteFile, '--name', 'carol'], {
+          overrides: settings('required'), encrypted: encryptedServer(), extra: enrollExtra('carol'), host: externalAddress(),
+          reply: () => signed(result({ kid: KEYS.alice.kid, name: 'carol', admin: true })),
+          expect: {
+            requests: [expectedRequest('jack.enroll', {
+              invite_key: inviteKeyOf(INVITE_CODE).invite_key, invite_proof: '<proof>', name: 'carol', public_key: KEYS.alice.public_key,
+            })],
+          },
+        });
+      },
+    },
     whoami('optional', settings('optional'), refused),
     whoami('off', settings('off'), refused),
     whoami('absent', {}, refused),

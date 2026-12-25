@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::exempt::{is_exempt, without_mcp_session};
+use super::exempt::{is_exempt, with_own_headers};
 use super::session::Session;
 use super::{ClientEncryption, Encryption};
 use crate::client::transport::HttpRequest;
@@ -51,11 +51,21 @@ fn only_a_well_formed_enrollment_is_exempt() {
     modern["_meta"] = meta();
     assert!(is_exempt(&request(enroll(arguments()), false)));
     assert!(is_exempt(&request(modern.clone(), true)));
-    assert!(
-        !is_exempt(&request(modern.clone(), false)),
-        "_meta in the legacy form"
-    );
-    assert!(!is_exempt(&request(enroll(arguments()), true)), "no _meta");
+    // The headers do not decide: both forms are free of other content.
+    assert!(is_exempt(&request(modern.clone(), false)));
+    assert!(is_exempt(&request(enroll(arguments()), true)));
+    for (member, value) in [
+        ("id", json!("content")),
+        ("id", json!(-1)),
+        ("id", json!(1.5)),
+        ("note", json!("content")),
+    ] {
+        let mut changed = request(enroll(arguments()), false);
+        let mut body: Value = serde_json::from_slice(&changed.body).unwrap();
+        body[member] = value;
+        changed.body = body.to_string().into_bytes();
+        assert!(!is_exempt(&changed), "{member}");
+    }
     for (member, value) in [
         (
             "io.modelcontextprotocol/clientInfo",
@@ -116,7 +126,18 @@ fn only_a_well_formed_opening_is_exempt() {
 
 #[test]
 fn an_exempt_call_drops_the_mcp_session() {
-    let cleaned = without_mcp_session(request(enroll(arguments()), true));
+    let mut request = request(enroll(arguments()), true);
+    for (name, value) in [
+        ("Mcp-Param-Text", "content"),
+        ("mcp-name", "content"),
+        ("MCP-Protocol-Version", "content"),
+        ("X-Other", "kept"),
+    ] {
+        request.headers.push((name.to_owned(), value.to_owned()));
+    }
+    let cleaned = with_own_headers(request);
+    assert_eq!(cleaned.headers.len(), 2);
+    assert!(cleaned.header("X-Other").is_some());
     assert!(cleaned.header("Mcp-Session-Id").is_none());
     assert!(cleaned.header("Mcp-Method").is_some());
 }

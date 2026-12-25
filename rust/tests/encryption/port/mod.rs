@@ -12,6 +12,7 @@ use mcp_jack::client::transport::{
     HttpRequest, OpenStreamResult, SigningTransport, Transport, TransportError,
 };
 use mcp_jack::client::{ClientEra, ClientError, EncryptingTransport, RpcClientBuilder};
+use mcp_jack::encoding::encode_b64url;
 use mcp_jack::encryption::Encryption;
 
 use crate::harness::*;
@@ -69,6 +70,43 @@ fn works_without_a_certificate() {
     }
 }
 
+fn enrollment(url: &str) -> HttpRequest {
+    let mut request = call(url, "jack.enroll", false);
+    request.body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "jack.enroll",
+        "arguments": {
+            "invite_key": encode_b64url(&[1; 32]),
+            "invite_proof": encode_b64url(&[2; 64]),
+            "name": "newbie",
+            "public_key": encode_b64url(&[3; 32]),
+        },
+    }})
+    .to_string()
+    .into_bytes();
+    request
+}
+
+/// The first call of a new client: no session is possible yet.
+#[test]
+fn an_enrollment_goes_out_without_a_session() {
+    let server = Server::start(Options::mode(Encryption::Required));
+    let probe = remote(server.url());
+    let transport = server.transport(probe.clone(), Encryption::Required);
+    let mut request = enrollment(REMOTE);
+    for name in ["Mcp-Session-Id", "Mcp-Param-Text"] {
+        let header = (name.to_owned(), "ARGUMENT-MARKER".to_owned());
+        request.headers.push(header);
+    }
+    // The key is registered already; only the way the call went matters.
+    let _ = transport.round_trip(request);
+    let sent = probe.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(server.arrived(), 1);
+    assert!(sent[0].headers.iter().all(
+        |(name, value)| !name.to_lowercase().starts_with("mcp-") && value != "ARGUMENT-MARKER"
+    ));
+}
+
 #[test]
 fn refused_before_a_signature() {
     let server = Server::start(Options::mode(Encryption::Optional));
@@ -83,9 +121,14 @@ fn refused_before_a_signature() {
         EncryptingTransport::new(signing, mode)
     };
     for mode in [Encryption::Off, Encryption::Optional] {
-        let request = || call(REMOTE, "svc.echo", false);
-        assert!(transport(mode).round_trip(request()).is_err(), "{mode:?}");
-        assert!(transport(mode).open_stream(request()).is_err(), "{mode:?}");
+        // The enrollment too, although `required` sends it in the clear.
+        for request in [call(REMOTE, "svc.echo", false), enrollment(REMOTE)] {
+            assert!(
+                transport(mode).round_trip(request.clone()).is_err(),
+                "{mode:?}"
+            );
+            assert!(transport(mode).open_stream(request).is_err(), "{mode:?}");
+        }
         let built = RpcClientBuilder::new(
             REMOTE,
             AUD,
@@ -110,6 +153,14 @@ fn refused_before_a_signature() {
         ] {
             assert_eq!(transport_code(&error), "encryption_required", "{name}");
         }
+    }
+    // The signing transport alone is a client without encryption.
+    let mut forged = call(REMOTE, "svc.echo", false);
+    forged.body = b"JKE1 ARGUMENT-MARKER".to_vec();
+    for request in [enrollment(REMOTE), forged] {
+        let bare = transport(Encryption::Required);
+        assert!(bare.signing().round_trip(request.clone()).is_err());
+        assert!(bare.signing().open_stream(request).is_err());
     }
     // Lowering the mode of a built client does not open the way.
     let lowered = server
@@ -141,6 +192,19 @@ fn the_wire_refuses_unprotected_content() {
         matches!(&plain, TransportError::Client(m) if m.contains("https required")),
         "{plain:?}"
     );
+    let mut beside = request(b"JKE1....");
+    beside
+        .headers
+        .push(("Mcp-Name".to_owned(), "content".to_owned()));
+    let mut fetched = request(b"JKE1....");
+    fetched.method = "PUT".to_owned();
+    for unprotected in [beside, fetched] {
+        let error = http.round_trip(unprotected).expect_err("unprotected");
+        assert!(
+            matches!(&error, TransportError::Client(m) if m.contains("https required")),
+            "{error:?}"
+        );
+    }
     let sealed = http
         .round_trip(request(b"JKE1...."))
         .expect_err("no server");

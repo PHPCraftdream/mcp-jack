@@ -37,7 +37,9 @@ const OPENING_BYTES: { readonly [name: string]: number } = { public_key: 32 };
 function isExemptCall(tool: string, body: Uint8Array): boolean {
   const enrolling = tool === "jack.enroll";
   if (!enrolling && tool !== "jack.session.open") return false;
-  const { params } = JSON.parse(new TextDecoder().decode(body)) as { params: { [name: string]: unknown } };
+  const message = JSON.parse(new TextDecoder().decode(body)) as { id?: unknown; params: { [name: string]: unknown } };
+  if (Object.keys(message).length !== 4 || !Number.isSafeInteger(message.id) || (message.id as number) < 0) return false;
+  const { params } = message;
   const args = params["arguments"] as { [name: string]: unknown } | null | undefined;
   if (typeof args !== "object" || args === null || Object.keys(args).length !== (enrolling ? 4 : 2)) return false;
   if (Object.keys(params).some((name) => name !== "name" && name !== "arguments" && name !== "_meta")) return false;
@@ -48,6 +50,21 @@ function isExemptCall(tool: string, body: Uint8Array): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Keeps of the `Mcp-*` headers only those that describe the exempt call itself: nothing else of the caller, an MCP
+ * session id least of all, may be readable (section 5.3).
+ */
+export function keepExemptHeaders(headers: Headers, body: Uint8Array): void {
+  const own: { readonly [name: string]: (value: string) => boolean } = {
+    "mcp-method": (value) => value === "tools/call",
+    "mcp-name": (value) => value === classifyBody(body)?.tool,
+    "mcp-protocol-version": (value) => /^\d{4}-\d{2}-\d{2}$/.test(value),
+  };
+  for (const [name, value] of [...headers]) {
+    if (name.startsWith("mcp-") && own[name]?.(value) !== true) headers.delete(name);
   }
 }
 

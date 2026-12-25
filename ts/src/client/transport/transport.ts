@@ -15,7 +15,7 @@ import { RedirectRefusedError } from "../errors.js";
 import type { StreamClientOptions } from "../stream/session.js";
 import { streamVerifyOptions, verifiedStreamResponse } from "../stream/pump.js";
 import { methodRefusal, openRequest, sealOutbound, sessionEndpoint, sessionsOf } from "../encryption/transport.js";
-import { exemptCall, outerHeaders } from "../encryption/channel.js";
+import { exemptCall, keepExemptHeaders, outerHeaders } from "../encryption/channel.js";
 import type { RequestChannel } from "../encryption/channel.js";
 import type { SendOpen } from "../encryption/sessions.js";
 import { RESPONSE_OVERHEAD_BYTES } from "../../enc1/codec.js";
@@ -194,14 +194,12 @@ async function toBytes(body: BodyInit | null | undefined): Promise<Uint8Array> {
   if (typeof body === "string") {
     return new TextEncoder().encode(body);
   }
-  if (body instanceof Uint8Array) {
-    return body;
-  }
+  // Copied: a session may be opened before the bytes are encrypted and signed.
   if (body instanceof ArrayBuffer) {
-    return new Uint8Array(body);
+    return new Uint8Array(body.slice(0));
   }
   if (ArrayBuffer.isView(body)) {
-    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice();
   }
   if (body instanceof Blob) {
     return new Uint8Array(await body.arrayBuffer());
@@ -418,8 +416,10 @@ export async function exchangeSigned(
   options: ExchangeOptions,
 ): Promise<Exchange> {
   const store = sessionsOf(config);
-  checkDestination(rawDestination(input), store?.mode);
-  const normalized = await normalizeInput(input, init);
+  // Converted once, so that what is checked is what is sent.
+  const target = input instanceof Request ? input : rawDestination(input);
+  checkDestination(rawDestination(target), store?.mode);
+  const normalized = await normalizeInput(target, init);
   checkCredentialHeaders(normalized.url, normalized.headers);
   options.link(normalized.forwarded.signal);
   const refused = store === undefined ? undefined : methodRefusal(store, normalized.method);
@@ -429,7 +429,7 @@ export async function exchangeSigned(
   const signer = init?.jackSigner ?? config.signer;
   const owner = { aud: config.aud, kid: signer.kid(), serverKid: keyId(config.serverKey) };
   // Neither exempt call belongs to an MCP session, whose id must not be shown.
-  if (store !== undefined && exemptCall(normalized.method, normalized.body)) normalized.headers.delete("mcp-session-id");
+  if (store !== undefined && exemptCall(normalized.method, normalized.body)) keepExemptHeaders(normalized.headers, normalized.body);
 
   const openSession: SendOpen = async (args, signal) => {
     const call = openRequest(normalized.headers, args);

@@ -12,7 +12,7 @@ use crate::client::auth::{random_nonce, sign_request};
 use crate::client::error::{ClientError, UnauthenticatedResponseError};
 use crate::client::signer::Signer;
 use crate::client::stream::VerifiedStream;
-use crate::client::url::target as target_of;
+use crate::client::url::request_target;
 use crate::encryption::keys::SessionKeys;
 use crate::error::JackError;
 
@@ -77,7 +77,8 @@ pub type NonceSource = Arc<dyn Fn() -> Result<Vec<u8>, ClientError> + Send + Syn
 pub struct HttpRequest {
     pub method: String,
     /// The absolute destination URL, already accepted by the client URL policy
-    /// (https for any host; http only for a literal `127.x.y.z` or `[::1]`).
+    /// (https for any host; http for a literal `127.x.y.z` or `[::1]`, and for any
+    /// host when the client requires encryption).
     /// The `Transport` MUST connect to exactly this URL: the wire URL must be
     /// the one whose origin-form target was signed. It MUST use TLS with
     /// certificate validation for `https`, MUST NOT rewrite or downgrade the
@@ -312,7 +313,7 @@ impl<T: Transport> SigningTransport<T> {
             .map_err(|e| TransportError::Client(format!("jack client: nonce: {e}")))?;
 
         // The origin-form target exactly as it is sent on the wire.
-        let target = target_of(&req.url).map_err(|e| TransportError::Client(e.to_string()))?;
+        let target = request_target(&req.url).map_err(|e| TransportError::Client(e.to_string()))?;
 
         let result = sign_request(
             signer,
@@ -340,8 +341,16 @@ impl<T: Transport> SigningTransport<T> {
         pinned_ts: Option<i64>,
         req: HttpRequest,
     ) -> Result<HttpResponse, TransportError> {
+        self.check_unencrypted(&req)?;
         self.signed_round_trip(signer, pinned_ts, req, true)
             .map(|(resp, _)| resp)
+    }
+
+    /// This transport alone is a client without encryption, so `http` to another
+    /// host is refused whatever the request holds.
+    fn check_unencrypted(&self, req: &HttpRequest) -> Result<(), TransportError> {
+        crate::client::url::validate_base_url(&req.url)
+            .map_err(|e| TransportError::Client(e.to_string()))
     }
 
     /// The verified response together with the `sig` it is bound to. Without
@@ -423,6 +432,7 @@ impl<T: Transport + crate::client::stream::StreamSource> SigningTransport<T> {
         signer: &dyn Signer,
         req: HttpRequest,
     ) -> Result<OpenStreamResult, TransportError> {
+        self.check_unencrypted(&req)?;
         self.signed_open_stream(signer, req, None)
             .map(|(result, _)| result)
     }

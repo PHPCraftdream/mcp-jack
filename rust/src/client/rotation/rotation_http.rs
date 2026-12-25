@@ -113,7 +113,7 @@ impl RotationHttpClient {
         if url::check_syntax(&binding.endpoint).is_err() {
             return Err(refuse("rotation_state_unknown"));
         }
-        let target = match url::target(&binding.endpoint) {
+        let target = match url::request_target(&binding.endpoint) {
             Ok(target) => target,
             Err(_) => return Err(refuse("rotation_state_unknown")),
         };

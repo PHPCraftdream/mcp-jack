@@ -891,5 +891,11 @@ async fn remote_http_endpoint_needs_required_encryption() {
         assert_eq!(error.code, "rotation_request_unavailable", "{mode:?}");
     }
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    // With it the opening goes out; this server refuses it, and nothing follows.
+    http_client(&endpoint)
+        .with_encryption(Encryption::Required)
+        .refresh(&mut store)
+        .expect_err("the server answers 500");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     store.close().expect("clean close");
 }

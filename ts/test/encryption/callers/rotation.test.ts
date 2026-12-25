@@ -89,3 +89,21 @@ test("enc1 rotation: a required client sends nothing plain to a server without e
   assert.equal((await env.sender("optional").call(ECHO)).status, 200);
   assert.throws(() => env.sender("on" as never), /encryption/);
 });
+
+test("enc1 rotation: an http endpoint on another host needs required encryption", (context) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-jack-enc1-port-")));
+  if (STORE_PLATFORM === "linux") chmodSync(dir, 0o700);
+  const anchor = signer("anchor");
+  const options = { binding: { endpoint: "http://203.0.113.7:8080/mcp", aud: "enc1-rotation" }, window: 30, now: () => 1000,
+    checkpoint: { ordinal: 0, hash: "-", kid: anchor.kid(), publicKeyB64u: encodeBase64URL(anchor.publicKey()), publishedAt: 0 } };
+  rotation.RotationTrustStore.initializeUnused(join(dir, "trust"), options);
+  const trust = rotation.RotationTrustStore.open(join(dir, "trust"), options);
+  context.after(() => {
+    trust.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const make = (encryption?: EncryptionMode) => () =>
+    new rotation.RotationHTTPClient(trust, signer("user"), 10000, encryption === undefined ? {} : { encryption });
+  for (const mode of [undefined, "off", "optional"] as const) assert.throws(make(mode), String(mode));
+  assert.doesNotThrow(make("required"));
+});
