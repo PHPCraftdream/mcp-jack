@@ -18,9 +18,12 @@
 //! 6. `SigningTransport::round_trip`    (fixture_signing_transport_round_trip)
 //! 7. `SigningTransport::round_trip_as` (fixture_signing_transport_round_trip_as)
 //!
+//! `allow_encrypted` rows are accepted by paths 4 and 5, by path 3 when the
+//! client requires encryption, and by no request of a client that does not.
+//!
 //! allow=true rows must be accepted by all seven (paths 6 and 7 reach the
 //! inner spy exactly once with the unchanged URL); allow=false rows must be
-//! refused by all seven with the policy error, zero signer calls and zero
+//! otherwise refused by all seven with the policy error, zero signer calls and zero
 //! inner calls. Each test tallies the rows it checked per path and asserts
 //! the tally equals the number of rows (`cases.len()`).
 
@@ -40,6 +43,7 @@ use mcp_jack::client::transport::{
 };
 use mcp_jack::client::url::{request_target, validate_base_url};
 use mcp_jack::encoding::encode_b64url;
+use mcp_jack::encryption::Encryption;
 use serde_json::json;
 
 type Reply = Box<dyn Fn(&HttpRequest) -> Result<HttpResponse, TransportError> + Send + Sync>;
@@ -162,7 +166,9 @@ fn cases() -> Vec<UrlPolicyCase> {
     assert!(f.cases.iter().any(|c| c.allow) && f.cases.iter().any(|c| !c.allow));
     // parse_reject is informational for other SDKs; it only ever annotates an
     // allow=true row, and Rust accepts such a row like any other.
+    assert!(f.cases.iter().any(|c| c.allow_encrypted));
     for c in &f.cases {
+        assert!(!(c.allow && c.allow_encrypted), "{}", c.name);
         assert!(
             c.parse_reject.is_empty() || c.allow,
             "{}: parse_reject on a refused row",
@@ -260,6 +266,15 @@ fn fixture_client_builder() {
                 c.name, c.url, c.allow
             ));
         }
+        for (mode, want) in [
+            (Encryption::Optional, c.allow),
+            (Encryption::Required, c.allow || c.allow_encrypted),
+        ] {
+            let ok = config(&c.url, spy()).0.encryption(mode).try_build().is_ok();
+            if ok != want {
+                failures.push(format!("{}: try_build with {mode:?} ok={ok}", c.name));
+            }
+        }
         if calls.load(Ordering::SeqCst) != 0 || signs.load(Ordering::SeqCst) != 0 {
             failures.push(format!(
                 "{}: RpcClientBuilder::try_build made a call or signature",
@@ -285,7 +300,7 @@ fn fixture_load_profile_and_from_profile() {
         let text = serde_json::to_string(&p).expect("profile serializes");
         n_load += 1;
         let ok = load_profile(&text).is_ok();
-        if ok != c.allow {
+        if ok != (c.allow || c.allow_encrypted) {
             failures.push(format!(
                 "{}: load_profile({:?}) ok={ok} allow={}",
                 c.name, c.url, c.allow
@@ -296,8 +311,13 @@ fn fixture_load_profile_and_from_profile() {
         let calls = Arc::clone(&s.calls);
         let signs = Arc::clone(&s.signs);
         n_from += 1;
-        let ok = Client::from_profile(&p, s.signer, Arc::new(s.transport)).is_ok();
-        if ok != c.allow {
+        let client = Client::from_profile(&p, s.signer, Arc::new(s.transport));
+        let ok = client.is_ok();
+        // Built without encryption: a host that needs it is refused per request.
+        if c.allow_encrypted && client.is_ok_and(|c| c.call_tool_raw("svc.echo", None).is_ok()) {
+            failures.push(format!("{}: a plain request was sent", c.name));
+        }
+        if ok != (c.allow || c.allow_encrypted) {
             failures.push(format!(
                 "{}: from_profile({:?}) ok={ok} allow={}",
                 c.name, c.url, c.allow
@@ -441,16 +461,11 @@ fn signing_transport_direct_bypass_is_refused() {
 }
 
 #[test]
-fn client_new_and_profile_messages_are_distinct() {
+fn client_new_and_profile_messages() {
     let (cfg, _, _) = config("http://svc.example.test/mcp", spy());
     match cfg.try_build() {
         Err(ClientError::Client(m)) => assert!(m.contains("https required"), "message: {m}"),
         other => panic!("expected Client error, got {:?}", other.map(|_| ())),
-    }
-    let text = serde_json::to_string(&profile_for("http://svc.example.test/mcp")).expect("json");
-    match load_profile(&text) {
-        Err(ClientError::Client(m)) => assert!(m.contains("https required"), "message: {m}"),
-        other => panic!("expected Client error, got {other:?}"),
     }
     let text = serde_json::to_string(&profile_for("https://svc.example.test@/mcp")).expect("json");
     match load_profile(&text) {

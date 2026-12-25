@@ -10,7 +10,7 @@ use crate::client::transport::{
     system_clock, HttpRequest, HttpResponse, TransportError, ENVELOPE_OVERHEAD_BYTES,
     MAX_BODY_BYTES,
 };
-use crate::client::url::{request_target, validate_base_url};
+use crate::client::url;
 use crate::client::{ClientEncryption, Wire};
 use crate::encryption::Encryption;
 use crate::error::JackError;
@@ -109,10 +109,11 @@ impl RotationHttpClient {
         if !(1..=120).contains(&window) {
             return Err(refuse("rotation_state_unknown"));
         }
-        if validate_base_url(&binding.endpoint).is_err() {
+        // The mode is set later; every request checks the endpoint under it.
+        if url::check_syntax(&binding.endpoint).is_err() {
             return Err(refuse("rotation_state_unknown"));
         }
-        let target = match request_target(&binding.endpoint) {
+        let target = match url::target(&binding.endpoint) {
             Ok(target) => target,
             Err(_) => return Err(refuse("rotation_state_unknown")),
         };
@@ -133,6 +134,7 @@ impl RotationHttpClient {
     }
 
     /// The `enc1` setting, [`Encryption::Off`] by default; forgets any session.
+    /// An `http` endpoint on another host needs [`Encryption::Required`].
     pub fn with_encryption(mut self, mode: Encryption) -> Self {
         self.encryption = ClientEncryption::new(mode);
         self

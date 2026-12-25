@@ -17,9 +17,10 @@ use crate::client::modern::build_mirrors;
 use crate::client::signer::Signer;
 use crate::client::stream::StreamSource;
 use crate::client::transport::{
-    raw_signature, HttpRequest, HttpResponse, OpenStreamResult, SigningTransport, Transport,
-    TransportError,
+    is_envelope, raw_signature, HttpRequest, HttpResponse, OpenStreamResult, SigningTransport,
+    Transport, TransportError,
 };
+use crate::client::url::{self, UrlRefusal};
 use crate::encryption::Encryption;
 use crate::error::codes;
 use exempt::{is_exempt, without_mcp_session};
@@ -63,6 +64,39 @@ fn unavailable() -> TransportError {
         codes::ENCRYPTION_UNAVAILABLE,
         "the server does not support encryption",
     )
+}
+
+/// The URL policy for one request on the wire. `http` to another host may carry
+/// only an envelope or one of the two exempt calls (spec section 5.5). The mode is
+/// not known here, so the request itself has to show that it is protected.
+pub(crate) fn check_destination(req: &HttpRequest) -> Result<(), TransportError> {
+    match url::check(&req.url) {
+        Ok(_) => Ok(()),
+        Err(UrlRefusal::HttpsRequired) if is_envelope(&req.body) || is_exempt(req) => {
+            check_credentials(req)
+        }
+        Err(refusal) => Err(TransportError::Client(refusal.message().to_owned())),
+    }
+}
+
+/// Encryption does not cover the outer headers, so none that carries a
+/// credential goes over `http` to another host.
+fn check_credentials(req: &HttpRequest) -> Result<(), TransportError> {
+    if url::check(&req.url) != Err(UrlRefusal::HttpsRequired) {
+        return Ok(());
+    }
+    let credential = req.headers.iter().find(|(name, _)| {
+        ["authorization", "proxy-authorization", "cookie"]
+            .iter()
+            .any(|secret| name.eq_ignore_ascii_case(secret))
+    });
+    match credential {
+        Some((name, _)) => Err(local_error(
+            codes::ENCRYPTION_REQUIRED,
+            &format!("the {name} header would be readable over http"),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// How one request goes out.
@@ -271,9 +305,18 @@ impl ClientEncryption {
         }
     }
 
+    /// `http` to another host needs the `required` mode (spec section 5.5).
+    fn check_mode(&self, req: &HttpRequest) -> Result<(), TransportError> {
+        url::check_mode(&req.url, self.mode)
+            .map_err(|refusal| TransportError::Client(refusal.message().to_owned()))
+    }
+
     /// Decides from the request itself; a refusal here has signed and sent
     /// nothing.
     fn plan(&self, req: &HttpRequest, now: i64) -> Result<Plan, TransportError> {
+        self.check_mode(req)?;
+        // Before the opening, whose failure is shared with waiting callers.
+        check_credentials(req)?;
         if self.mode == Encryption::Off {
             return Ok(Plan::Plain);
         }
@@ -457,6 +500,7 @@ impl ClientEncryption {
         req: HttpRequest,
     ) -> Result<HttpResponse, TransportError> {
         if self.mode == Encryption::Off {
+            self.check_mode(&req)?;
             return signing.round_trip_as(signer, pinned_ts, req);
         }
         let mut wire = SigningWire {

@@ -74,7 +74,7 @@ impl RpcClientBuilder {
 
     /// Validates inputs and returns a client (Go: NewClient; validations in the same order).
     pub fn try_build(self) -> Result<Client, ClientError> {
-        crate::client::url::validate_base_url(&self.base_url)?;
+        crate::client::url::check_mode(&self.base_url, self.encryption)?;
         if self.aud.is_empty() {
             return Err(ClientError::Client(
                 "jack client: aud must be non-empty".to_string(),
@@ -291,7 +291,9 @@ impl Client {
         self
     }
 
-    /// Replaces the `enc1` setting and forgets every session.
+    /// Replaces the `enc1` setting and forgets every session. With an `http` URL
+    /// of another host every request fails unless the mode is
+    /// [`Encryption::Required`].
     pub fn with_encryption(mut self, mode: Encryption) -> Self {
         self.encryption = ClientEncryption::new(mode);
         self

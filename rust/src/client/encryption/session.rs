@@ -9,7 +9,7 @@ use crate::client::error::parse_error_body;
 use crate::client::transport::{
     body_too_large, is_event_stream, HttpRequest, HttpResponse, TransportError, MAX_BODY_BYTES,
 };
-use crate::client::url::request_target;
+use crate::client::url::target;
 use crate::encoding::{decode_b64url_fixed, encode_b64url};
 use crate::encryption::keys::{random, x25519, x25519_public, Secret, SessionKeys, Transcript};
 use crate::encryption::message::{self, Direction, ResponseError};
@@ -141,7 +141,7 @@ impl Prepared {
     /// Moves the `Mcp-*` headers inside. Refuses locally, before anything is
     /// signed or sent, what the envelope cannot carry.
     pub(super) fn new(req: &HttpRequest) -> Result<Self, TransportError> {
-        let target = request_target(&req.url).map_err(|e| TransportError::Client(e.to_string()))?;
+        let target = target(&req.url).map_err(|e| TransportError::Client(e.to_string()))?;
         let mut outer = Vec::with_capacity(req.headers.len() + 1);
         let mut inner = Vec::new();
         for (name, value) in &req.headers {

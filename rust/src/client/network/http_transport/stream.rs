@@ -67,9 +67,8 @@ impl StreamSource for HttpTransport {
     fn open_stream(&self, req: HttpRequest) -> Result<StreamResponse, TransportError> {
         let started = Instant::now();
         let deadline = checked_deadline(started, self.timeout)?;
-        crate::client::url::validate_base_url(&req.url)
-            .map_err(|e| TransportError::Client(e.to_string()))?;
-        let target = crate::client::url::request_target(&req.url)
+        crate::client::check_destination(&req)?;
+        let target = crate::client::url::target(&req.url)
             .map_err(|e| TransportError::Client(e.to_string()))?;
         let absolute = req
             .url

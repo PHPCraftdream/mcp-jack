@@ -12,7 +12,7 @@ use crate::client::auth::{random_nonce, sign_request};
 use crate::client::error::{ClientError, UnauthenticatedResponseError};
 use crate::client::signer::Signer;
 use crate::client::stream::VerifiedStream;
-use crate::client::url::request_target;
+use crate::client::url::target as target_of;
 use crate::encryption::keys::SessionKeys;
 use crate::error::JackError;
 
@@ -304,8 +304,7 @@ impl<T: Transport> SigningTransport<T> {
         req: HttpRequest,
     ) -> Result<(HttpRequest, crate::client::auth::SignedRequest), TransportError> {
         // Client URL policy FIRST: a refused URL produces no nonce, signature or transport call.
-        crate::client::url::validate_base_url(&req.url)
-            .map_err(|e| TransportError::Client(e.to_string()))?;
+        crate::client::check_destination(&req)?;
 
         let ts = pinned_ts.unwrap_or_else(|| (self.now)());
         // The pin binds the REQUEST ts only (spec 03 section 3.1); freshness is sampled later.
@@ -313,7 +312,7 @@ impl<T: Transport> SigningTransport<T> {
             .map_err(|e| TransportError::Client(format!("jack client: nonce: {e}")))?;
 
         // The origin-form target exactly as it is sent on the wire.
-        let target = request_target(&req.url).map_err(|e| TransportError::Client(e.to_string()))?;
+        let target = target_of(&req.url).map_err(|e| TransportError::Client(e.to_string()))?;
 
         let result = sign_request(
             signer,

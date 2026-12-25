@@ -479,7 +479,7 @@ fn row6_negative_prerequisites_hold_for_all_51_cases() {
             "neg-cred-bad-url" => {
                 let v = parsed();
                 let url = v["url"].as_str().expect("url string");
-                assert!(url.starts_with("http://"), "{id}: http spelling present");
+                assert!(url.contains('@'), "{id}: user information present");
                 let mut intact = v;
                 intact["url"] = canonical_cred["url"].clone();
                 let matches = intact == canonical_cred;

@@ -199,7 +199,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 - Your service accepts `http::Request<http_body_util::Full<bytes::Bytes>>`; wrap an axum or hyper style service accordingly. `VerifiedIdentity` (`kid`, `name`, `admin`) is a request extension set only from a verified signature. The `admin` flag gates only the `jack.admin.*` tools; authorizing your own MCP operations is your job.
 - `FileState` keeps the registry in memory and rewrites its file atomically: one process must own it, and the directory is yours to protect.
 - The default nonce store is in memory: a restart forgets the replay history. For durable replay protection use `VerifierBuilder::durable_nonces`; see the [operations guide](https://github.com/PHPCraftdream/mcp-jack/blob/main/docs/operations.md) and the complete [`rmcp` embedding](https://github.com/PHPCraftdream/mcp-jack/tree/main/tools/rmcp-embedding).
-- Terminate TLS in front of the server: clients accept `http` only for loopback IP literals. Add rate limiting there too: every signature check costs CPU, and the layer does not limit unauthenticated traffic.
+- Terminate TLS in front of the server, or require encryption on both sides: otherwise clients accept `http` only for loopback IP literals. Add rate limiting there too: every signature check costs CPU, and the layer does not limit unauthenticated traffic.
 
 ### Limits of `JackLayer`
 
@@ -288,7 +288,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 The destination is checked as a raw string before anything is signed or sent:
 
-- `https` for any well-formed host; `http` only for a literal canonical `127.x.y.z` or `[::1]` (not `localhost`);
+- `https` for any well-formed host; `http` only for a literal canonical `127.x.y.z` or `[::1]` (not `localhost`), or for any host with `Encryption::Required`; then `Authorization`, `Proxy-Authorization` and `Cookie` are refused, because encryption does not cover them;
 - userinfo, percent escapes in the authority, backslashes, spaces, control and non-ASCII bytes and bad ports are refused;
 - redirects (301, 302, 303, 307, 308) are refused, never followed.
 

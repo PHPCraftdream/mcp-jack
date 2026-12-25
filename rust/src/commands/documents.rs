@@ -132,7 +132,6 @@ pub(super) fn client(bytes: &[u8]) -> Result<ClientDocument, Fail> {
     let mut members = Members::parse(bytes)?;
     members.within("version", 1, 1)?;
     let endpoint = members.string("endpoint")?;
-    crate::client::url::validate_base_url(&endpoint).map_err(|_| Fail::Config)?;
     let aud = members.string("aud")?;
     if aud.is_empty() {
         return Err(Fail::Config);
@@ -168,6 +167,7 @@ pub(super) fn client(bytes: &[u8]) -> Result<ClientDocument, Fail> {
     } else {
         Encryption::Off
     };
+    crate::client::url::check_mode(&endpoint, encryption).map_err(|_| Fail::Config)?;
     members.end()?;
     Ok(ClientDocument {
         endpoint,
