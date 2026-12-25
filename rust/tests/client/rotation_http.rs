@@ -105,6 +105,10 @@ fn store_options(endpoint: &str) -> RotationStoreOptions {
 }
 
 fn http_client(endpoint: &str) -> RotationHttpClient {
+    http_client_within(endpoint, TIMEOUT)
+}
+
+fn http_client_within(endpoint: &str, timeout: Duration) -> RotationHttpClient {
     RotationHttpClient::new(
         OwnedBinding {
             endpoint: endpoint.to_owned(),
@@ -113,7 +117,7 @@ fn http_client(endpoint: &str) -> RotationHttpClient {
         WINDOW,
         anchor_checkpoint(),
         Arc::new(client_signer()),
-        TIMEOUT,
+        timeout,
     )
     .expect("rotation http client")
 }
@@ -892,7 +896,9 @@ async fn remote_http_endpoint_needs_required_encryption() {
     }
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
     // With it the opening goes out; this server refuses it, and nothing follows.
-    http_client(&endpoint)
+    // `localhost` may name ::1 first, where nothing listens, and Windows retries
+    // such a connection for about two seconds before 127.0.0.1 gets its turn.
+    http_client_within(&endpoint, Duration::from_secs(20))
         .with_encryption(Encryption::Required)
         .refresh(&mut store)
         .expect_err("the server answers 500");
