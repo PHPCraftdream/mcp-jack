@@ -1,12 +1,12 @@
 # Candidate profile: encrypted sessions (`enc1`)
 
-**Status:** accepted by the repository owner for implementation on 2026-12-23, planned for 0.1.0. It adds new identifiers only and changes no signed byte of `mcp-jack/v1` ([01](../01-authentication.md)) or of `s1` streams ([05](../05-signed-streams.md)).
+**Status:** accepted by the repository owner for implementation on 2026-12-23, planned for 0.1.0. Use without TLS (section 5.5) was accepted by the owner on 2026-12-25. It adds new identifiers only and changes no signed byte of `mcp-jack/v1` ([01](../01-authentication.md)) or of `s1` streams ([05](../05-signed-streams.md)).
 
 The key words MUST, MUST NOT, SHOULD, MAY are used as in RFC 2119.
 
 ## 1. Goal
 
-A client and a server can encrypt MCP content end to end, so that a component between them (a TLS-terminating proxy, a log of HTTP bodies) cannot read it. Either side can **require** encryption. TLS stays mandatory for non-loopback connections: `enc1` works inside it and does not replace it.
+A client and a server can encrypt MCP content end to end, so that a component between them (a TLS-terminating proxy, a log of HTTP bodies) cannot read it. Either side can **require** encryption. `enc1` works inside TLS and, when the client requires it, also over plain HTTP without any certificate (section 5.5).
 
 Hidden: request and response bodies, stream messages, `Mcp-*` headers (method, tool name, mirrored arguments, MCP session id).
 
@@ -187,6 +187,19 @@ The client MUST refuse locally, before anything is sent, every request it cannot
 
 Where the client stands in for an HTTP client, a method other than `POST` is refused with a local `405`, `Allow: POST` and a JSON body with the code `encryption_required`. Nothing is sent. MCP defines `405` as "no stream at this endpoint", and official clients end their session on a transport error of their standalone `GET`. The same holds for `optional` once a session has existed.
 
+### 5.5 Plain HTTP without TLS
+
+A server can offer an encrypted port with nothing but its own Ed25519 key. The client authenticates it by the pinned or rotation-known server key, which it received out of band; there is no trust on first use.
+
+- A client MAY send to an `http` URL of a non-loopback host only when its mode is `required`. With `off` and `optional` it MUST refuse such a URL locally, before signing and before any network call: an `optional` client could end up sending in the clear.
+- The mode MUST NOT be lowered while such a URL is in use, and a missing server key is an error.
+- Outer headers are not encrypted. Over such a connection the client MUST refuse locally a request that carries `Authorization`, `Proxy-Authorization` or `Cookie`, on the opening request too. It refuses instead of dropping the header, so that the caller learns of it. Other headers of the application are sent as they are and are readable.
+- A profile or a transfer credential MAY name such a URL, since neither holds the mode. The check is made when the client is built and again for every request.
+- A server that is itself reachable over plain HTTP from other hosts SHOULD use `required`. `jack gateway` MUST refuse a non-loopback `listen` address in any other mode.
+- A redirect is refused as everywhere, and an `https` URL never falls back to `http`.
+
+An observer of such a connection sees what section 1 lists as visible, which TLS would have hidden: target, status, `kid`, times, sizes, other headers, and the name and public key of an enrollment. An attacker on the path can block or delay messages, but cannot read or change the content or stand in for the server. Webhooks ([06](../06-webhooks.md)) are a separate channel and stay on `https`.
+
 ## 6. Processing order and errors
 
 Server, for a body that starts with `JKE1`, when the mode is not `off`:
@@ -213,7 +226,7 @@ Client, for the answer to an encrypted request: verify the signature, then decry
 | `code` | Meaning |
 |---|---|
 | `encryption_unavailable` | The server verifiably does not support `enc1`, and the client may not send in the clear. |
-| `encryption_required` | Refused locally, nothing was sent: the request may not go out in the clear and cannot be encrypted (another method than `POST`, answered as in 5.4, or headers that `H` cannot carry). |
+| `encryption_required` | Refused locally, nothing was sent: the request may not go out in the clear and cannot be encrypted (another method than `POST`, answered as in 5.4, headers that `H` cannot carry, or a credential header of 5.5). |
 | `encryption_plaintext_response` | A verified answer that had to be encrypted is not. |
 | `encryption_bad_response` | A response or frame does not decrypt or violates 4.1 or 4.4, or the verified answer to `jack.session.open` is not usable. |
 
@@ -231,6 +244,7 @@ Errors and logs MUST NOT contain keys, plaintext or the shared secret.
 
 - A stolen signing key lets an attacker impersonate its owner in new sessions. It does not decrypt earlier sessions whose keys were erased.
 - Memory of a live server or client contains the session keys. A session lasts at most one hour to limit this; a runtime with garbage collection cannot guarantee erasure.
+- Without TLS (section 5.5) `enc1` is the only protection of the content, and nothing hides the metadata. Use TLS, a VPN or an onion service where the metadata matters.
 - Sizes are not padded. Where the size of a message is itself sensitive, the application has to pad.
 - X25519 does not resist a future quantum computer: recorded traffic could be decrypted then.
 - The construction uses standard parts, but the combination is our own and needs independent cryptographic review.
@@ -244,4 +258,5 @@ Errors and logs MUST NOT contain keys, plaintext or the shared secret.
 5. Exactly one resend after `encryption_session_unknown`, and exactly one execution by the handler.
 6. A capture between client and server contains no marker string from the bodies, tool names or arguments.
 7. Unchanged results of all existing v1, modern, stream and rotation vectors in every mode where they apply.
-8. Fuzzing of the envelope and plaintext parsers in all three languages.
+8. Plain HTTP (5.5): a client of each SDK works against each server on a non-loopback address without a certificate; with `off` and `optional`, with a wrong server key and with a credential header the recorded traffic holds no MCP content, and in the first, second and fourth case no byte at all.
+9. Fuzzing of the envelope and plaintext parsers in all three languages.
