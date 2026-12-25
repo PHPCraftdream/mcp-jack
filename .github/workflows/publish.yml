@@ -259,15 +259,16 @@ jobs:
             exit 1
           fi
       - name: Publish the certified tarball
-        run: npm publish "rc/mcp-jack-$VERSION.tgz" --provenance
+        run: npm publish "./rc/mcp-jack-$VERSION.tgz" --provenance
       - name: Confirm npm visibility
         run: |
-          for attempt in 1 2 3 4 5; do
+          # npm may process a package for a few minutes.
+          for attempt in $(seq 1 21); do
             if result="$(npm view "mcp-jack@$VERSION" version 2>/dev/null)" && [ "$result" = "$VERSION" ]; then
               echo "npm reports version $VERSION"
               exit 0
             fi
-            if [ "$attempt" -lt 5 ]; then sleep 15; fi
+            if [ "$attempt" -lt 21 ]; then sleep 15; fi
           done
           echo "::error::npm version $VERSION did not become visible"
           exit 1

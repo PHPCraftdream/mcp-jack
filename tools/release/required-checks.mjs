@@ -119,6 +119,8 @@ async function selfTest() {
   assert.ok(publishing.length, 'publish.yml has publishing jobs');
   for (const j of publishing) assert.ok(j.needs.includes('gate'), `${j.id} does not need the gate`);
   assert.match(readWorkflow('publish.yml'), /run: node tools\/release\/required-checks\.mjs\n/);
+  // Without ./ npm reads "dir/file" as a GitHub repository.
+  assert.match(readWorkflow('publish.yml'), /run: npm publish "\.\/rc\/mcp-jack-\$VERSION\.tgz" --provenance\n/);
   for (const file of GATED) assert.match(readWorkflow(file), /push:\n\s+branches: \[main\]/, `${file} runs on pushes to main`);
   assert.ok(pinnedSkips().length);
   console.log('required-checks self-test passed');
