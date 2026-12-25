@@ -132,7 +132,7 @@ func Open(req *http.Request, cfg OpenConfig) (*Stream, *http.Response, string, e
 		cfg.Nonce = randomNonce
 	}
 	// Destination policy first: a refused destination is never signed.
-	if err := urlpolicy.CheckRequest(req, cfg.Mode); err != nil {
+	if err := urlpolicy.CheckRequest(req, cfg.Mode, cfg.Base); err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}

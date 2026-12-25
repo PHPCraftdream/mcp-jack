@@ -73,9 +73,11 @@ func (c Call) Do(send func(req *http.Request, keys *enc1.Keys) (encclient.Reply,
 		Send: func(header http.Header, body []byte, keys *enc1.Keys) (encclient.Reply, error) {
 			r := WithBody(c.Request, ctx, body)
 			r.Header = header
-			if keys != nil {
+			if keys != nil || c.Mode == jack.EncryptionRequired {
+				// Neither an envelope nor an exempt call has content outside its body.
 				r.Trailer = nil
-			} else {
+			}
+			if keys == nil {
 				// The rest of a plain request stays as the caller built it.
 				r.ContentLength = c.Request.ContentLength
 			}

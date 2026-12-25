@@ -131,6 +131,8 @@ type Transport struct {
 	// Encryption is the client mode of encrypted sessions
 	// (spec/candidate/session-encryption.md section 5); the zero value is off.
 	// Sessions are opened and renewed by the Transport and live as long as it.
+	// With EncryptionRequired an http URL of any host is accepted (section 5.5).
+	// Do not change it after the first request.
 	Encryption jack.Encryption
 
 	sessions encclient.Cache
@@ -172,7 +174,8 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil {
 		return nil, urlpolicy.ErrMalformedDestination
 	}
-	if err := urlpolicy.CheckRequest(req, t.Encryption); err != nil {
+	mode := t.Encryption // one mode for the whole call
+	if err := urlpolicy.CheckRequest(req, mode, t.Base); err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
@@ -207,8 +210,8 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = req.Body.Close()
 	}
 
-	if t.Encryption.Enabled() {
-		return t.roundTripSealed(req, signer, body, signNow, now)
+	if mode.Enabled() {
+		return t.roundTripSealed(mode, req, signer, body, signNow, now)
 	}
 	resp, respBody, _, err := t.send(req, signer, body, signNow, maxBodyBytes)
 	if err != nil {
@@ -233,9 +236,9 @@ func verifiedResponse(resp *http.Response, body []byte) *http.Response {
 	return resp
 }
 
-func (t *Transport) sealedCall(req *http.Request, signer Signer, body []byte, signNow, now func() time.Time) sealed.Call {
+func (t *Transport) sealedCall(mode jack.Encryption, req *http.Request, signer Signer, body []byte, signNow, now func() time.Time) sealed.Call {
 	return sealed.Call{
-		Cache: &t.sessions, Mode: t.Encryption, KID: signer.KID(), Aud: t.Aud, ServerKey: t.ServerKey,
+		Cache: &t.sessions, Mode: mode, KID: signer.KID(), Aud: t.Aud, ServerKey: t.ServerKey,
 		Now: now, Request: req, Body: body,
 		Exchange: func(r *http.Request, opening bool, limit int) (*http.Response, []byte, string, error) {
 			raw, err := io.ReadAll(r.Body)
@@ -251,8 +254,8 @@ func (t *Transport) sealedCall(req *http.Request, signer Signer, body []byte, si
 	}
 }
 
-func (t *Transport) roundTripSealed(req *http.Request, signer Signer, body []byte, signNow, now func() time.Time) (*http.Response, error) {
-	call := t.sealedCall(req, signer, body, signNow, now)
+func (t *Transport) roundTripSealed(mode jack.Encryption, req *http.Request, signer Signer, body []byte, signNow, now func() time.Time) (*http.Response, error) {
+	call := t.sealedCall(mode, req, signer, body, signNow, now)
 	var last *http.Response
 	reply, err := call.Do(func(r *http.Request, keys *enc1.Keys) (encclient.Reply, error) {
 		limit := maxBodyBytes
@@ -283,6 +286,10 @@ func (t *Transport) roundTripSealed(req *http.Request, signer Signer, body []byt
 		return nil, fmt.Errorf("jack client: response body exceeds %d bytes", maxBodyBytes)
 	}
 	last.Header = reply.Header
+	if urlpolicy.Exposed(req) {
+		// Anyone on the path can add it, and a Jar would then block every later call.
+		last.Header.Del("Set-Cookie")
+	}
 	return verifiedResponse(last, reply.Body), nil
 }
 
@@ -413,10 +420,11 @@ func (t *Transport) OpenStream(req *http.Request) (*clientstream.Stream, *client
 	if signer == nil {
 		return nil, nil, fmt.Errorf("jack client: no signer configured for request")
 	}
-	if t.Encryption.Enabled() {
-		return t.openSealedStream(req, signer)
+	mode := t.Encryption
+	if mode.Enabled() {
+		return t.openSealedStream(mode, req, signer)
 	}
-	s, resp, requestSig, err := t.openStream(req, signer, nil)
+	s, resp, requestSig, err := t.openStream(mode, req, signer, nil)
 	// 1.4: a non-stream answer is verified through the v1 response path, on
 	// the very answer this request got; no second request is sent.
 	if errors.Is(err, streamimpl.ErrNotStream) {
@@ -426,7 +434,7 @@ func (t *Transport) OpenStream(req *http.Request) (*clientstream.Stream, *client
 	return s, nil, err
 }
 
-func (t *Transport) openStream(req *http.Request, signer Signer, keys *enc1.Keys) (*clientstream.Stream, *http.Response, string, error) {
+func (t *Transport) openStream(mode jack.Encryption, req *http.Request, signer Signer, keys *enc1.Keys) (*clientstream.Stream, *http.Response, string, error) {
 	nonce := t.Nonce
 	if nonce == nil {
 		nonce = RandomNonce
@@ -441,13 +449,13 @@ func (t *Transport) openStream(req *http.Request, signer Signer, keys *enc1.Keys
 		Window:    t.Window,
 		Config:    t.Stream,
 		Frames:    sealed.Frames(keys),
-		Mode:      t.Encryption,
+		Mode:      mode,
 	})
 }
 
-func (t *Transport) openSealedStream(req *http.Request, signer Signer) (*clientstream.Stream, *clientstream.VerifiedResponse, error) {
+func (t *Transport) openSealedStream(mode jack.Encryption, req *http.Request, signer Signer) (*clientstream.Stream, *clientstream.VerifiedResponse, error) {
 	// The destination is checked before a session is opened for it.
-	if err := urlpolicy.CheckRequest(req, t.Encryption); err != nil {
+	if err := urlpolicy.CheckRequest(req, mode, t.Base); err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
@@ -466,8 +474,8 @@ func (t *Transport) openSealedStream(req *http.Request, signer Signer) (*clients
 	if now == nil {
 		now = time.Now
 	}
-	reply, err := t.sealedCall(req, signer, body, now, now).Do(func(r *http.Request, keys *enc1.Keys) (encclient.Reply, error) {
-		s, resp, requestSig, err := t.openStream(r, signer, keys)
+	reply, err := t.sealedCall(mode, req, signer, body, now, now).Do(func(r *http.Request, keys *enc1.Keys) (encclient.Reply, error) {
+		s, resp, requestSig, err := t.openStream(mode, r, signer, keys)
 		if !errors.Is(err, streamimpl.ErrNotStream) {
 			if err != nil {
 				return encclient.Reply{}, err

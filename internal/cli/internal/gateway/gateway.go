@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -30,6 +31,8 @@ import (
 // gatewayconfig.MaxDurableWindow: rate*(2*W+1) must stay below capacity.
 const (
 	gatewayAdmissionRate = 64
+	// gatewaySourceRate is the share of one address on a non-loopback port.
+	gatewaySourceRate    = 32
 	gatewayNonceCapacity = 4096
 )
 
@@ -316,6 +319,8 @@ func gatewayAdmissionHandler(c gatewayconfig.Config, timeout time.Duration, nonc
 	var rateMu sync.Mutex
 	var second int64
 	var admitted int
+	limited := perSourceConnections(c.Listen, c.MaxConcurrent) != 0
+	sources := make(map[string]int)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case slots <- struct{}{}:
@@ -328,9 +333,19 @@ func gatewayAdmissionHandler(c gatewayconfig.Config, timeout time.Duration, nonc
 		now := time.Now().Unix()
 		if now != second {
 			second, admitted = now, 0
+			clear(sources)
 		}
-		admitted++
-		allowed := admitted <= gatewayAdmissionRate
+		allowed := true
+		if limited {
+			from := source(r.RemoteAddr)
+			sources[from]++
+			// Refused requests of one address do not use up the common budget.
+			allowed = sources[from] <= gatewaySourceRate
+		}
+		if allowed {
+			admitted++
+			allowed = admitted <= gatewayAdmissionRate
+		}
 		rateMu.Unlock()
 		if !allowed {
 			http.Error(w, "busy", 503)
@@ -382,7 +397,8 @@ func serveGateway(ctx context.Context, c gatewayconfig.Config, timeout time.Dura
 	if c.Profile == "modern" || c.Profile == "both" {
 		maxRequestLifetime += gatewayStreamDuration(c.Streams)
 	}
-	limited := &boundedListener{Listener: listener, slots: make(chan struct{}, c.MaxConcurrent*2), timeout: maxRequestLifetime}
+	limited := &boundedListener{Listener: listener, slots: make(chan struct{}, c.MaxConcurrent*2), timeout: maxRequestLifetime,
+		perSource: perSourceConnections(c.Listen, c.MaxConcurrent)}
 	srv := &http.Server{
 		Handler: outer, ReadHeaderTimeout: timeout, ReadTimeout: timeout, WriteTimeout: maxRequestLifetime,
 		IdleTimeout: timeout, MaxHeaderBytes: 16384, ErrorLog: log.New(io.Discard, "", 0),
@@ -614,6 +630,68 @@ type boundedListener struct {
 	net.Listener
 	slots   chan struct{}
 	timeout time.Duration
+	// perSource limits the connections of one address; 0 means no such limit.
+	perSource int
+	mu        sync.Mutex
+	held      map[string]int
+}
+
+// perSourceConnections keeps one address from holding all connections, or all
+// handlers, of a port that other hosts reach. Behind a loopback listener all
+// callers share one address, so there is no limit.
+func perSourceConnections(listen string, maxConcurrent int) int {
+	host, _, err := net.SplitHostPort(listen)
+	if ip := net.ParseIP(host); err != nil || ip == nil || ip.IsLoopback() {
+		return 0
+	}
+	return (maxConcurrent + 1) / 2
+}
+
+// source is the address of a peer; one IPv6 host owns a whole /64.
+func source(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return address
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	if ip = ip.Unmap().WithZone(""); ip.Is4() {
+		return ip.String()
+	}
+	network, err := ip.Prefix(64)
+	if err != nil {
+		return host
+	}
+	return network.String()
+}
+
+func (l *boundedListener) take(from string) bool {
+	if l.perSource == 0 {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.held[from] >= l.perSource {
+		return false
+	}
+	if l.held == nil {
+		l.held = make(map[string]int)
+	}
+	l.held[from]++
+	return true
+}
+
+func (l *boundedListener) give(from string) {
+	if l.perSource == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.held[from]--; l.held[from] <= 0 {
+		delete(l.held, from)
+	}
 }
 
 func (l *boundedListener) Accept() (net.Conn, error) {
@@ -622,11 +700,17 @@ func (l *boundedListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
+		from := source(c.RemoteAddr().String())
+		if !l.take(from) {
+			_ = c.Close()
+			continue
+		}
 		select {
 		case l.slots <- struct{}{}:
 			_ = c.SetDeadline(time.Now().Add(l.timeout))
-			return &countedConn{Conn: c, release: func() { <-l.slots }}, nil
+			return &countedConn{Conn: c, release: func() { <-l.slots; l.give(from) }}, nil
 		default:
+			l.give(from)
 			_ = c.Close()
 		}
 	}

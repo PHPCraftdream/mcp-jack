@@ -1,6 +1,7 @@
 package encclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -66,7 +67,8 @@ func Exempt(method string, body []byte) bool {
 	}
 	message, _ := value.(map[string]any)
 	params, _ := message["params"].(map[string]any)
-	if message["jsonrpc"] != "2.0" || message["method"] != "tools/call" {
+	id, _ := message["id"].(json.Number)
+	if _, err := strconv.ParseUint(string(id), 10, 53); err != nil || len(message) != 4 || message["jsonrpc"] != "2.0" || message["method"] != "tools/call" {
 		return false
 	}
 	return isExemptCall(params)
@@ -109,6 +111,32 @@ func isExemptCall(params map[string]any) bool {
 	return true
 }
 
+// exemptHeader keeps of the Mcp-* headers only those that describe the exempt
+// call itself: nothing else of the caller, an MCP session id least of all, may be
+// readable.
+func exemptHeader(header http.Header, body []byte) http.Header {
+	tool := enc1.ToolOpen
+	if bytes.Contains(body, []byte(enc1.ToolEnroll)) {
+		tool = enc1.ToolEnroll
+	}
+	out := header.Clone()
+	for name, values := range header {
+		lower := strings.ToLower(name)
+		own := len(values) == 1 && (lower == "mcp-method" && values[0] == "tools/call" || lower == "mcp-name" && values[0] == tool ||
+			lower == "mcp-protocol-version" && isDate(values[0]))
+		if strings.HasPrefix(lower, "mcp-") && !own {
+			delete(out, name)
+		}
+	}
+	return out
+}
+
+// isDate reports the form of an MCP protocol version.
+func isDate(value string) bool {
+	_, err := time.Parse(time.DateOnly, value)
+	return err == nil
+}
+
 // isModernMeta reports the _meta object the SDK itself sends with a call.
 func isModernMeta(value any) bool {
 	meta, _ := value.(map[string]any)
@@ -145,10 +173,7 @@ func methodRefused() Reply {
 // Do sends the call of p, encrypted whenever its mode and the server allow it.
 func (p Plan) Do(ctx context.Context) (Reply, error) {
 	if Exempt(p.Method, p.Body) {
-		// Neither call belongs to an MCP session, whose id must not be shown.
-		header := p.Header.Clone()
-		header.Del("Mcp-Session-Id")
-		return p.plain(header)
+		return p.plain(exemptHeader(p.Header, p.Body))
 	}
 	required := p.Mode == jack.EncryptionRequired
 	headers, headerErr := enc1.Collect(p.Header, false)

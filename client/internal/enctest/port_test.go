@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
+	"strings"
 	"testing"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
@@ -116,6 +118,64 @@ func TestPlainHTTPPortRefusals(t *testing.T) {
 	}
 	if n := len(w.tape.exchanges()); n != 1 || w.tape.count(exchange.isOpen) != 1 || len(w.app.executed()) != 0 {
 		t.Error("requests after a wrong key:", n)
+	}
+	w.tape.noSecrets(t)
+}
+
+// A cookie added on the path must not make a client with a Jar refuse its own calls.
+func TestPlainHTTPPortIgnoresCookies(t *testing.T) {
+	w := newWorld(t, server.HandlerConfig{Encryption: jack.EncryptionRequired})
+	base := w.remote()
+	w.intercept.Store(interceptor(func(rw http.ResponseWriter, r *http.Request, _ []byte, next http.Handler) {
+		rw.Header().Set("Set-Cookie", "injected=1")
+		next.ServeHTTP(rw, r)
+	}))
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.NewClient(client.Config{BaseURL: w.url, Aud: aud, Signer: w.signer, ServerKey: w.serverPublic(), Now: w.now,
+		HTTP: &http.Client{Transport: base, Jar: jar}, Encryption: jack.EncryptionRequired})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := c.CallTool(context.Background(), "secret_tool_zq", map[string]any{"text": argMark}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range w.tape.exchanges() {
+		if e.requestHeader.Get("Cookie") != "" {
+			t.Error("a cookie was sent")
+		}
+	}
+}
+
+type lowering struct {
+	*strings.Reader
+	tr *client.Transport
+}
+
+func (l lowering) Read(p []byte) (int, error) {
+	l.tr.Encryption = jack.EncryptionOff
+	return l.Reader.Read(p)
+}
+
+func (lowering) Close() error { return nil }
+
+// One call keeps the mode it was checked with.
+func TestModeIsReadOncePerCall(t *testing.T) {
+	w := newWorld(t, server.HandlerConfig{Encryption: jack.EncryptionOptional})
+	base := w.remote()
+	tr := w.transport(jack.EncryptionRequired, w.signer)
+	tr.Base = base
+	r := w.request(client.EraLegacy, "ping", map[string]any{}, false)
+	r.Body = lowering{strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"secret_tool_zq","arguments":{"text":"` + argMark + `"}}}`), tr}
+	if _, err := tr.RoundTrip(r); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.app.executed()) != 1 {
+		t.Error("the call was not executed")
 	}
 	w.tape.noSecrets(t)
 }

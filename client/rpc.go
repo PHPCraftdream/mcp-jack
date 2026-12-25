@@ -39,7 +39,8 @@
 // destination URL string is checked (docs/design/interop.md section 9) by
 // NewClient, by profile loading and validation, and by every Transport
 // request before signing: https is accepted for any host, http only for a
-// literal canonical 127.x.y.z or [::1]; localhost aliases, userinfo and
+// literal canonical 127.x.y.z or [::1], or for any host with required
+// encryption; localhost aliases, userinfo and
 // percent escapes in the authority (zone IDs included), and backslashes are
 // refused; percent-encoded path/query is accepted and signed as given.
 // Nothing is resolved. SDK-built HTTP clients never follow redirects and a
@@ -106,7 +107,7 @@ type Config struct {
 	// BaseURL is the absolute MCP endpoint. It must satisfy the client URL
 	// policy (docs/design/interop.md section 9), checked on the raw string:
 	// https for any host; http only for a literal canonical 127.x.y.z or
-	// [::1] (no localhost aliases); no userinfo or percent escapes in the
+	// [::1] (no localhost aliases) or with EncryptionRequired; no userinfo or percent escapes in the
 	// authority (zone IDs included), no backslashes or non-ASCII/control
 	// bytes; percent-encoded path/query is accepted and signed as given. Nothing is resolved or rewritten.
 	BaseURL string
@@ -140,7 +141,8 @@ type Config struct {
 	// one round trip per request; the SDK cannot police that. In particular a
 	// *Transport hidden inside an opaque wrapper is not detected and would
 	// sign twice. NewClient checks BaseURL once at construction and the
-	// *Transport re-checks every request.
+	// *Transport re-checks every request. Over http with EncryptionRequired an
+	// opaque base must add no credentials of its own: they would be readable.
 	HTTP *http.Client
 	// Now overrides the signing/verification clock; it is also the clock used
 	// for rotation proof timestamps. nil inherits, then defaults to time.Now.
@@ -944,7 +946,9 @@ func (p Profile) ServerKeyBytes() ([]byte, error) {
 // NewClientFromProfile validates p and builds a Client for it. httpc is the
 // optional caller-supplied HTTP client (Config.HTTP); it supplies timeout, Jar and
 // the base RoundTripper, while the SDK always adds its own signing and
-// verifying Transport (see Config.HTTP). nil selects the built-in one. The Rust
+// verifying Transport (see Config.HTTP). nil selects the built-in one. A profile
+// holds no encryption mode: pass a *Transport with Encryption set as
+// httpc.Transport, which an http URL of another host needs. The Rust
 // and TS SDKs expose the same constructor (Client::from_profile /
 // clientFromProfile).
 func NewClientFromProfile(p Profile, signer Signer, httpc *http.Client) (*Client, error) {
