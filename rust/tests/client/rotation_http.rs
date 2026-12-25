@@ -17,6 +17,7 @@ use mcp_jack::auth_header::{format_response_auth, parse_request_auth, RequestAut
 use mcp_jack::client::rotation_http::RotationHttpClient;
 use mcp_jack::client::{InMemorySigner, Signer};
 use mcp_jack::encoding::{decode_b64url_fixed, encode_b64url, key_id};
+use mcp_jack::encryption::Encryption;
 use mcp_jack::error::JackError;
 use mcp_jack::rotation::create_record;
 use mcp_jack::rotation::{
@@ -813,10 +814,10 @@ fn constructor_bounds_refuse_bad_profiles_without_side_effects() {
     .err()
     .expect("121 window is refused");
     assert_eq!(error.code, "rotation_state_unknown");
-    // Plain http is refused for a non-loopback-literal host.
+    // A URL the policy accepts in no encryption mode is refused.
     let error = RotationHttpClient::new(
         OwnedBinding {
-            endpoint: "http://localhost/mcp".to_owned(),
+            endpoint: "http://user@localhost/mcp".to_owned(),
             aud: AUD.to_owned(),
         },
         WINDOW,
@@ -825,7 +826,7 @@ fn constructor_bounds_refuse_bad_profiles_without_side_effects() {
         TIMEOUT,
     )
     .err()
-    .expect("non-loopback plain http is refused");
+    .expect("user information is refused");
     assert_eq!(error.code, "rotation_state_unknown");
     // Positive control: a well-formed https profile constructs.
     let ok = RotationHttpClient::new(
@@ -868,4 +869,27 @@ async fn failed_refresh_leaves_the_acked_state_unchanged() {
     store
         .close()
         .expect("failure before any CAS keeps clean close possible");
+}
+
+/// Session encryption section 5.5: `http` to a host that is not a loopback
+/// literal needs the mode `required`; without it nothing is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_http_endpoint_needs_required_encryption() {
+    let server = LiveServer::start(ServerAction::Status(500)).await;
+    let endpoint = http_url(PATH, server.addr).replace("127.0.0.1", "localhost");
+    let opts = store_options(&endpoint);
+    let sandbox = Sandbox::new();
+    let path = sandbox.file();
+    RotationTrustStore::initialize_unused(&path, opts.clone(), || Ok(TS_U)).expect("initialize");
+    let mut store = RotationTrustStore::open(&path, opts, || Ok(TS_U)).expect("open");
+    for mode in [Encryption::Off, Encryption::Optional] {
+        let error: JackError = http_client(&endpoint)
+            .with_encryption(mode)
+            .refresh(&mut store)
+            .expect_err("refused locally")
+            .into();
+        assert_eq!(error.code, "rotation_request_unavailable", "{mode:?}");
+    }
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    store.close().expect("clean close");
 }

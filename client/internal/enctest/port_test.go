@@ -32,7 +32,7 @@ func (w *world) remote() *http.Transport {
 // Section 5.5: an encrypted port needs the keys of both sides and nothing else.
 func TestPlainHTTPPort(t *testing.T) {
 	for _, era := range []client.Era{client.EraLegacy, client.EraModern} {
-		w := newWorld(t, server.HandlerConfig{Encryption: jack.EncryptionRequired})
+		w := newWorld(t, server.HandlerConfig{Encryption: jack.EncryptionRequired, Profile: server.ProfileBoth})
 		base := w.remote()
 		c, err := client.NewClient(client.Config{
 			BaseURL: w.url, Aud: aud, Signer: w.signer, ServerKey: w.serverPublic(), Now: w.now,
