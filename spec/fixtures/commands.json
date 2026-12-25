@@ -1957,6 +1957,24 @@
       "document": "{\"version\":1,\"endpoint\":\"http://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
     },
     {
+      "id": "client-http-remote-encryption-off",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"encryption\":\"off\",\"endpoint\":\"http://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-http-remote-encryption-optional",
+      "type": "client",
+      "accepted": false,
+      "document": "{\"version\":1,\"encryption\":\"optional\",\"endpoint\":\"http://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
+      "id": "client-http-remote-encryption-required",
+      "type": "client",
+      "accepted": true,
+      "document": "{\"version\":1,\"encryption\":\"required\",\"endpoint\":\"http://mcp.test/mcp\",\"aud\":\"https://mcp.test/mcp\",\"server_public_key\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\",\"server_kid\":\"OfcT0KZEJT8EUpQhufUbmwiXnQgpWVnE85kO5hf1E58\",\"key_file\":\"{P}\",\"key_format\":\"raw-seed\",\"call_timeout_ms\":5000}"
+    },
+    {
       "id": "client-aud-empty",
       "type": "client",
       "accepted": false,

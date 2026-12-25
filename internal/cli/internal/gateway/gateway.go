@@ -110,7 +110,11 @@ func loadGatewayWithProfile(path, override string) (gatewayconfig.Config, time.D
 	host, port, err := net.SplitHostPort(c.Listen)
 	ip := net.ParseIP(host)
 	p, portErr := strconv.Atoi(port)
-	if err != nil || ip == nil || !ip.IsLoopback() || portErr != nil || p < 1 || p > 65535 {
+	if err != nil || ip == nil || portErr != nil || p < 1 || p > 65535 {
+		return c, 0, command.ErrConfig
+	}
+	// Other hosts reach this port without TLS, so only encrypted calls may pass.
+	if !ip.IsLoopback() && jack.Encryption(c.Encryption) != jack.EncryptionRequired {
 		return c, 0, command.ErrConfig
 	}
 	u, err := url.Parse(c.UpstreamURL)

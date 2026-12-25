@@ -234,7 +234,7 @@ func NewClient(cfg Config) (*Client, error) {
 	if !cfg.Encryption.Valid() {
 		return nil, fmt.Errorf("jack client: encryption must be off, optional or required")
 	}
-	if err := urlpolicy.CheckDestination(cfg.BaseURL); err != nil {
+	if err := urlpolicy.CheckSyntax(cfg.BaseURL); err != nil {
 		return nil, err
 	}
 	u, err := url.Parse(cfg.BaseURL)
@@ -265,6 +265,10 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	hc, tn, err := newSecuredHTTPClient(cfg)
 	if err != nil {
+		return nil, err
+	}
+	// The mode may come from the transport of cfg.HTTP.
+	if err := urlpolicy.Check(cfg.BaseURL, tn.encryption); err != nil {
 		return nil, err
 	}
 	now := tn.now
@@ -882,7 +886,8 @@ func validateProfile(p Profile) error {
 	// escapes are refused in the authority only; percent-encoded path/query
 	// is accepted); the parse checks below are extra and reject only what
 	// net/url cannot parse, with a generic non-policy error.
-	if err := urlpolicy.CheckDestination(p.URL); err != nil {
+	// A profile does not hold the encryption mode, which NewClient checks.
+	if err := urlpolicy.CheckSyntax(p.URL); err != nil {
 		return err
 	}
 	u, err := url.Parse(p.URL)

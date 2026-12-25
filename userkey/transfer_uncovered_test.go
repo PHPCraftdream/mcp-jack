@@ -419,7 +419,7 @@ func TestTransferCredentialAndExpectedIdentityBranches(t *testing.T) {
 		{"wrong-audience-type", mutated(func(d map[string]any) { d["aud"] = 4 }), ClassWrongFieldType, "aud", 1},
 		{"wrong-client-key-type", mutated(func(d map[string]any) { d["client_key"] = nil }), ClassWrongFieldType, "client_key", 0},
 		{"empty-audience", mutated(func(d map[string]any) { d["aud"] = "" }), ClassWrongFieldType, "aud", 0},
-		{"bad-url", mutated(func(d map[string]any) { d["url"] = "http://remote.example.test" }), ClassBadURL, "url", len("http://remote.example.test")},
+		{"bad-url", mutated(func(d map[string]any) { d["url"] = "http://remote.example.test:0" }), ClassBadURL, "url", len("http://remote.example.test:0")},
 		{"bad-server-kid-encoding", mutated(func(d map[string]any) { d["server_kid"] = "!" }), ClassBadEncoding, "server_kid", 1},
 		{"bad-server-public-encoding", mutated(func(d map[string]any) { d["server_public_key"] = "!" }), ClassBadEncoding, "server_public_key", 1},
 		{"invalid-server-public-key", mutated(func(d map[string]any) {
@@ -472,10 +472,10 @@ func TestTransferURLPolicyAndUtilityBranches(t *testing.T) {
 		want bool
 	}{
 		{"https://example.test", true}, {"HTTPS://example.test:443/path?q=1#f", true},
-		{"http://127.0.0.1", true}, {"http://127.9.8.7:65535/path", true}, {"http://[::1]", true}, {"http://[::A]:80", false},
+		{"http://127.0.0.1", true}, {"http://127.9.8.7:65535/path", true}, {"http://[::1]", true}, {"http://[::A]:80", true},
 		{"", false}, {"ftp://example.test", false}, {"https://", false}, {"https://user@example.test", false},
 		{"https://example.test%2f@evil.test", false}, {"https://bad_host^", false}, {"https://[::1]x", false},
-		{"http://localhost", false}, {"http://127.00.0.1", false}, {"http://127.0.0.256", false},
+		{"http://localhost", true}, {"http://203.0.113.7:8080/mcp", true}, {"http://user@127.0.0.1", false},
 		{"http://[::1]:0", false}, {"https://example.test:65536", false}, {"https://example.test:abc", false},
 		{"https://example.test\\path", false}, {"https://example.test\n", false}, {"https://é.example", false},
 	} {
@@ -518,17 +518,6 @@ func TestTransferURLPolicyAndUtilityBranches(t *testing.T) {
 	for c, want := range map[byte]bool{'0': true, '9': true, 'a': true, 'f': true, 'A': true, 'F': true, 'g': false, 'G': false, ':': false} {
 		if got := policyIsHexDigit(c); got != want {
 			t.Errorf("policyIsHexDigit(%q) = %t, want %t", c, got, want)
-		}
-	}
-	for _, tc := range []struct {
-		host string
-		want bool
-	}{
-		{"127.0.0.1", true}, {"127.255.255.255", true}, {"127.00.0.1", false}, {"127.0.0", false}, {"127.0.0.1.2", false},
-		{"126.0.0.1", false}, {"127.256.0.1", false}, {"127.a.0.1", false}, {"127..0.1", false}, {"127.0000.0.1", false},
-	} {
-		if got := policyIsLoopbackIPv4(tc.host); got != tc.want {
-			t.Errorf("policyIsLoopbackIPv4(%q) = %t, want %t", tc.host, got, tc.want)
 		}
 	}
 	if policyHasPrefixFold("HTTPs://host", "https://") != true || policyHasPrefixFold("http", "https://") || policyHasPrefixFold("https://host", "ftp://") {

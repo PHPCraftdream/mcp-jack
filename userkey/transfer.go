@@ -738,8 +738,11 @@ func credentialMatches(doc *credentialDoc, trusted *trustedIdentity) bool {
 	return trusted != nil && doc.url == trusted.url && doc.aud == trusted.aud && doc.serverKID == trusted.kid && bytes.Equal(doc.serverPub, trusted.pub)
 }
 
-// checkURLPolicy reports whether raw satisfies the client URL policy (docs/design/interop.md section 9): https is accepted for any syntactically plain host; http only for a literal canonical dotted-decimal 127.x.y.z or the bracketed literal [::1].
-// The helpers below are a faithful local port of the client package's pure URL policy (client/urlpolicy.go checkDestination), kept internal because client edits are out of scope; behavior matches exactly.
+// checkURLPolicy applies the rules of the client URL policy that do not depend
+// on the encryption mode (docs/design/interop.md section 9, rules 1-4 and 7). A
+// credential does not hold the mode: the client that uses it checks http to a
+// non-loopback host.
+// The helpers below are a local port of client/internal/urlpolicy.
 func checkURLPolicy(raw string) bool {
 	if raw == "" {
 		return false
@@ -750,13 +753,12 @@ func checkURLPolicy(raw string) bool {
 			return false
 		}
 	}
-	var secure bool
 	var rest string
 	switch {
 	case policyHasPrefixFold(raw, "https://"):
-		secure, rest = true, raw[len("https://"):]
+		rest = raw[len("https://"):]
 	case policyHasPrefixFold(raw, "http://"):
-		secure, rest = false, raw[len("http://"):]
+		rest = raw[len("http://"):]
 	default:
 		return false
 	}
@@ -776,17 +778,8 @@ func checkURLPolicy(raw string) bool {
 			return false
 		}
 	}
-	host, bracketed, err := policySplitHostPort(authority)
-	if err != nil {
-		return false
-	}
-	if secure {
-		return true
-	}
-	if bracketed {
-		return host == "::1"
-	}
-	return policyIsLoopbackIPv4(host)
+	_, _, err := policySplitHostPort(authority)
+	return err == nil
 }
 
 // policyHasPrefixFold reports whether s starts with the lowercase ASCII prefix, ignoring ASCII case in s.
@@ -921,35 +914,6 @@ func policyAsciiLower(s string) string {
 
 func policyIsHexDigit(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
-// policyIsLoopbackIPv4 reports whether host is canonical dotted-decimal IPv4 with exactly four octets 0..255, no leading zeros, and first octet exactly 127.
-func policyIsLoopbackIPv4(host string) bool {
-	octets := 0
-	start := 0
-	for i := 0; i <= len(host); i++ {
-		if i < len(host) && host[i] != '.' {
-			continue
-		}
-		part := host[start:i]
-		if len(part) < 1 || len(part) > 3 || (len(part) > 1 && part[0] == '0') {
-			return false
-		}
-		n := 0
-		for j := 0; j < len(part); j++ {
-			c := part[j]
-			if c < '0' || c > '9' {
-				return false
-			}
-			n = n*10 + int(c-'0')
-		}
-		if n > 255 || (octets == 0 && n != 127) {
-			return false
-		}
-		octets++
-		start = i + 1
-	}
-	return octets == 4
 }
 
 func valueLength(value any) int {

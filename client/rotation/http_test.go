@@ -286,3 +286,36 @@ func TestHTTPContextCancellationClosesOutstandingResponse(t *testing.T) {
 		t.Fatal("cancelled request retried")
 	}
 }
+
+// An http endpoint on another host is used only with encryption required.
+func TestHTTPRemoteEndpointNeedsEncryption(t *testing.T) {
+	var dialed atomic.Int32
+	base := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		dialed.Add(1)
+		return nil, errors.New("unreachable")
+	})
+	f := setupEndpoint(t, func() int64 { return 1200 }, "http://203.0.113.7:8080/mcp")
+	sender, err := rotationclient.NewHTTPWithTransport(f.store, fixtureSigner(61), time.Second, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"jsonrpc":"2.0","id":7,"method":"ping"}`)
+	for _, mode := range []jack.Encryption{"", jack.EncryptionOff, jack.EncryptionOptional} {
+		if err := sender.SetEncryption(mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sender.Call(context.Background(), body); err == nil || dialed.Load() != 0 {
+			t.Fatalf("mode %q: %v, %d requests", mode, err, dialed.Load())
+		}
+	}
+	if err := sender.SetEncryption(jack.EncryptionRequired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sender.Call(context.Background(), body); err == nil || dialed.Load() != 1 {
+		t.Fatalf("required: %v, %d requests", err, dialed.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

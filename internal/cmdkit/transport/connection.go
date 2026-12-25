@@ -128,7 +128,7 @@ func DecodeConfig(data []byte) (Config, error) {
 	if err != nil {
 		return Config{}, command.ErrConfig
 	}
-	if _, err := client.NewClient(client.Config{BaseURL: c.Endpoint, Aud: c.Aud, Signer: probe, ServerKey: pub}); err != nil {
+	if _, err := client.NewClient(client.Config{BaseURL: c.Endpoint, Aud: c.Aud, Signer: probe, ServerKey: pub, Encryption: jack.Encryption(c.Encryption)}); err != nil {
 		return Config{}, command.ErrConfig
 	}
 	return c, nil
@@ -176,7 +176,7 @@ func (c Config) connect() (*Connection, error) {
 	if err != nil || signer == nil || signer.KID() == c.ServerKID {
 		return nil, command.ErrConfig
 	}
-	if _, err := client.NewClient(client.Config{BaseURL: c.Endpoint, Aud: c.Aud, Signer: signer, ServerKey: pub}); err != nil {
+	if _, err := client.NewClient(client.Config{BaseURL: c.Endpoint, Aud: c.Aud, Signer: signer, ServerKey: pub, Encryption: jack.Encryption(c.Encryption)}); err != nil {
 		return nil, command.ErrConfig
 	}
 	return &Connection{Endpoint: c.Endpoint, Aud: c.Aud, Pin: pub, Signer: signer, Timeout: timeout, Era: c.Era, Encryption: jack.Encryption(c.Encryption)}, nil

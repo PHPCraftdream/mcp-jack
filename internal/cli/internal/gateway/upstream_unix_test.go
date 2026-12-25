@@ -324,6 +324,14 @@ func TestLoadGatewayPinsConfigBoundsAndUpstreamPolicy(t *testing.T) {
 		t.Fatalf("valid bounded gateway config = %#v, %s, %v", loaded, duration, err)
 	}
 
+	for index, listen := range []string{"0.0.0.0:1234", "[::]:1234", "203.0.113.7:1234"} {
+		public := config
+		public.Listen, public.Encryption = listen, "required"
+		if _, _, err := loadGateway(clitest.SaveJSON(t, dir, "public-"+string(rune('a'+index))+".json", public)); err != nil {
+			t.Errorf("encrypted port on %s refused: %v", listen, err)
+		}
+	}
+
 	cases := []struct {
 		name   string
 		mutate func(*gatewayconfig.Config)
@@ -339,6 +347,8 @@ func TestLoadGatewayPinsConfigBoundsAndUpstreamPolicy(t *testing.T) {
 		{"long-timeout", func(c *gatewayconfig.Config) { c.CallTimeoutMS = 30001 }},
 		{"non-ip-listener", func(c *gatewayconfig.Config) { c.Listen = "localhost:1234" }},
 		{"wildcard-listener", func(c *gatewayconfig.Config) { c.Listen = "0.0.0.0:1234" }},
+		{"public-listener-optional", func(c *gatewayconfig.Config) { c.Listen, c.Encryption = "0.0.0.0:1234", "optional" }},
+		{"public-listener-off", func(c *gatewayconfig.Config) { c.Listen, c.Encryption = "[::]:1234", "off" }},
 		{"zero-listener-port", func(c *gatewayconfig.Config) { c.Listen = "127.0.0.1:0" }},
 		{"out-of-range-listener-port", func(c *gatewayconfig.Config) { c.Listen = "127.0.0.1:65536" }},
 		{"malformed-listener", func(c *gatewayconfig.Config) { c.Listen = "127.0.0.1" }},

@@ -172,7 +172,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil {
 		return nil, urlpolicy.ErrMalformedDestination
 	}
-	if err := urlpolicy.CheckRequestDestination(req); err != nil {
+	if err := urlpolicy.CheckRequest(req, t.Encryption); err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
@@ -441,12 +441,13 @@ func (t *Transport) openStream(req *http.Request, signer Signer, keys *enc1.Keys
 		Window:    t.Window,
 		Config:    t.Stream,
 		Frames:    sealed.Frames(keys),
+		Mode:      t.Encryption,
 	})
 }
 
 func (t *Transport) openSealedStream(req *http.Request, signer Signer) (*clientstream.Stream, *clientstream.VerifiedResponse, error) {
 	// The destination is checked before a session is opened for it.
-	if err := urlpolicy.CheckRequestDestination(req); err != nil {
+	if err := urlpolicy.CheckRequest(req, t.Encryption); err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}

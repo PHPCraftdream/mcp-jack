@@ -4,14 +4,49 @@ package urlpolicy
 import (
 	"errors"
 	"net/http"
+	"strings"
+
+	jack "github.com/PHPCraftdream/mcp-jack"
 )
 
 // ErrMalformedDestination and ErrInsecureDestination are the two refusal
 // reasons of CheckDestination.
 var (
 	ErrMalformedDestination = errors.New("jack client: destination refused: malformed destination url")
-	ErrInsecureDestination  = errors.New("jack client: destination refused: https is required for non-loopback hosts")
+	ErrInsecureDestination  = errors.New("jack client: destination refused: https or required encryption is needed for non-loopback hosts")
 )
+
+// Check is CheckDestination for a client in the given mode: with encryption
+// required, http is accepted for any host
+// (spec/candidate/session-encryption.md section 5.5).
+func Check(raw string, mode jack.Encryption) error {
+	err := CheckDestination(raw)
+	if mode == jack.EncryptionRequired && errors.Is(err, ErrInsecureDestination) {
+		return nil
+	}
+	return err
+}
+
+// CheckSyntax applies the rules that do not depend on the mode, for a document
+// that names a URL but not the mode.
+func CheckSyntax(raw string) error { return Check(raw, jack.EncryptionRequired) }
+
+// CheckRequest is CheckRequestDestination for a client in the given mode. Over
+// http to a non-loopback host it also refuses the headers that carry
+// credentials, because encryption does not cover them.
+func CheckRequest(req *http.Request, mode jack.Encryption) error {
+	err := CheckRequestDestination(req)
+	if mode != jack.EncryptionRequired || !errors.Is(err, ErrInsecureDestination) {
+		return err
+	}
+	for name := range req.Header {
+		switch strings.ToLower(name) {
+		case "authorization", "proxy-authorization", "cookie":
+			return &jack.Error{Code: jack.CodeEncryptionRequired, Message: "the request is not sent: its " + strings.ToLower(name) + " header would be readable over http"}
+		}
+	}
+	return nil
+}
 
 // CheckDestination applies the client URL policy (docs/design/interop.md
 // section 9) to the RAW destination string, before any URL parsing. It is
